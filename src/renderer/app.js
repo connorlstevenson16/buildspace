@@ -289,14 +289,14 @@ async function moveActiveToBackground() {
   const res = await showModal({
     icon: '↧',
     color: '#7c9cff',
-    title: 'Move it to the background?',
+    title: 'Keep it running after you close BuildSpace?',
     body: [
-      'Claude Code keeps the same conversation but runs in the background, so it keeps going after you close BuildSpace. It opens in a new tab here, and still asks before changing anything.',
-      busy ? ' It’s in the middle of something right now: that step is interrupted, so tell it to carry on once it’s moved.' : '',
+      'Right now this Claude Code session ends when you close its tab or BuildSpace. This restarts it with the same conversation as a background agent, which keeps going after you close BuildSpace. It opens in a new tab here, and still asks before changing anything.',
+      busy ? ' It’s in the middle of something right now: that step is interrupted, so tell it to carry on afterwards.' : '',
     ].join(''),
     actions: [
       { label: 'Cancel', kind: 'btn', value: null },
-      { label: 'Move to background', kind: 'primary-sm', busyLabel: 'Moving…', run: () => window.buddy.moveToBackground(t.id) },
+      { label: 'Keep it running', kind: 'primary-sm', busyLabel: 'Switching…', run: () => window.buddy.moveToBackground(t.id) },
     ],
   });
   if (!res?.ok) return;
@@ -991,7 +991,7 @@ window.buddy.onCloseRequested(async ({ shells, claudes = 0 }) => {
     color: '#f87171',
     title: 'Close BuildSpace?',
     body: claudes > 0
-      ? `Claude Code is running in ${claudes === 1 ? 'one of your terminals' : `${claudes} of your terminals`}. Closing ends ${claudes === 1 ? 'it' : 'them'}. To keep ${claudes === 1 ? 'it' : 'them'} going, cancel and use “Move to background” above the terminal first. Background agents keep running either way.`
+      ? `Claude Code is running in ${claudes === 1 ? 'one of your terminals' : `${claudes} of your terminals`}. Closing ends ${claudes === 1 ? 'it' : 'them'}. To keep ${claudes === 1 ? 'it' : 'them'} going, cancel and use “Keep running after I close” above the terminal first. Background agents keep running either way.`
       : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops. Background Claude agents keep running.`,
     actions: [
       { label: 'Cancel', kind: 'btn', value: null },

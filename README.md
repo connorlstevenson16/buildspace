@@ -14,7 +14,7 @@ If you use Claude Code, BuildSpace also keeps an eye on its sessions. Each proje
 With Claude Code, you also get:
 
 - **See every session at once.** Working, waiting for you, finished, failed, across every project you add. Click an agent for a plain-English timeline of what it did. Background agents open in tabs too.
-- **Move to background.** A `claude` running in one of your terminals can be moved to a background agent that keeps going after you close the app.
+- **Keep running after I close.** A `claude` running in one of your terminals normally ends when you close the app. One click turns it into a background agent that keeps going, with the same conversation.
 - **Desktop alerts** when an agent starts waiting for you, finishes or fails (by default only when the app isn't in front).
 - **Quick reply** to an agent that's waiting, without opening its terminal. Permission prompts are never answered from the app: you always review those in the terminal.
 - **Review & merge.** For an agent that worked in its own copy of the project (a git worktree), see what it changed, then merge it into your branch or throw it away. A merge that would clash is cancelled and your branch is left exactly as it was. The file viewer can show each agent's copy too.

@@ -12,7 +12,7 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 ## Session model
 - "New terminal" = a plain PowerShell (node-pty) in the project folder, with `childEnv()`. The owner types `claude`, `codex`, etc. themselves (decided 2026-12-02 so the app isn't tied to one AI tool). It dies with its tab or the app, so closing either asks first. Plain terminals are never evicted for tab room.
 - Background Claude agents (`claude --bg`, own worktree) are still monitored, and their tab is `claude.exe attach <id>`. Closing that tab kills only the attach process. The `session:new` / trust code that started them from the app is kept, but nothing in the UI calls it now.
-- "Move to background" (`shell:to-background`): a `claude` running in a plain terminal (matched by parent pid, `src/main/shell-claude.js`) is ended, then continued with `claude --bg --resume <sessionId> --permission-mode manual` (SPIKE.md #12). It then has no worktree of its own.
+- "Keep running after I close" (called "Move to background" until 2026-12-07; internally still `shell:to-background`): a `claude` running in a plain terminal (matched by parent pid, `src/main/shell-claude.js`) is ended, then continued with `claude --bg --resume <sessionId> --permission-mode manual` (SPIKE.md #12). It then has no worktree of its own.
 - Monitoring = poll `claude agents --json --all --cwd <project>` every ~2 s. Hooks are optional extras.
 - Amber ("needs you") = `blocked`, OR `done` and not marked reviewed.
 - Launching goes through an **adapter interface** (`start`, `list`, `attachCommand`, `stop`, `remove`, `transcript`). Only the Claude Code adapter exists; don't build others.

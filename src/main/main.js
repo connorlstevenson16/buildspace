@@ -393,7 +393,7 @@ function registerIpc() {
       await new Promise((r) => execFile('taskkill', ['/PID', String(s.pid), '/T', '/F'], { windowsHide: true }, () => r()));
       for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
     }
-    if (processAlive(s.pid)) return { ok: false, error: 'It didn’t stop, so it wasn’t moved. Try typing /exit in the terminal first.' };
+    if (processAlive(s.pid)) return { ok: false, error: 'It didn’t stop, so nothing was changed. Try typing /exit in the terminal first.' };
     try {
       const moved = await adapter.resumeInBackground(s.key, s.cwd);
       log(`moved to the background as ${moved.shortId}`);
