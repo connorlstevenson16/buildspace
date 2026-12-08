@@ -9,7 +9,7 @@ If you use Claude Code, BuildSpace also keeps an eye on its sessions. Each proje
 ## What it does
 
 - **Terminals inside the app.** `Ctrl+N` opens a PowerShell in the project folder. Run `claude`, `codex` or anything else there.
-- **Browse files** (`Ctrl+Shift+E`) in a read-only code viewer (VS Code's editor), with what's changed marked.
+- **Browse and edit files** (`Ctrl+Shift+E`) in VS Code's editor, with what's changed marked. `Ctrl+S` saves. It's for quick edits: you get syntax colours but no autocomplete or error checking. If an agent changes a file while you're editing it, you're asked before anything is overwritten.
 
 With Claude Code, you also get:
 

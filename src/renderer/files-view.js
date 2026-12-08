@@ -1,7 +1,11 @@
-// The Files sheet: a read-only file browser for the open project, with VS Code's own editor
-// (Monaco) for viewing. "Viewing" switches between the project folder and an agent's own copy
-// (its worktree). Files that changed are marked, and open files refresh when they change on disk.
+// The Files sheet: a file browser and editor for the open project, using VS Code's own editor
+// (Monaco). "Viewing" switches between the project folder and an agent's own copy (its worktree).
+// Files that changed are marked, and open files refresh when they change on disk.
+// Editing: Ctrl+S saves the open file. Unsaved edits are never dropped without asking: closing a
+// tab, switching copy or project, and closing the app all ask first, and a file that changed on
+// disk while you were editing it is never overwritten or reloaded without your say.
 // The main process decides which folder each source is; this file only ever sends relative paths.
+import { showModal } from './modal.js';
 
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 2500; // open file changed on disk?
@@ -100,7 +104,9 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
   let expanded = new Set(['']);
   let changes = new Map(); // file path -> kind
   let changesOpen = true;
-  let tabs = []; // { path, kind, text?, size, mtimeMs, model?, viewState?, error?, gone? }
+  // { path, kind, size, mtimeMs, model?, viewState?, error?, gone?,
+  //   editable, savedVersion, dirty (unsaved edits), diskChanged (changed on disk while dirty), saving, saveError }
+  let tabs = [];
   let active = null;
   let editor = null;
   let monaco = null;
@@ -112,7 +118,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
   async function show(pid, wantSource = null) {
     if (pid == null) return;
     if (pid !== projectId) reset(pid);
-    if (wantSource && wantSource !== sourceId) await switchSource(wantSource, { keepFile: false });
+    if (wantSource && wantSource !== sourceId && (await confirmLeave())) await switchSource(wantSource, { keepFile: false });
     open = true;
     sheet.classList.add('open');
     onOpen();
@@ -140,6 +146,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     active = null;
     generation++;
     editor?.setModel(null);
+    reportUnsaved();
   }
   // The open project changed (or was removed): start fresh next time.
   function setProject(pid) {
@@ -174,6 +181,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     changes = new Map();
     generation++;
     editor?.setModel(null);
+    reportUnsaved();
     await loadDir('');
     // Reopen the folders you had open, so comparing copies is quick.
     for (const d of [...expanded].filter(Boolean).sort()) {
@@ -211,8 +219,8 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     if (!t) {
       t = { path };
       tabs.push(t);
-      // Too many tabs: close the oldest one you're not looking at.
-      if (tabs.length > MAX_TABS) closeTab(tabs.find((x) => x !== t && x !== active), { quiet: true });
+      // Too many tabs: close the oldest one you're not looking at (never one with unsaved edits).
+      if (tabs.length > MAX_TABS) closeTab(tabs.find((x) => x !== t && x !== active && !x.dirty), { quiet: true });
     }
     await activate(t);
   }
@@ -224,7 +232,10 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     renderTree();
     renderPath();
     if (t.kind == null) await load(t);
-    if (active === t) showActive();
+    if (active === t) {
+      showActive();
+      renderPath(); // now that it's loaded: Saved / Read-only
+    }
   }
 
   async function load(t) {
@@ -236,7 +247,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       t.error = res?.error ?? 'Couldn’t read this file.';
       return;
     }
-    Object.assign(t, { kind: res.kind, size: res.size, mtimeMs: res.mtimeMs, gone: false, error: null });
+    Object.assign(t, { kind: res.kind, size: res.size, mtimeMs: res.mtimeMs, gone: false, error: null, editable: res.editable !== false });
     if (res.kind !== 'text') return;
     try {
       monaco ??= await loadMonaco();
@@ -255,15 +266,131 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       const uri = monaco.Uri.from({ scheme: 'buildspace', path: `/${t.path}` });
       monaco.editor.getModel(uri)?.dispose();
       t.model = monaco.editor.createModel(res.text, undefined, uri); // language from the file name
+      const model = t.model;
+      model.onDidChangeContent(() => {
+        const dirty = model.getAlternativeVersionId() !== t.savedVersion; // undo back to the saved text = clean again
+        if (dirty !== Boolean(t.dirty)) {
+          t.dirty = dirty;
+          dirtyChanged();
+        }
+      });
     }
+    // What's in the editor now is what's on disk.
+    t.savedVersion = t.model.getAlternativeVersionId();
+    t.diskChanged = false;
+    t.saveError = null;
+    if (t.dirty) {
+      t.dirty = false;
+      dirtyChanged();
+    }
+  }
+
+  // ---------- editing and saving ----------
+  const unsavedTabs = () => tabs.filter((t) => t.dirty);
+  function reportUnsaved() {
+    api.setUnsavedCount?.(unsavedTabs().length); // so closing the window can ask first
+  }
+  function dirtyChanged() {
+    reportUnsaved();
+    renderTabs();
+    renderPath();
+  }
+
+  // ask: false = called from inside a confirm card, which can't open a second card for a conflict.
+  async function save(t, { force = false, ask = true } = {}) {
+    if (!t?.model || !t.editable || t.saving) return { ok: false, error: 'Not saved.' };
+    if (!t.dirty && !force) return { ok: true };
+    const g = generation;
+    const version = t.model.getAlternativeVersionId();
+    t.saving = true;
+    t.saveError = null;
+    renderPath();
+    let res;
+    try {
+      res = await api.writeFile(projectId, sourceId, t.path, t.model.getValue(), { size: t.size, mtimeMs: t.mtimeMs }, force);
+    } catch (err) {
+      res = { ok: false, error: String(err?.message ?? err) };
+    }
+    t.saving = false;
+    if (g !== generation) return { ok: false, error: 'Not saved.' };
+    if (res?.ok) {
+      Object.assign(t, { size: res.size, mtimeMs: res.mtimeMs, savedVersion: version, diskChanged: false, gone: false });
+      t.dirty = t.model.getAlternativeVersionId() !== version; // you kept typing while it saved
+      dirtyChanged();
+      refreshChanges();
+      return { ok: true };
+    }
+    if (res?.conflict) {
+      // Someone else (an agent, another editor) changed the file since you opened it.
+      t.diskChanged = true;
+      renderPath();
+      if (!ask) return { ok: false, error: 'it changed on disk. Cancel, then save it from the editor to choose what to keep.' };
+      const choice = await showModal({
+        icon: '!',
+        color: '#fbbf24',
+        title: `${basename(t.path)} changed on disk`,
+        body: 'Something else changed this file after you opened it (an agent, or another editor). Saving now would replace those changes with yours.',
+        actions: [
+          { label: 'Cancel', kind: 'btn', value: null },
+          { label: 'Reload it (lose my edits)', kind: 'danger', value: 'reload' },
+          { label: 'Save mine anyway', kind: 'danger', value: 'overwrite' },
+        ],
+      });
+      if (choice === 'overwrite') return save(t, { force: true });
+      if (choice === 'reload') await reload(t);
+      return { ok: false, error: 'Not saved.' };
+    }
+    t.saveError = res?.error ?? 'Couldn’t save this file.';
+    renderPath();
+    return { ok: false, error: t.saveError };
+  }
+
+  // Throw away what's in the editor and show the file as it is on disk.
+  async function reload(t) {
+    await load(t);
+    if (t === active) showActive();
+    renderTabs();
+    renderPath();
+  }
+
+  // Before anything that would drop open files (switching copy or project): true = go ahead.
+  async function confirmLeave() {
+    const dirty = unsavedTabs();
+    if (!dirty.length) return true;
+    const names = dirty.map((t) => basename(t.path)).join(', ');
+    const choice = await showModal({
+      icon: '✎',
+      color: '#fbbf24',
+      title: dirty.length === 1 ? 'Save your changes first?' : `Save your changes to ${dirty.length} files first?`,
+      body: `You have unsaved changes in ${names}.`,
+      actions: [
+        { label: 'Cancel', kind: 'btn', value: null },
+        { label: 'Discard changes', kind: 'danger', value: 'discard' },
+        {
+          label: dirty.length === 1 ? 'Save' : 'Save all',
+          kind: 'primary-sm',
+          busyLabel: 'Saving…',
+          value: 'saved',
+          run: async () => {
+            for (const t of dirty) {
+              const r = await save(t, { ask: false });
+              if (!r.ok) return { ok: false, error: `${basename(t.path)}: ${r.error ?? 'not saved'}` };
+            }
+            return { ok: true };
+          },
+        },
+      ],
+    });
+    if (choice === 'discard') for (const t of dirty) closeTab(t, { quiet: true });
+    return Boolean(choice);
   }
 
   function ensureEditor() {
     if (editor) return;
     editor = monaco.editor.create(editorEl, {
       theme: 'buildspace',
-      readOnly: true,
-      readOnlyMessage: { value: 'This view is read-only.' },
+      readOnly: false,
+      readOnlyMessage: { value: 'This file can’t be edited here.' },
       automaticLayout: true,
       fontFamily: '"Cascadia Code", Consolas, monospace',
       fontSize: 13,
@@ -276,6 +403,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       contextmenu: true,
       links: false, // a link in a file never opens anything
     });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save(active));
   }
 
   function showActive() {
@@ -289,17 +417,37 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
         editor.setModel(t.model);
         if (t.viewState) editor.restoreViewState(t.viewState);
       }
+      editor.updateOptions({ readOnly: !t.editable });
       return;
     }
     placeholder.replaceChildren(
       h('div', { class: 'files-ph-card' },
-        !t ? [h('b', {}, 'Pick a file on the left to view it.'),
-          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to see an agent’s own copy of the project.' : 'Changed files are marked, and open files update by themselves.')]
+        !t ? [h('b', {}, 'Pick a file on the left to view or edit it.'),
+          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to see an agent’s own copy of the project.' : 'Changed files are marked, and open files update by themselves. Ctrl+S saves your edits.')]
           : t.kind === 'binary' ? [h('b', {}, 'This isn’t a text file.'), h('span', {}, 'Images and other binary files can’t be shown here.')]
           : t.kind === 'too-big' ? [h('b', {}, 'This file is too large to preview.'), h('span', {}, `It’s ${sizeText(t.size)}; the limit is 2 MB.`)]
           : t.kind === 'error' ? [h('b', {}, 'Can’t show this file.'), h('span', {}, t.error)]
           : [h('span', {}, 'Loading…')]),
     );
+  }
+
+  // Closing a tab from the UI: one with unsaved edits asks first.
+  async function requestClose(t) {
+    if (t.dirty) {
+      const choice = await showModal({
+        icon: '✎',
+        color: '#fbbf24',
+        title: `Save your changes to ${basename(t.path)}?`,
+        body: 'This file has unsaved changes.',
+        actions: [
+          { label: 'Cancel', kind: 'btn', value: null },
+          { label: 'Discard changes', kind: 'danger', value: 'discard' },
+          { label: 'Save', kind: 'primary-sm', busyLabel: 'Saving…', value: 'saved', run: () => save(t, { ask: false }) },
+        ],
+      });
+      if (!choice) return;
+    }
+    closeTab(t);
   }
 
   function closeTab(t, { quiet = false } = {}) {
@@ -309,6 +457,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     tabs.splice(i, 1);
     if (editor?.getModel() === t.model) editor.setModel(null);
     t.model?.dispose();
+    if (t.dirty) reportUnsaved();
     if (active === t) {
       active = null;
       const next = tabs[i] ?? tabs[i - 1];
@@ -357,6 +506,14 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
           renderPath();
         }
       } else if (t.gone || st.mtimeMs !== t.mtimeMs || st.size !== t.size) {
+        if (t.dirty || t.saving) {
+          // You have unsaved edits: keep them, and say the file changed instead of reloading it.
+          if (!t.diskChanged && !t.saving) {
+            t.diskChanged = true;
+            renderPath();
+          }
+          return;
+        }
         await load(t);
         if (t === active) {
           showActive();
@@ -413,11 +570,12 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
         role: 'tab',
         title: t.path,
         onclick: () => activate(t),
-        onauxclick: (e) => { if (e.button === 1) closeTab(t); },
+        onauxclick: (e) => { if (e.button === 1) requestClose(t); },
       },
+      t.dirty && h('span', { class: 'tt-dirty', title: 'Unsaved changes' }, '●'),
       h('span', { class: 'tt-name' }, basename(t.path)),
       h('button', { class: 'tt-close', title: 'Close', 'aria-label': `Close ${basename(t.path)}`,
-        onclick: (e) => { e.stopPropagation(); closeTab(t); } }, '✕'))));
+        onclick: (e) => { e.stopPropagation(); requestClose(t); } }, '✕'))));
   }
 
   function badge(kind) {
@@ -447,13 +605,13 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     // List them right here, so a project whose work is all in agents doesn't look empty.
     if (viewingAgent) {
       const projectSrc = sources.find((s) => !s.worktree);
-      rows.push(h('button', { class: 'ft-row ft-switch', title: 'Back to the project folder itself', onclick: () => switchSource('project') },
+      rows.push(h('button', { class: 'ft-row ft-switch', title: 'Back to the project folder itself', onclick: () => userSwitchSource('project') },
         h('span', { class: 'ft-caret' }, '←'), h('span', { class: 'ft-name' }, `Back to ${projectSrc?.label ?? 'the project'} (project folder)`)));
       rows.push(h('div', { class: 'ft-section static' }, `Agent ${sources.find((s) => s.id === sourceId)?.label ?? ''}’s copy`));
     } else if (agents.length) {
       rows.push(h('div', { class: 'ft-section static first' }, `Agents’ copies (${agents.length})`));
       for (const a of agents) {
-        rows.push(h('button', { class: 'ft-row ft-switch', title: `See the files in ${a.label}’s own copy of the project`, onclick: () => switchSource(a.id) },
+        rows.push(h('button', { class: 'ft-row ft-switch', title: `See the files in ${a.label}’s own copy of the project`, onclick: () => userSwitchSource(a.id) },
           h('span', { class: 'ft-caret' }, '◆'), h('span', { class: 'ft-name' }, a.label), h('span', { class: 'ft-go' }, 'Open ›')));
       }
       rows.push(h('div', { class: 'ft-section static' }, 'Project folder'));
@@ -518,17 +676,41 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       h('span', { class: 'fp-crumbs' }, active.path.split('/').join('  ›  ')),
       kind && h('span', { class: `fp-kind ${kind}` }, `${KIND_LABEL[kind] ?? kind}${viewingAgent ? ' by this agent' : ''}`),
       active.gone && h('span', { class: 'fp-kind deleted' }, 'Deleted since you opened it'),
-      h('span', { class: 'fp-ro' }, 'Read-only'),
+      ...saveState(active),
     ].filter(Boolean));
   }
 
+  // The right-hand end of the path bar: where the open file stands, and the button for it.
+  function saveState(t) {
+    if (t.kind !== 'text') return [h('span', { class: 'fp-ro' })];
+    if (!t.editable) return [h('span', { class: 'fp-ro', title: 'It isn’t plain UTF-8 text, so saving it here could damage it.' }, 'Read-only')];
+    const out = [];
+    if (t.saveError) out.push(h('span', { class: 'fp-err', title: t.saveError }, t.saveError));
+    if (t.diskChanged) {
+      out.push(h('span', { class: 'fp-kind' }, 'Changed on disk'),
+        h('button', { class: 'fp-btn', title: 'Show the file as it is on disk now. Your unsaved edits are dropped.', onclick: () => reload(t) }, 'Reload'));
+    }
+    if (t.saving) out.push(h('span', { class: 'fp-ro' }, 'Saving…'));
+    else if (t.dirty) out.push(h('button', { class: 'fp-btn fp-save', title: 'Save (Ctrl+S)', onclick: () => save(t) }, 'Save'));
+    else if (!t.diskChanged) out.push(h('span', { class: 'fp-ro', title: 'Type to edit. Ctrl+S saves.' }, 'Saved'));
+    out[0].classList.add('fp-first'); // pushes the group to the right
+    return out;
+  }
+
+  // Switching copy from the UI: unsaved edits are asked about first.
+  async function userSwitchSource(id) {
+    if (id !== sourceId && (await confirmLeave())) await switchSource(id);
+    renderSources(); // puts the picker back if you cancelled
+  }
+
   // ---------- wiring ----------
-  sourceEl.addEventListener('change', () => switchSource(sourceEl.value));
+  sourceEl.addEventListener('change', () => userSwitchSource(sourceEl.value));
   $('files-close').addEventListener('click', hide);
   $('files-refresh').addEventListener('click', async () => {
     for (const d of [...expanded]) await loadDir(d);
     await refreshChanges();
-    if (active) {
+    // An open file with unsaved edits is left alone (it shows "Changed on disk" if it differs).
+    if (active && !active.dirty) {
       active.kind = null;
       await activate(active);
     }
@@ -541,6 +723,8 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     toggle: (pid) => (open && pid === projectId ? hide() : show(pid)),
     isOpen: () => open,
     setProject,
+    hasUnsaved: () => unsavedTabs().length > 0,
+    confirmLeave, // ask about unsaved edits before leaving the project; true = go ahead
     // Esc inside the editor first closes Monaco's own find box; only then the sheet.
     editorWantsEscape: () => Boolean(editorEl.querySelector('.find-widget.visible')),
   };

@@ -75,7 +75,8 @@ let monitor = null;
 let db = null;
 let terminals = null;
 let finisher = null;
-let closeConfirmed = false; // you confirmed closing while plain terminals were open
+let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
+let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
 const adapter = createClaudeCodeAdapter();
 const trustWatch = createTrustWatch();
 const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
@@ -178,10 +179,12 @@ function createWindow() {
   });
   if (db.getSetting('window.maximized')) win.maximize();
   win.on('close', (e) => {
-    // Plain terminals die with the window: ask in the page first (never a native dialog).
-    if (!closeConfirmed && terminals?.shellCount() > 0 && !devEnv('BUDDY_CAPTURE')) {
+    // Plain terminals die with the window, and unsaved edits would be lost: ask in the page first
+    // (never a native dialog).
+    const shells = terminals?.shellCount() ?? 0;
+    if (!closeConfirmed && (shells > 0 || unsavedFiles > 0)) {
       e.preventDefault();
-      send('app:close-requested', { shells: terminals.shellCount(), claudes: shellClaudeNow.size });
+      send('app:close-requested', { shells, claudes: shellClaudeNow.size, unsaved: unsavedFiles });
       return;
     }
     db.putSetting('window.bounds', win.getNormalBounds());
@@ -200,7 +203,10 @@ function createWindow() {
   win.webContents.on('console-message', (e) => {
     if (e.level === 'warning' || e.level === 'error') log(`page ${e.level}: ${e.message} (${e.sourceId}:${e.lineNumber})`);
   });
-  win.webContents.on('render-process-gone', (_e, d) => log(`page crashed: ${d.reason}`));
+  win.webContents.on('render-process-gone', (_e, d) => {
+    unsavedFiles = 0; // the page that held them is gone, and couldn't answer a close question
+    log(`page crashed: ${d.reason}`);
+  });
   win.loadFile(path.join(here, '..', 'renderer', 'index.html'));
 }
 
@@ -340,6 +346,18 @@ function registerIpc() {
   ipcMain.handle('files:stat', async (_e, projectId, sourceId, rel) => {
     const src = fileRoot(projectId, sourceId);
     return src ? files.statFile(src.root, String(rel ?? '')) : null;
+  });
+  // Saving from the editor. Same rule as reading: the page names a project (or agent) and a path
+  // inside it, never a folder. files.writeFile refuses anything outside it, and .git.
+  ipcMain.handle('files:write', async (_e, projectId, sourceId, rel, text, expected, force) => {
+    const src = fileRoot(projectId, sourceId);
+    if (!src) return { ok: false, error: 'That copy of the project is gone.' };
+    const seen = expected && Number.isFinite(expected.size) && Number.isFinite(expected.mtimeMs) ? { size: expected.size, mtimeMs: expected.mtimeMs } : null;
+    return files.writeFile(src.root, String(rel ?? ''), text, seen, { force: force === true });
+  });
+  // How many open files have unsaved edits, so closing the window can ask first.
+  ipcMain.on('files:unsaved', (_e, n) => {
+    unsavedFiles = Number.isInteger(n) && n > 0 ? n : 0;
   });
   // What's changed: your uncommitted edits for the project, or everything an agent changed in its copy.
   ipcMain.handle('files:changes', async (_e, projectId, sourceId) => {
@@ -666,6 +684,7 @@ async function captureForDev(out, js) {
   const img = await win.webContents.capturePage();
   writeFileSync(out, img.toPNG());
   log(`captured ${out}`);
+  closeConfirmed = true; // nobody is there to answer "close anyway?"
   app.quit();
 }
 

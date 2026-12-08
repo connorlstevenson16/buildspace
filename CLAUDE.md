@@ -36,6 +36,7 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 - Discard needs the agent's name typed. Focus never starts on a danger button.
 - A conflicting merge must be aborted so the project branch is unchanged. Covered by `test/git.test.js`.
 - The main process only runs git setup steps on folders picked in the dialog, and only on sessions/projects it knows.
+- The Files editor saves through `files.writeFile` only: existing UTF-8 text files inside the project (or an agent's worktree), never inside `.git`, never creating files, and never over a file that changed on disk without the owner choosing to. Unsaved edits are never dropped without a confirm card (tab close, switching copy or project, closing the app).
 
 ## Running
 - `npm start` runs the app; `npm test` runs the tests (Node's built-in runner).

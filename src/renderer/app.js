@@ -84,7 +84,14 @@ const pill = (state) => h('span', { class: `pill ${state}` }, STATE_LABEL[state]
 const mini = (state, title) => h('span', { class: `mini ${state}`, title });
 
 // ---------- navigation ----------
+// Leaving a project drops its open files, so unsaved edits are asked about first.
+function leavingWithUnsaved(next) {
+  if (!filesView.hasUnsaved()) return false;
+  filesView.confirmLeave().then((ok) => ok && next());
+  return true;
+}
 function openProject(id) {
+  if (view.projectId !== id && leavingWithUnsaved(() => openProject(id))) return;
   view = { mode: 'project', projectId: id };
   window.buddy.setLastProject(id);
   selectedKey = null;
@@ -92,6 +99,7 @@ function openProject(id) {
   render();
 }
 function goHome() {
+  if (view.mode !== 'home' && leavingWithUnsaved(goHome)) return;
   view = { mode: 'home', projectId: null };
   window.buddy.setLastProject(null);
   selectedKey = null;
@@ -985,14 +993,15 @@ $('add-project').addEventListener('click', addProject);
 $('panel-close').addEventListener('click', () => select(null));
 $('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));
 // Closing the window ends plain terminals, so ask first (agents started earlier keep running).
-window.buddy.onCloseRequested(async ({ shells, claudes = 0 }) => {
+window.buddy.onCloseRequested(async ({ shells = 0, claudes = 0, unsaved = 0 }) => {
+  const lost = unsaved > 0 ? `Your unsaved changes in ${unsaved === 1 ? 'one file' : `${unsaved} files`} will be lost. To keep them, cancel and save first (Ctrl+S).` : '';
   const ok = await showModal({
     icon: '✕',
     color: '#f87171',
     title: 'Close BuildSpace?',
-    body: claudes > 0
+    body: [shells === 0 ? '' : claudes > 0
       ? `Claude Code is running in ${claudes === 1 ? 'one of your terminals' : `${claudes} of your terminals`}. Closing ends ${claudes === 1 ? 'it' : 'them'}. To keep ${claudes === 1 ? 'it' : 'them'} going, cancel and use “Keep running after I close” above the terminal first. Background agents keep running either way.`
-      : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops. Background Claude agents keep running.`,
+      : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops. Background Claude agents keep running.`, lost],
     actions: [
       { label: 'Cancel', kind: 'btn', value: null },
       { label: 'Close BuildSpace', kind: 'danger', value: true },

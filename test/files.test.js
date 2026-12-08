@@ -1,9 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveInside, listDir, readFile, statFile, isBinary, MAX_FILE_BYTES } from '../src/main/files.js';
+import { resolveInside, listDir, readFile, statFile, writeFile, isBinary, isUtf8, MAX_FILE_BYTES } from '../src/main/files.js';
 
 let tmp, root, outside;
 before(() => {
@@ -87,4 +87,80 @@ test('statFile and isBinary', async () => {
   assert.equal(await statFile(root, '../secret/keys.txt'), null);
   assert.equal(isBinary(Buffer.from('plain text')), false);
   assert.equal(isBinary(Buffer.from([65, 0, 66])), true);
+});
+
+// ---------- saving from the editor ----------
+const seen = async (rel) => {
+  const r = await readFile(root, rel);
+  return { size: r.size, mtimeMs: r.mtimeMs };
+};
+
+test('writeFile saves an existing text file and reports its new size and time', async () => {
+  writeFileSync(path.join(root, 'src', 'edit.js'), 'let a = 1;\n');
+  const r = await writeFile(root, 'src/edit.js', 'let a = 2;\r\n', await seen('src/edit.js'));
+  assert.equal(r.ok, true);
+  assert.equal(readFileSync(path.join(root, 'src', 'edit.js'), 'utf8'), 'let a = 2;\r\n', 'text is written exactly, line endings included');
+  assert.deepEqual({ size: r.size, mtimeMs: r.mtimeMs }, await seen('src/edit.js'));
+});
+
+test('writeFile keeps a byte-order mark the file already had', async () => {
+  const file = path.join(root, 'bom.txt');
+  writeFileSync(file, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('old')]));
+  assert.equal((await writeFile(root, 'bom.txt', 'new', await seen('bom.txt'))).ok, true);
+  assert.deepEqual([...readFileSync(file)], [0xef, 0xbb, 0xbf, ...Buffer.from('new')]);
+});
+
+test('writeFile never writes outside the project', async () => {
+  const secret = path.join(outside, 'keys.txt');
+  for (const rel of ['../secret/keys.txt', 'src/../../secret/keys.txt', secret, 'escape/keys.txt', 'C:secret', '\\\\server\\share\\x', 'a\0b']) {
+    const r = await writeFile(root, rel, 'hacked', null, { force: true });
+    assert.equal(r.ok, false, `refused: ${JSON.stringify(rel)}`);
+  }
+  assert.equal(readFileSync(secret, 'utf8'), 'top secret');
+});
+
+test('writeFile never creates files or folders', async () => {
+  assert.equal((await writeFile(root, 'brand-new.txt', 'x', null, { force: true })).ok, false);
+  assert.equal(existsSync(path.join(root, 'brand-new.txt')), false);
+  assert.equal((await writeFile(root, 'src', 'x', null, { force: true })).ok, false, 'a folder is not a file');
+});
+
+test('writeFile refuses anything inside .git, in any letter case', async () => {
+  mkdirSync(path.join(root, '.git', 'hooks'), { recursive: true });
+  writeFileSync(path.join(root, '.git', 'config'), '[core]\n');
+  writeFileSync(path.join(root, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n');
+  for (const rel of ['.git/config', '.GIT/config', '.git/hooks/pre-commit', 'src/../.git/config']) {
+    assert.equal((await writeFile(root, rel, 'evil', null, { force: true })).ok, false, rel);
+  }
+  assert.equal(readFileSync(path.join(root, '.git', 'config'), 'utf8'), '[core]\n');
+  assert.equal(readFileSync(path.join(root, '.git', 'hooks', 'pre-commit'), 'utf8'), '#!/bin/sh\n');
+});
+
+test('writeFile stops when the file changed on disk, unless forced', async () => {
+  const file = path.join(root, 'src', 'race.js');
+  writeFileSync(file, 'mine');
+  const before = await seen('src/race.js');
+  writeFileSync(file, 'the agent changed this'); // someone else saves in between
+  const r = await writeFile(root, 'src/race.js', 'my edit', before);
+  assert.equal(r.ok, false);
+  assert.equal(r.conflict, true);
+  assert.equal(readFileSync(file, 'utf8'), 'the agent changed this', 'nothing was overwritten');
+  assert.equal((await writeFile(root, 'src/race.js', 'my edit', null)).conflict, true, 'no "last seen" info counts as changed');
+  assert.equal((await writeFile(root, 'src/race.js', 'my edit', before, { force: true })).ok, true);
+  assert.equal(readFileSync(file, 'utf8'), 'my edit');
+});
+
+test('writeFile refuses binary files, other encodings, oversized text and non-text input', async () => {
+  const latin1 = path.join(root, 'latin1.txt');
+  writeFileSync(latin1, Buffer.from([0x63, 0x61, 0x66, 0xe9])); // "café" in Latin-1: not valid UTF-8
+  assert.equal((await readFile(root, 'latin1.txt')).editable, false);
+  assert.equal((await readFile(root, 'src/b.js')).editable, true);
+  assert.equal((await writeFile(root, 'latin1.txt', 'x', null, { force: true })).ok, false);
+  assert.deepEqual([...readFileSync(latin1)], [0x63, 0x61, 0x66, 0xe9]);
+  assert.equal((await writeFile(root, 'logo.png', 'x', null, { force: true })).ok, false);
+  assert.equal((await writeFile(root, 'big.log', 'x', null, { force: true })).ok, false);
+  assert.equal((await writeFile(root, 'src/b.js', 'x'.repeat(MAX_FILE_BYTES + 1), null, { force: true })).ok, false);
+  assert.equal((await writeFile(root, 'src/b.js', { not: 'text' }, null, { force: true })).ok, false);
+  assert.equal(readFileSync(path.join(root, 'src', 'b.js'), 'utf8'), 'export const b = 2;\n');
+  assert.equal(isUtf8(Buffer.from('héllo ✓')), true);
 });

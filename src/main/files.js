@@ -1,6 +1,6 @@
-// Read-only file browsing for the Files view.
+// File browsing and editing for the Files view.
 // The page never hands us a folder: it names a project (or one of its agents) and a path inside it.
-// main.js turns that into a root folder; this module only ever reads inside that root.
+// main.js turns that into a root folder; this module only ever reads and writes inside that root.
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -80,7 +80,9 @@ export async function readFile(root, rel) {
   if (st.size > MAX_FILE_BYTES) return { ...base, kind: 'too-big' };
   const buf = await fs.readFile(file);
   if (isBinary(buf)) return { ...base, kind: 'binary' };
-  return { ...base, kind: 'text', text: buf.toString('utf8').replace(/^﻿/, '') };
+  // editable: false for text in another encoding (it shows with odd characters, and saving it as
+  // UTF-8 would damage it).
+  return { ...base, kind: 'text', text: buf.toString('utf8').replace(/^﻿/, ''), editable: isUtf8(buf) };
 }
 
 // Cheap check used to notice when an open file changes on disk.
@@ -96,4 +98,55 @@ export function isBinary(buf) {
   const n = Math.min(buf.length, 8192);
   for (let i = 0; i < n; i++) if (buf[i] === 0) return true;
   return false;
+}
+
+export function isUtf8(buf) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+const inGitFolder = (realRoot, file) => toRel(realRoot, file).split('/').some((part) => key(part) === '.git');
+
+// Save new text over an existing text file (the Files view's editor). It never creates files.
+// expected = the size and time the page last saw: if the file on disk no longer matches (an agent
+// or another editor changed it), nothing is written and { conflict: true } comes back, unless
+// force is set after the owner chose to overwrite.
+// Refused: anything outside the root, anything inside a .git folder (hooks and config there can
+// run programs), files that aren't UTF-8 text, and text over the size limit.
+export async function writeFile(root, rel, text, expected = null, { force = false } = {}) {
+  if (typeof text !== 'string') return { ok: false, error: 'Nothing to save.' };
+  const file = await resolveInside(root, rel);
+  if (!file) return { ok: false, error: 'That file isn’t part of this project (or it was deleted).' };
+  const realRoot = await fs.realpath(root);
+  if (inGitFolder(realRoot, file)) return { ok: false, error: 'Files inside .git can’t be edited here.' };
+  let st, old;
+  try {
+    st = await fs.stat(file);
+    if (!st.isFile()) return { ok: false, error: 'That’s not a file.' };
+    if (st.size > MAX_FILE_BYTES) return { ok: false, error: 'This file is too large to edit here.' };
+    old = await fs.readFile(file);
+  } catch {
+    return { ok: false, error: 'That file no longer exists.' };
+  }
+  if (isBinary(old) || !isUtf8(old)) return { ok: false, error: 'This file isn’t plain UTF-8 text, so it can’t be edited here.' };
+  if (!force && (!expected || st.size !== expected.size || st.mtimeMs !== expected.mtimeMs)) {
+    return { ok: false, conflict: true, error: 'This file changed on disk since you opened it.' };
+  }
+  const body = Buffer.from(text, 'utf8');
+  // Keep the invisible byte-order mark if the file had one (the page never sees it).
+  const data = old.subarray(0, 3).equals(BOM) ? Buffer.concat([BOM, body]) : body;
+  if (data.length > MAX_FILE_BYTES) return { ok: false, error: 'That’s over the 2 MB limit for editing here.' };
+  try {
+    await fs.writeFile(file, data);
+    const now = await fs.stat(file);
+    return { ok: true, size: now.size, mtimeMs: now.mtimeMs };
+  } catch (err) {
+    const why = err.code === 'EPERM' || err.code === 'EACCES' ? 'the file is read-only or open in another program' : (err.code ?? err.message);
+    return { ok: false, error: `Couldn’t save: ${why}.` };
+  }
 }

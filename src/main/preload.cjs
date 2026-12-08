@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('buddy', {
   readFile: (projectId, sourceId, rel) => ipcRenderer.invoke('files:read', projectId, sourceId, rel),
   statFile: (projectId, sourceId, rel) => ipcRenderer.invoke('files:stat', projectId, sourceId, rel),
   fileChanges: (projectId, sourceId) => ipcRenderer.invoke('files:changes', projectId, sourceId),
+  writeFile: (projectId, sourceId, rel, text, expected, force) => ipcRenderer.invoke('files:write', projectId, sourceId, rel, text, expected, force),
+  setUnsavedCount: (n) => ipcRenderer.send('files:unsaved', n),
 
   openShell: (projectId) => ipcRenderer.invoke('shell:open', projectId),
   moveToBackground: (termId) => ipcRenderer.invoke('shell:to-background', termId),
