@@ -1,0 +1,59 @@
+# BuildSpace: conventions
+
+(Called "Project Buddy" until 2026-11-29. The repo folder and the internal `BUDDY_*` env switches / `window.buddy` bridge keep the old name.)
+
+A desktop workspace for coding from the terminal across projects: terminals, files and git changes per project, for any CLI tool. Claude Code sessions are also watched and steered when Claude Code is installed, but it is **optional**: never make it a requirement or show its absence as an error (decided 2026-12-02). Shared publicly: Windows first, then Mac.
+
+## Scope
+- **Windows 11 only.** No packaged installers (the one-line `install.ps1` just runs the steps below), signing, auto-update, or other OSes. Still use `path`/`os` helpers instead of hard-coded paths.
+- Electron app. The main process (Node) owns all process launching, SQLite and file access. The renderer is UI only, talking to main over IPC through a preload bridge (`contextIsolation: true`, `nodeIntegration: false`).
+- See SPIKE.md for verified Claude Code behaviour. Re-verify before relying on anything not in it.
+
+## Session model
+- "New terminal" = a plain PowerShell (node-pty) in the project folder, with `childEnv()`. The owner types `claude`, `codex`, etc. themselves (decided 2026-12-02 so the app isn't tied to one AI tool). It dies with its tab or the app, so closing either asks first. Plain terminals are never evicted for tab room.
+- Background Claude agents (`claude --bg`, own worktree) are still monitored, and their tab is `claude.exe attach <id>`. Closing that tab kills only the attach process. The `session:new` / trust code that started them from the app is kept, but nothing in the UI calls it now.
+- "Move to background" (`shell:to-background`): a `claude` running in a plain terminal (matched by parent pid, `src/main/shell-claude.js`) is ended, then continued with `claude --bg --resume <sessionId> --permission-mode manual` (SPIKE.md #12). It then has no worktree of its own.
+- Monitoring = poll `claude agents --json --all --cwd <project>` every ~2 s. Hooks are optional extras.
+- Amber ("needs you") = `blocked`, OR `done` and not marked reviewed.
+- Launching goes through an **adapter interface** (`start`, `list`, `attachCommand`, `stop`, `remove`, `transcript`). Only the Claude Code adapter exists; don't build others.
+
+## Security (non-negotiable)
+- No network listeners, no accounts, no telemetry, and **no outbound network calls at all**. (An optional Anthropic API summaries feature was removed on purpose; don't add API usage back.)
+- Never pass `--dangerously-skip-permissions`, `bypassPermissions`, `auto` or `acceptEdits` to sessions. Always `--permission-mode manual`.
+- Never delete a worktree or branch with work in it without an explicit confirmation from the owner.
+- Never commit secrets.
+- Don't read Claude Code's internal key/credential files (`~/.claude/sessions/*.key`, `.credentials.json`).
+- When launching `claude` from the app, **remove `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` from the child's environment** (`childEnv`), so sessions use the Claude Code login (subscription) and a stray key can't switch them to API billing.
+- The renderer has a strict CSP: no inline scripts or `style="…"` attributes. Set styles via `el.style`. Build DOM with `textContent` only, never `innerHTML`, because transcript text is untrusted.
+
+## Code
+- Plain JavaScript (ES modules) unless there's a clear reason otherwise. Keep dependencies few.
+- Anything that parses Claude Code output (agents JSON, `--bg` stdout, transcripts) lives in its own module, is tolerant of unknown or missing fields, and has tests using real samples from `spike/fixtures/`.
+- Ask before any global install.
+
+## Destructive actions
+- Merge, discard, stop, git init and first commit all go through an in-app confirm card (`src/renderer/modal.js`). Never use native dialogs, and never act without a click.
+- Discard needs the agent's name typed. Focus never starts on a danger button.
+- A conflicting merge must be aborted so the project branch is unchanged. Covered by `test/git.test.js`.
+- The main process only runs git setup steps on folders picked in the dialog, and only on sessions/projects it knows.
+
+## Running
+- `npm start` runs the app; `npm test` runs the tests (Node's built-in runner).
+- SQLite uses the built-in `node:sqlite`, which works in Electron 45.
+- npm blocks package install scripts unless approved in `allowScripts` (package.json). node-pty's is declined (it ships prebuilt binaries). Electron 45 downloads its binary on first `require('electron')`, not at install, so scripts get its path via `electronPath()` (scripts/app-running.mjs), never by hard-coding `dist\electron.exe`.
+- For UI checks without touching real data: `BUDDY_DATA_DIR=<scratch> BUDDY_CAPTURE=<out.png> [BUDDY_CAPTURE_JS=…] electron .`
+  - If the capture hangs (another window covers it), add `--disable-features=CalculateNativeWinOcclusion`.
+  - When launching from a Claude Code session, unset `CLAUDE*` and `TERM_PROGRAM*` first.
+
+## Installed app
+- `npm run install-app` / `npm run uninstall-app` (scripts/). Per-user, no admin. Re-run install-app after code changes, with the app closed.
+- **Never modify `electron.exe`** (no rcedit, no packaging tools that embed icons or version info). Smart App Control is on and blocks the rewritten, unknown exe. Copy it unchanged and rename it; the icon goes on the shortcuts.
+- The data folder is pinned to `%APPDATA%\BuildSpace` (`src/main/app-identity.js`). On first start the app moves an old `%APPDATA%\project-buddy` folder there (`migrateLegacyData`). Don't change the name again without a migration like that, or saved projects will seem to vanish.
+- The app ID `com.personal.buildspace` must match between `main.js` and the shortcuts (both use `APP_ID`). install-app removes any other Start-menu/desktop shortcut pointing at the app (old names, a stray "Electron" one), since Windows search shows those instead.
+
+## Testing boundaries
+- Test only with throwaway repos in %TEMP% and `BUDDY_DATA_DIR` pointing at a scratch folder. Never launch test or screenshot runs against the real data folder or the owner's real projects.
+
+## Workflow
+- Phased work. Stop after each phase for review; update STATUS.md (a local notes file, kept out of git on purpose: see `.git/info/exclude`).
+- Commit at meaningful checkpoints, not every edit.

@@ -1,0 +1,36 @@
+{
+  "name": "buildspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop workspace for coding from the terminal across your projects, with Claude Code session tracking",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "type": "module",
+  "main": "src/main/main.js",
+  "scripts": {
+    "prestart": "node scripts/vendor.mjs",
+    "start": "electron .",
+    "predev": "node scripts/vendor.mjs",
+    "dev": "electron .",
+    "test": "node --test test/",
+    "install-app": "node scripts/vendor.mjs && node scripts/install-app.mjs",
+    "uninstall-app": "node scripts/uninstall-app.mjs",
+    "make-icon": "electron scripts/make-icon.cjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "monaco-editor": "0.58.0"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0"
+  },
+  "allowScripts": {
+    "electron@45.6.1": true,
+    "node-pty@1.1.0": false
+  },
+  "productName": "BuildSpace"
+}

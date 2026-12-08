@@ -1,0 +1,68 @@
+// Tool-agnostic rules: which project a session belongs to, and what colour/state the app shows.
+import path from 'node:path';
+
+const caseInsensitive = process.platform === 'win32';
+
+function norm(p) {
+  let r = path.resolve(p).replace(/[\\/]+$/, '');
+  return caseInsensitive ? r.toLowerCase() : r;
+}
+
+// A session belongs to a project if its cwd is the project folder or one of the project's
+// Claude worktrees (<project>/.claude/worktrees/<name>). The deepest matching project wins.
+export function matchProject(cwd, projects) {
+  if (!cwd) return null;
+  const c = norm(cwd);
+  let best = null;
+  for (const p of projects) {
+    const root = norm(p.path);
+    const wt = norm(path.join(p.path, '.claude', 'worktrees')) + path.sep;
+    const hit = c === root || c.startsWith(caseInsensitive ? wt.toLowerCase() : wt);
+    if (hit && (!best || root.length > norm(best.path).length)) best = p;
+  }
+  return best;
+}
+
+export function worktreeName(cwd) {
+  const m = /[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)/i.exec(cwd ?? '');
+  return m ? m[1] : null;
+}
+
+// App states: 'working' | 'needs-you' | 'idle' | 'done' | 'failed' | 'stopped'
+// Returns { appState, reason } where reason is a short raw-status fallback text.
+export function deriveState(s, { reviewed = false } = {}) {
+  if (s.state === 'failed') return { appState: 'failed', reason: 'Failed' };
+  if (s.state === 'stopped') return { appState: 'stopped', reason: 'Stopped' };
+  if (s.state === 'blocked' || s.activity === 'waiting') {
+    return { appState: 'needs-you', reason: s.waitingFor ? `Waiting: ${s.waitingFor}` : 'Waiting for you' };
+  }
+  if (s.state === 'done') {
+    return reviewed
+      ? { appState: 'done', reason: 'Finished' }
+      : { appState: 'needs-you', reason: 'Finished — ready for your review' };
+  }
+  // state 'working' (background) or no state at all (interactive session)
+  if (s.activity === 'idle') return { appState: 'idle', reason: 'Idle' };
+  return { appState: 'working', reason: 'Working' };
+}
+
+export function summarizeCounts(appStates) {
+  const c = { working: 0, 'needs-you': 0, idle: 0, done: 0, failed: 0, stopped: 0 };
+  for (const s of appStates) if (s in c) c[s]++;
+  const parts = [];
+  if (c.working) parts.push(`${c.working} working`);
+  if (c['needs-you']) parts.push(`${c['needs-you']} needs you`);
+  if (c.failed) parts.push(`${c.failed} failed`);
+  if (c.idle) parts.push(`${c.idle} idle`);
+  if (c.done) parts.push(`${c.done} done`);
+  return { counts: c, line: parts.length ? parts.join(', ') : 'No agents' };
+}
+
+// A name you typed for an agent: one line, no control characters, at most 60 characters.
+// Empty → null, which means "go back to its own name".
+export const MAX_DISPLAY_NAME = 60;
+export function cleanDisplayName(name) {
+  if (typeof name !== 'string') return null;
+  const s = name.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return s ? s.slice(0, MAX_DISPLAY_NAME).trim() : null;
+}

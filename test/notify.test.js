@@ -1,0 +1,54 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { transitions, sessionStates, describe, shouldAlert } from '../src/main/notify.js';
+import { DEFAULTS } from '../src/main/settings.js';
+
+test('shouldAlert follows your settings', () => {
+  const ev = { kind: 'finished' };
+  const s = (over) => ({ ...DEFAULTS, ...over });
+  assert.equal(shouldAlert(ev, s({}), false), true); // default: in the background → alert
+  assert.equal(shouldAlert(ev, s({}), true), false); // default: you're looking at the app → no alert
+  assert.equal(shouldAlert(ev, s({ 'alerts.when': 'always' }), true), true);
+  assert.equal(shouldAlert(ev, s({ 'alerts.when': 'off' }), false), false);
+  assert.equal(shouldAlert(ev, s({ 'alerts.finished': false }), false), false);
+  assert.equal(shouldAlert({ kind: 'needs-you' }, s({ 'alerts.finished': false }), false), true);
+  assert.equal(shouldAlert({ kind: 'failed' }, s({ 'alerts.failed': false }), false), false);
+});
+
+const m = (entries) => new Map(entries.map(([k, appState, rawState]) => [k, { appState, rawState, name: k, summary: '', projectName: 'P' }]));
+
+test('nothing on the first sighting (app start or a new project)', () => {
+  assert.deepEqual(transitions(new Map(), m([['a', 'needs-you', 'blocked'], ['b', 'needs-you', 'done']])), []);
+});
+
+test('working -> waiting raises needs-you', () => {
+  const ev = transitions(m([['a', 'working', 'working']]), m([['a', 'needs-you', 'blocked']]));
+  assert.deepEqual(ev.map((e) => [e.key, e.kind]), [['a', 'needs-you']]);
+});
+
+test('finishing raises one "finished" alert, not also "needs you"', () => {
+  const ev = transitions(m([['a', 'working', 'working']]), m([['a', 'needs-you', 'done']]));
+  assert.deepEqual(ev.map((e) => e.kind), ['finished']);
+});
+
+test('failure raises failed', () => {
+  const ev = transitions(m([['a', 'working', 'working']]), m([['a', 'failed', 'failed']]));
+  assert.deepEqual(ev.map((e) => e.kind), ['failed']);
+});
+
+test('no repeats while the state stays the same, and marking reviewed is silent', () => {
+  assert.deepEqual(transitions(m([['a', 'needs-you', 'blocked']]), m([['a', 'needs-you', 'blocked']])), []);
+  assert.deepEqual(transitions(m([['a', 'needs-you', 'done']]), m([['a', 'done', 'done']])), []);
+});
+
+test('interactive sessions (no raw state) alert when they start waiting', () => {
+  const ev = transitions(m([['i', 'working', null]]), m([['i', 'needs-you', null]]));
+  assert.deepEqual(ev.map((e) => e.kind), ['needs-you']);
+});
+
+test('sessionStates + describe', () => {
+  const snap = { projects: [{ name: 'Alpha', sessions: [{ key: 'k', appState: 'needs-you', rawState: 'done', name: 'fix-login', summary: 'Fixed it.' }] }] };
+  const st = sessionStates(snap);
+  assert.equal(st.get('k').projectName, 'Alpha');
+  assert.deepEqual(describe({ kind: 'finished', ...st.get('k') }), { title: '✓ fix-login finished · Alpha', body: 'Fixed it.' });
+});

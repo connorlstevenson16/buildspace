@@ -1,0 +1,161 @@
+// Polls the adapter, matches sessions to projects, derives app states,
+// and hands a complete snapshot to the window whenever anything visible changes.
+import { matchProject, deriveState, summarizeCounts, worktreeName } from './state.js';
+
+// changedFiles(session, project, rememberedWorktree) → Promise<number|null>: how many files a
+// finished agent changed. Only called when an agent becomes done/stopped, then cached until its
+// state changes, so git isn't run on every poll.
+export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2000, onSnapshot, onSessions = null, ignore = null, log = () => {} }) {
+  const mem = new Map(); // session key -> per-session memory (last raw state, worktree, file count)
+  let lastJson = '';
+  let timer = null;
+  let stopped = false;
+  let lastError = null;
+  let latestSessions = [];
+  let noClaudeLogged = false;
+
+  async function tick() {
+    try {
+      latestSessions = await adapter.list();
+      lastError = null;
+      onSessions?.(latestSessions);
+      if (ignore) latestSessions = latestSessions.filter((s) => !ignore(s));
+    } catch (err) {
+      // No Claude Code on this PC is normal: BuildSpace works as a terminal workspace without it.
+      // It just has no sessions to show, and nothing is reported as an error.
+      if (/ENOENT|not recognized/i.test(String(err?.message))) {
+        if (!noClaudeLogged) log('Claude Code not found; showing no sessions (that’s fine)');
+        noClaudeLogged = true;
+        latestSessions = [];
+        lastError = null;
+      } else {
+        lastError = `Could not read Claude Code sessions: ${err?.message ?? err}`;
+        log(lastError);
+      }
+    }
+    await publish();
+  }
+
+  async function publish() {
+    const projects = db.listProjects();
+    const byProject = new Map(projects.map((p) => [p.id, []]));
+
+    for (const s of latestSessions) {
+      const project = matchProject(s.cwd, projects);
+      if (!project) continue;
+      const m = mem.get(s.key) ?? {};
+      mem.set(s.key, m);
+
+      // A session that leaves "done" (you replied, it's working again) needs a fresh review later.
+      if (m.prevRaw === 'done' && s.state !== 'done') db.setReviewed(s.key, false);
+      m.prevRaw = s.state;
+      if (worktreeName(s.cwd)) m.worktree = s.cwd; // remembered: a stopped session reports the repo root instead
+
+      const { appState, reason } = deriveState(s, { reviewed: db.isReviewed(s.key) });
+      let transcript = null;
+      let subagents = [];
+      try {
+        transcript = await adapter.readTranscript(s);
+        subagents = await adapter.listSubagents(s);
+      } catch (err) {
+        log(`transcript read failed for ${s.key}: ${err?.message ?? err}`);
+      }
+
+      const files = fileCount(s, project, m);
+      const ownName = s.name ?? worktreeName(s.cwd) ?? clip(transcript?.prompt, 40) ?? s.shortId ?? 'Session';
+
+      byProject.get(project.id).push({
+        key: s.key,
+        shortId: s.shortId,
+        kind: s.kind,
+        name: db.displayName(s.key) ?? ownName,
+        ownName, // its name in Claude Code, shown when you rename it
+        worktree: worktreeName(s.cwd) ?? worktreeName(m.worktree),
+        startedAt: s.startedAt,
+        appState,
+        rawState: s.state,
+        waitingFor: s.waitingFor,
+        alive: s.pid != null, // its process is still running (even if idle or finished)
+        changedFiles: files, // number for finished/stopped agents once known, else null
+        reviewed: s.state === 'done' && appState === 'done',
+        reason,
+        summary: reason, // the one-line status shown under the agent's name
+        prompt: transcript?.prompt ?? null,
+        steps: transcript?.steps ?? [],
+        lastText: transcript?.lastText ?? null,
+        lastTextAt: transcript?.lastTextAt ?? null,
+        subagents,
+      });
+    }
+
+    const snapshot = {
+      error: lastError,
+      projects: projects.map((p) => {
+        const sessions = byProject.get(p.id).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+        const { counts, line } = summarizeCounts(sessions.map((s) => s.appState));
+        return { ...p, sessions, counts, countLine: line };
+      }),
+    };
+    const json = JSON.stringify(snapshot);
+    if (json !== lastJson) {
+      lastJson = json;
+      onSnapshot(snapshot);
+    }
+  }
+
+  function fileCount(s, project, m) {
+    const finished = s.state === 'done' || s.state === 'stopped';
+    if (!finished || !changedFiles || !s.shortId) {
+      m.filesFor = null; // working again: recount next time it finishes
+      return null;
+    }
+    if (m.filesFor === s.state) return m.files ?? null;
+    if (!m.filesPending) {
+      m.filesPending = true;
+      changedFiles(s, project, m.worktree)
+        .then((n) => {
+          m.files = Number.isFinite(n) ? n : null;
+          m.filesFor = s.state;
+        })
+        .catch(() => {
+          m.files = null;
+          m.filesFor = s.state;
+        })
+        .finally(() => {
+          m.filesPending = false;
+          publish().catch((e) => log(String(e)));
+        });
+    }
+    return m.files ?? null;
+  }
+
+  async function loop() {
+    if (stopped) return;
+    await tick();
+    timer = setTimeout(loop, intervalMs);
+  }
+
+  return {
+    start: () => loop(),
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+    },
+    refresh: () => publish(), // e.g. after adding a project or marking reviewed
+    poll: () => tick(), // re-read sessions now (e.g. right after starting one)
+    current: () => (lastJson ? JSON.parse(lastJson) : null),
+    // The raw session for a key, only if it belongs to one of your projects.
+    findSession(key) {
+      const s = latestSessions.find((x) => x.key === key);
+      if (!s) return null;
+      const project = matchProject(s.cwd, db.listProjects());
+      return project ? { session: s, project, rememberedWorktree: mem.get(key)?.worktree ?? null } : null;
+    },
+  };
+}
+
+function clip(s, n) {
+  if (!s) return null;
+  s = s.replace(/\s+/g, ' ');
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}

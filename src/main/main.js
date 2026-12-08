@@ -1,0 +1,677 @@
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen } from 'electron';
+import { transitions, sessionStates, describe, shouldAlert } from './notify.js';
+import { removeStrayShortcuts } from './stray-shortcut.js';
+import path from 'node:path';
+import { spawn, execFile } from 'node:child_process';
+import { writeFileSync, existsSync } from 'node:fs';
+import { openDb } from './db.js';
+import { createClaudeCodeAdapter, childEnv, MAX_TASK_CHARS } from './adapters/claude-code/index.js';
+import { createMonitor } from './monitor.js';
+import { createTerminalHost } from './terminal.js';
+import { createTrustWatch } from './trust-watch.js';
+import * as git from './git.js';
+import { createFinisher, resolveWorktree } from './finish.js';
+import { readSettings, writeSetting } from './settings.js';
+import { cleanDisplayName, matchProject } from './state.js';
+import { createShellClaudeWatch } from './shell-claude.js';
+import * as files from './files.js';
+import * as preflight from './preflight.js';
+import { APP_ID, PRODUCT_NAME, TOAST_CLSID, DB_FILE, dataFolder, migrateLegacyData } from './app-identity.js';
+
+const here = import.meta.dirname;
+
+// Developer switches that drive the app (answer the folder dialog, run script in the page, take a
+// screenshot) only work in a dev copy (`npm start`), never in the installed app.
+const devEnv = (name) => (app.isPackaged ? undefined : process.env[name]);
+
+app.setName(PRODUCT_NAME);
+
+// No outbound network, enforced (see CLAUDE.md). BuildSpace's own code never connects anywhere;
+// these also stop Chromium's built-in background traffic: proxy auto-detection (a "wpad" lookup on
+// the local network), name lookups of any kind, component updates and reliability reports.
+// Checked with --log-net-log: no sockets, no lookups.
+app.commandLine.appendSwitch('no-proxy-server');
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+app.commandLine.appendSwitch('disable-domain-reliability');
+
+// Data folder: always %APPDATA%\BuildSpace (dev and installed share it), unless the
+// BUDDY_DATA_DIR developer switch points somewhere else for testing.
+// First run after the rename: move the old %APPDATA%\project-buddy folder over.
+let dataMigration = 'none';
+if (!process.env.BUDDY_DATA_DIR) {
+  try {
+    dataMigration = migrateLegacyData(app.getPath('appData'));
+  } catch (err) {
+    dataMigration = `failed: ${err?.message ?? err}`;
+  }
+}
+app.setPath('userData', dataFolder(app.getPath('appData'), process.env.BUDDY_DATA_DIR));
+
+// Only one copy at a time: a second launch just brings the open window to the front
+// (two copies would fight over the cache folder and send every alert twice).
+if (!devEnv('BUDDY_CAPTURE') && !app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+app.on('second-instance', () => {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
+
+// Windows labels desktop alerts with the app's identity; without this they say "Electron".
+// The installed app's Start-menu shortcut carries the same ID, which adds the name and icon.
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_ID);
+  app.setToastActivatorCLSID(TOAST_CLSID); // matches the shortcuts, so Electron doesn't make an "Electron" one
+}
+const ICON = path.join(here, '..', '..', 'assets', 'icon.png');
+
+let win = null;
+let monitor = null;
+let db = null;
+let terminals = null;
+let finisher = null;
+let closeConfirmed = false; // you confirmed closing while plain terminals were open
+const adapter = createClaudeCodeAdapter();
+const trustWatch = createTrustWatch();
+const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
+let shellClaudeNow = new Map(); // plain-terminal tab id -> the interactive claude session running in it
+let shellClaudeJson = '';
+async function refreshShellClaude(sessions) {
+  if (!terminals) return;
+  const shells = terminals.list().filter((t) => t.kind === 'shell').map((t) => ({ id: t.id, pid: terminals.pidOf(t.id) }));
+  shellClaudeNow = await shellClaude.update(sessions, shells);
+  // The page only needs to know which tabs have one, and its name and activity.
+  const forPage = Object.fromEntries([...shellClaudeNow].map(([id, s]) => [id, { key: s.key, name: s.name, activity: s.activity }]));
+  const json = JSON.stringify(forPage);
+  if (json !== shellClaudeJson) {
+    shellClaudeJson = json;
+    send('shell:claude', forPage);
+  }
+}
+const CTRL_C = '\x03';
+const processAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const log = (msg) => console.log(`[buddy] ${msg}`);
+const send = (channel, payload) => win?.webContents.send(channel, payload);
+
+// ---- First-run checks (Claude Code installed, new enough, logged in; Git installed) ----
+// Run at start. While anything is wrong, re-run every 15 s with a fresh PATH from the registry,
+// so installing a missing program in another window is noticed without restarting the app.
+let setup = { checked: false, items: [] };
+let setupRun = null;
+let setupTimer = null;
+function checkSetup({ refreshPath = false } = {}) {
+  setupRun ??= (async () => {
+    if (refreshPath) {
+      const fresh = await preflight.freshPath().catch(() => null);
+      if (fresh) process.env.PATH = preflight.mergePath(fresh, process.env.PATH);
+      adapter.resetExe();
+    }
+    const items = await preflight.runChecks({ env: childEnv() }).catch((err) => {
+      log(`setup check failed: ${errText(err)}`);
+      return setup.items;
+    });
+    const wasBroken = setup.items.length > 0;
+    const changed = !setup.checked || JSON.stringify(items) !== JSON.stringify(setup.items);
+    setup = { checked: true, items };
+    if (changed) {
+      log(`setup check: ${items.length ? items.map((i) => i.id).join(', ') : 'all good'}`);
+      send('setup', setup);
+    }
+    if (wasBroken && !items.length) monitor?.poll().catch(() => {});
+    clearTimeout(setupTimer);
+    if (items.length) setupTimer = setTimeout(() => checkSetup({ refreshPath: true }), 15000);
+    return setup;
+  })().finally(() => {
+    setupRun = null;
+  });
+  return setupRun;
+}
+
+// Window size/position from last time, if it still fits on a connected screen.
+function savedBounds() {
+  const b = db.getSetting('window.bounds');
+  if (!b || !Number.isFinite(b.width) || !Number.isFinite(b.height)) return {};
+  const visible = screen.getAllDisplays().some((d) => {
+    const a = d.workArea;
+    return b.x < a.x + a.width - 100 && b.x + b.width > a.x + 100 && b.y >= a.y - 10 && b.y < a.y + a.height - 100;
+  });
+  return visible ? { x: b.x, y: b.y, width: b.width, height: b.height } : { width: b.width, height: b.height };
+}
+
+function createWindow() {
+  const bounds = savedBounds();
+  win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    ...bounds,
+    minWidth: 900,
+    minHeight: 560,
+    backgroundColor: '#0a0b0f',
+    icon: ICON,
+    title: PRODUCT_NAME,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(here, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  // The page only ever loads the app's own files. Anything else is refused before it starts
+  // (the page's CSP already says the same; this is the second lock).
+  win.webContents.session.webRequest.onBeforeRequest((details, cb) => {
+    cb({ cancel: !/^(file|devtools|blob|data):/i.test(details.url) });
+  });
+  if (db.getSetting('window.maximized')) win.maximize();
+  win.on('close', (e) => {
+    // Plain terminals die with the window: ask in the page first (never a native dialog).
+    if (!closeConfirmed && terminals?.shellCount() > 0 && !devEnv('BUDDY_CAPTURE')) {
+      e.preventDefault();
+      send('app:close-requested', { shells: terminals.shellCount(), claudes: shellClaudeNow.size });
+      return;
+    }
+    db.putSetting('window.bounds', win.getNormalBounds());
+    db.putSetting('window.maximized', win.isMaximized());
+  });
+  // The page never needs camera, microphone, screen capture, location, etc.
+  win.webContents.session.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  // Never navigate away or open new windows; external links go to the real browser.
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  // Surface page errors in the terminal that ran `npm start`.
+  win.webContents.on('console-message', (e) => {
+    if (e.level === 'warning' || e.level === 'error') log(`page ${e.level}: ${e.message} (${e.sourceId}:${e.lineNumber})`);
+  });
+  win.webContents.on('render-process-gone', (_e, d) => log(`page crashed: ${d.reason}`));
+  win.loadFile(path.join(here, '..', 'renderer', 'index.html'));
+}
+
+// Windows PowerShell, which every Windows 11 PC has.
+const shellExe = () => path.join(process.env.SystemRoot ?? 'C:\\Windows','System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const projectById = (id) => db.listProjects().find((p) => p.id === Number(id)) ?? null;
+const errText = (err) => String(err?.message ?? err);
+
+function registerIpc() {
+  ipcMain.handle('snapshot:get', () => monitor.current());
+  ipcMain.handle('setup:get', () => (setup.checked ? setup : checkSetup()));
+  ipcMain.handle('setup:recheck', () => checkSetup({ refreshPath: true }));
+  ipcMain.handle('ui:get-last-project', () => db.getSetting('ui.lastProject'));
+  // "Open when I sign in" is Windows' own startup setting, so it's read live rather than stored.
+  // Only meaningful for the installed app (a dev copy would register electron.exe).
+  const loginItem = () => ({
+    available: app.isPackaged,
+    enabled: app.isPackaged && app.getLoginItemSettings().openAtLogin,
+  });
+  ipcMain.handle('login-item:set', (_e, enabled) => {
+    if (!app.isPackaged) return { ok: false, error: 'Install the app to use this.' };
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: process.execPath });
+    return { ok: true, ...loginItem() };
+  });
+  ipcMain.handle('settings:get', () => ({
+    settings: readSettings(db),
+    loginItem: loginItem(),
+    installed: app.isPackaged,
+    dataFolder: app.getPath('userData'),
+  }));
+  ipcMain.handle('settings:set', (_e, key, value) => writeSetting(db, String(key), value));
+  ipcMain.handle('settings:open-data-folder', () => shell.openPath(app.getPath('userData')));
+  ipcMain.on('ui:set-last-project', (_e, id) => db.putSetting('ui.lastProject', id == null ? null : Number(id)));
+
+  // ---- Add project: pick → inspect → (optional git setup steps you confirm) → save ----
+  // Only folders you picked in the dialog (or the repo they sit in) are accepted by the steps below.
+  const picked = new Set();
+  const allowed = (dir) => typeof dir === 'string' && picked.has(path.resolve(dir).toLowerCase());
+  const allow = (dir) => dir && picked.add(path.resolve(dir).toLowerCase());
+
+  ipcMain.handle('project:pick', async () => {
+    const res = devEnv('BUDDY_PICK_DIR') // dev switch: answer the folder dialog in automated tests
+      ? { canceled: false, filePaths: [devEnv('BUDDY_PICK_DIR')] }
+      : await dialog.showOpenDialog(win, { title: 'Choose a project folder', properties: ['openDirectory'] });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const dir = res.filePaths[0];
+    let info;
+    try {
+      info = await git.inspectFolder(dir);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      checkSetup({ refreshPath: true }); // git can't be run: bring up the setup card
+      return { gitMissing: true };
+    }
+    allow(dir);
+    allow(info.toplevel);
+    return { dir, name: path.basename(dir), info };
+  });
+  ipcMain.handle('project:inspect', async (_e, dir) => {
+    if (!allowed(dir)) return null;
+    return { dir, name: path.basename(dir), info: await git.inspectFolder(dir) };
+  });
+  ipcMain.handle('project:preview', async (_e, dir) => (allowed(dir) ? git.previewFirstCommit(dir) : null));
+  ipcMain.handle('project:setup', async (_e, dir, step) => {
+    if (!allowed(dir)) return { ok: false, error: 'Unknown folder.' };
+    try {
+      if (step === 'init') await git.initRepo(dir);
+      else if (step === 'first-commit') return { ok: true, ...(await git.firstCommit(dir)) };
+      else if (step === 'ignore') await git.ignoreWorktrees(dir);
+      else return { ok: false, error: 'Unknown step.' };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
+  ipcMain.handle('project:save', async (_e, dir) => {
+    if (!allowed(dir)) return null;
+    const project = db.addProject(path.basename(dir), dir);
+    await monitor.refresh();
+    return project;
+  });
+  ipcMain.handle('project:remove', async (_e, id) => {
+    db.removeProject(Number(id));
+    await monitor.refresh();
+  });
+  ipcMain.handle('session:reviewed', async (_e, key, reviewed) => {
+    db.setReviewed(String(key), Boolean(reviewed));
+    await monitor.refresh();
+  });
+
+  // Rename an agent in BuildSpace only (its worktree, branch and Claude Code name are unchanged).
+  ipcMain.handle('session:rename', async (_e, key, name) => {
+    const found = monitor.findSession(String(key));
+    if (!found) return { ok: false, error: 'That session is no longer listed.' };
+    db.setDisplayName(found.session.key, cleanDisplayName(name));
+    await monitor.refresh();
+    return { ok: true };
+  });
+
+  // ---- Files view (read-only). The page names a project and a source: 'project', or an agent's
+  // session key for its worktree. The folder is always worked out here, never taken from the page.
+  function fileSources(projectId) {
+    const project = projectById(projectId);
+    if (!project) return null;
+    const list = [{ id: 'project', label: project.name, root: project.path, worktree: false }];
+    const seen = new Set([path.resolve(project.path).toLowerCase()]);
+    const sessions = monitor.current()?.projects.find((p) => p.id === project.id)?.sessions ?? [];
+    for (const s of sessions) {
+      const found = monitor.findSession(s.key);
+      if (!found) continue;
+      const wt = resolveWorktree(found.session, found.project, found.rememberedWorktree);
+      if (!wt || !git.insideWorktreesDir(project.path, wt) || !existsSync(wt)) continue;
+      const k = path.resolve(wt).toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      list.push({ id: s.key, label: s.name, root: wt, worktree: true });
+    }
+    // Dev switch for screenshot runs: a worktree folder treated as an agent's copy, so the Files
+    // view can be checked without starting a real agent. Same rule: only under .claude/worktrees.
+    const devWt = devEnv('BUDDY_DEV_WORKTREE');
+    if (devWt && git.insideWorktreesDir(project.path, devWt) && existsSync(devWt) && !seen.has(path.resolve(devWt).toLowerCase())) {
+      list.push({ id: 'dev-worktree', label: path.basename(devWt), root: devWt, worktree: true });
+    }
+    return { project, list };
+  }
+  const fileRoot = (projectId, sourceId) => fileSources(projectId)?.list.find((x) => x.id === String(sourceId)) ?? null;
+  ipcMain.handle('files:sources', (_e, projectId) =>
+    fileSources(projectId)?.list.map(({ id, label, worktree }) => ({ id, label, worktree })) ?? []);
+  ipcMain.handle('files:list', async (_e, projectId, sourceId, rel) => {
+    const src = fileRoot(projectId, sourceId);
+    return src ? files.listDir(src.root, String(rel ?? '')) : { ok: false, error: 'That copy of the project is gone.' };
+  });
+  ipcMain.handle('files:read', async (_e, projectId, sourceId, rel) => {
+    const src = fileRoot(projectId, sourceId);
+    return src ? files.readFile(src.root, String(rel ?? '')) : { ok: false, error: 'That copy of the project is gone.' };
+  });
+  ipcMain.handle('files:stat', async (_e, projectId, sourceId, rel) => {
+    const src = fileRoot(projectId, sourceId);
+    return src ? files.statFile(src.root, String(rel ?? '')) : null;
+  });
+  // What's changed: your uncommitted edits for the project, or everything an agent changed in its copy.
+  ipcMain.handle('files:changes', async (_e, projectId, sourceId) => {
+    const found = fileSources(projectId);
+    const src = found?.list.find((x) => x.id === String(sourceId));
+    if (!src) return [];
+    try {
+      let changed;
+      if (src.worktree) {
+        const rep = await git.worktreeReport(found.project.path, src.root);
+        changed = [...rep.committed, ...rep.uncommitted];
+      } else {
+        const out = await git.git(src.root, ['status', '--porcelain=v1', '-uall']);
+        changed = out.code === 0 ? git.parseStatus(out.stdout).filter((f) => !/^\.claude\/worktrees\//.test(f.path)) : [];
+      }
+      const byPath = new Map();
+      for (const f of changed) byPath.set(f.path.replace(/^"|"$/g, ''), f.kind);
+      return [...byPath].slice(0, 2000).map(([p, kind]) => ({ path: p, kind }));
+    } catch {
+      return [];
+    }
+  });
+
+  // ---- New terminal: a plain PowerShell in the project folder. You type claude, codex… yourself.
+  // The API key is still kept out, so a `claude` typed here uses your Claude Code login.
+  ipcMain.handle('shell:open', async (_e, projectId) => {
+    const project = projectById(projectId);
+    if (!project) return { ok: false, error: 'Unknown project.' };
+    const spec = { file: shellExe(), args: ['-NoLogo'], cwd: project.path, env: childEnv() };
+    try {
+      return { ok: true, termId: terminals.open(spec, { label: `shell ${project.name}`, kind: 'shell' }) };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
+  // Move to background: the `claude` running in a plain terminal ends there and continues as a
+  // background agent under the same id (SPIKE.md #11), so it outlives the app. Always manual mode.
+  ipcMain.handle('shell:to-background', async (_e, termId) => {
+    const id = Number(termId);
+    const s = shellClaudeNow.get(id);
+    if (!s) return { ok: false, error: 'No Claude Code session is running in this terminal.' };
+    if (!db.listProjects().some((p) => matchProject(s.cwd, [p]))) return { ok: false, error: 'That session isn’t in one of your projects.' };
+    log(`moving ${s.key} (pid ${s.pid}) from terminal ${id} to the background`);
+    // Ask it to quit the normal way first (Ctrl+C twice), then make sure.
+    terminals.write(id, CTRL_C);
+    await new Promise((r) => setTimeout(r, 400));
+    terminals.write(id, CTRL_C);
+    for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
+    if (processAlive(s.pid)) {
+      log(`claude ${s.pid} didn't exit on Ctrl+C; ending it`);
+      await new Promise((r) => execFile('taskkill', ['/PID', String(s.pid), '/T', '/F'], { windowsHide: true }, () => r()));
+      for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
+    }
+    if (processAlive(s.pid)) return { ok: false, error: 'It didn’t stop, so it wasn’t moved. Try typing /exit in the terminal first.' };
+    try {
+      const moved = await adapter.resumeInBackground(s.key, s.cwd);
+      log(`moved to the background as ${moved.shortId}`);
+      shellClaudeNow.delete(id);
+      // `--bg --resume` names it by its id; keep the name it had (unless you already renamed it).
+      if (s.name && !db.displayName(s.key)) db.setDisplayName(s.key, cleanDisplayName(s.name));
+      monitor.poll().catch(() => {});
+      const spec = await adapter.attachSpec({ shortId: moved.shortId, cwd: s.cwd });
+      const attachId = terminals.open(spec, { label: `attach ${moved.shortId}`, shortId: moved.shortId });
+      return { ok: true, shortId: moved.shortId, name: db.displayName(s.key) ?? moved.shortId, termId: attachId };
+    } catch (err) {
+      log(`move to background failed: ${errText(err)}`);
+      return { ok: false, error: `${errText(err)}\n\nThe conversation is saved: run \`claude --resume\` in the terminal to pick it up.` };
+    }
+  });
+
+  // Closing the window ends plain terminals, so the page asks first (agents keep running).
+  ipcMain.handle('app:confirm-close', () => {
+    closeConfirmed = true;
+    win?.close();
+  });
+
+  // ---- Claude Code agent: start a background session in its own worktree, then attach to it ----
+  ipcMain.handle('session:new', async (_e, projectId, name, task) => {
+    const project = projectById(projectId);
+    if (!project) return { ok: false, error: 'Unknown project.' };
+    task = typeof task === 'string' ? task.trim() : '';
+    if (task.length > MAX_TASK_CHARS) return { ok: false, error: 'That task is very long. Start the agent with a shorter one and paste the rest in its terminal.' };
+    name = typeof name === 'string' ? name : null;
+    const t0 = Date.now();
+    log(`starting a session in ${project.path}`);
+    try {
+      const started = await adapter.start(project.path, { name, task: task || null });
+      log(`started ${started.shortId} (${started.name}) in ${Date.now() - t0} ms`);
+      monitor.poll().catch(() => {});
+      const spec = await adapter.attachSpec({ shortId: started.shortId, cwd: project.path });
+      const termId = terminals.open(spec, { label: `attach ${started.shortId}`, shortId: started.shortId });
+      return { ok: true, ...started, termId };
+    } catch (err) {
+      log(`start ended after ${Date.now() - t0} ms: ${err?.code ?? ''} ${errText(err)}`);
+      if (err?.code === 'TRUST_REQUIRED') return { ok: false, trustRequired: true };
+      log(`start failed: ${errText(err)}`);
+      return { ok: false, error: errText(err) };
+    }
+  });
+
+  // One-time folder trust: plain interactive `claude` in the project. Once you choose "Yes", the
+  // monitor sees it (trust-watch.js) and ends it, so you're never left typing into it; the page then
+  // starts the agent you asked for. Choosing "No" or typing /exit ends it too.
+  ipcMain.handle('trust:open', async (_e, projectId) => {
+    const project = projectById(projectId);
+    if (!project) return { ok: false, error: 'Unknown project.' };
+    const spec = await adapter.trustSpec(project.path);
+    const termId = terminals.open(spec, { label: `trust ${project.name}`, onExit: () => trustWatch.remove(termId) });
+    trustWatch.add(termId, terminals.pidOf(termId));
+    monitor.poll().catch(() => {});
+    return { ok: true, termId };
+  });
+
+  ipcMain.handle('term:open', async (_e, key) => {
+    const found = monitor.findSession(String(key));
+    if (!found) return { ok: false, error: 'That session is no longer running here.' };
+    const spec = await adapter.attachSpec(found.session);
+    if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
+    const existing = terminals.findBySession(found.session.shortId); // already open in a tab: just switch to it
+    if (existing) return { ok: true, termId: existing.id, existing: true };
+    try {
+      return { ok: true, termId: terminals.open(spec, { label: `attach ${found.session.shortId}`, shortId: found.session.shortId }) };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
+  ipcMain.on('term:input', (_e, id, data) => terminals.write(id, data));
+  ipcMain.on('term:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
+  ipcMain.handle('term:close', (_e, id) => {
+    trustWatch.remove(Number(id));
+    terminals.close(Number(id));
+  });
+
+  // Quick reply: type a message into a session that's waiting for one. Never for permission prompts.
+  ipcMain.handle('session:reply', async (_e, key, text) => {
+    const found = monitor.findSession(String(key));
+    const msg = String(text ?? '').trim();
+    if (!found) return { ok: false, error: 'That session is no longer running here.' };
+    if (!msg) return { ok: false, error: 'Type a message first.' };
+    if (msg.length > 4000) return { ok: false, error: 'That message is too long for a quick reply; open the terminal instead.' };
+    if (found.session.waitingFor === 'permission prompt') {
+      return { ok: false, error: 'It’s asking for permission. Review that in the terminal so you can see exactly what it wants to do.' };
+    }
+    const spec = await adapter.attachSpec(found.session);
+    if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
+    try {
+      const tab = terminals.findBySession(found.session.shortId);
+      if (tab) {
+        terminals.typeInto(tab.id, msg); // already open in a tab: type straight into it
+      } else {
+        await terminals.sendOnce(spec, msg);
+      }
+      db.setReviewed(found.session.key, false);
+      monitor.poll().catch(() => {});
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
+
+  ipcMain.handle('session:stop', async (_e, key) => {
+    const found = monitor.findSession(String(key));
+    if (!found) return { ok: false, error: 'That session is no longer running here.' };
+    try {
+      terminals.closeForSession(found.session.shortId);
+      await adapter.stop(found.session);
+      monitor.poll().catch(() => {});
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
+
+  // ---- Finish a completed agent: review → merge / discard (each confirmed in the app first) ----
+  async function finishTarget(key) {
+    const found = monitor.findSession(String(key));
+    if (!found) return null;
+    const wt = resolveWorktree(found.session, found.project, found.rememberedWorktree);
+    return { ...found, wt };
+  }
+  ipcMain.handle('finish:inspect', async (_e, key) => {
+    const t = await finishTarget(key);
+    if (!t) return { ok: false, error: 'That session is no longer listed.' };
+    return finisher.inspect(t.session, t.project, t.wt);
+  });
+  ipcMain.handle('finish:merge', async (_e, key) => {
+    const t = await finishTarget(key);
+    if (!t) return { ok: false, error: 'That session is no longer listed.' };
+    terminals.closeForSession(t.session.shortId);
+    const res = await finisher.merge(t.session, t.project, t.wt);
+    log(`finish/merge ${t.session.shortId}: ${res.ok ? 'merged' : res.error}`);
+    await monitor.poll();
+    return res;
+  });
+  ipcMain.handle('finish:discard', async (_e, key) => {
+    const t = await finishTarget(key);
+    if (!t) return { ok: false, error: 'That session is no longer listed.' };
+    terminals.closeForSession(t.session.shortId);
+    const res = await finisher.discard(t.session, t.project, t.wt);
+    log(`finish/discard ${t.session.shortId}: ${res.ok ? 'discarded' : res.error}`);
+    await monitor.poll();
+    return res;
+  });
+
+  // Pop out: the same attach, in a real Windows Terminal window.
+  ipcMain.handle('term:popout', async (_e, key) => {
+    const found = monitor.findSession(String(key));
+    if (!found) return { ok: false, error: 'That session is no longer running here.' };
+    const spec = await adapter.attachSpec(found.session);
+    if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
+    terminals.closeForSession(found.session.shortId); // it moves to Windows Terminal
+    // Windows Terminal reads ';' as "start another command", so a folder name containing one must be escaped.
+    const wtArg = (a) => String(a).replace(/;/g, '\\;');
+    const child = spawn('wt', ['-d', spec.cwd, spec.file, ...spec.args].map(wtArg), { env: spec.env, detached: true, stdio: 'ignore', windowsHide: false });
+    child.on('error', () => {
+      // No Windows Terminal: fall back to a classic console window.
+      spawn(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'), ['/c', 'start', '""', spec.file, ...spec.args], { cwd: spec.cwd, env: spec.env, detached: true, stdio: 'ignore' }).unref();
+    });
+    child.unref();
+    return { ok: true };
+  });
+}
+
+// Electron makes an "Electron" Start-menu shortcut when an alert is shown (see stray-shortcut.js).
+function cleanStrayShortcuts() {
+  if (process.platform !== 'win32') return;
+  removeStrayShortcuts({
+    dir: path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    exe: process.execPath,
+    appId: APP_ID,
+    keepName: PRODUCT_NAME,
+    readLink: (file) => shell.readShortcutLink(file),
+    log,
+  });
+}
+function cleanStrayShortcutSoon() {
+  for (const ms of [3000, 15000]) setTimeout(cleanStrayShortcuts, ms);
+}
+
+app.whenReady().then(() => {
+  db = openDb(path.join(app.getPath('userData'), DB_FILE));
+  cleanStrayShortcuts();
+  log(`data folder: ${app.getPath('userData')}${app.isPackaged ? ' (installed app)' : ''}`);
+  if (dataMigration !== 'none') log(`old Project Buddy data: ${dataMigration}`);
+  monitor = createMonitor({
+    adapter,
+    db,
+    log,
+    // "+N files" badges: what a finished agent changed (committed + uncommitted), via git.
+    changedFiles: async (session, project, remembered) => {
+      const wt = resolveWorktree(session, project, remembered);
+      if (!wt) return null;
+      const rep = await git.worktreeReport(project.path, wt);
+      return new Set([...rep.committed, ...rep.uncommitted].map((f) => f.path)).size;
+    },
+    // A trust tab's `claude` showing up in the list means you accepted the prompt: end it.
+    onSessions: (sessions) => {
+      refreshShellClaude(sessions).catch((err) => log(`shell claude check: ${errText(err)}`));
+      for (const id of trustWatch.accepted(sessions)) {
+        log(`trust accepted in terminal ${id}`);
+        terminals.end(id);
+      }
+    },
+    ignore: (s) => trustWatch.isTrustSession(s), // never shown as an agent
+    onSnapshot: (snap) => {
+      send('snapshot', snap);
+      alertOnChanges(snap);
+    },
+  });
+  terminals = createTerminalHost({ send, log });
+  finisher = createFinisher({ adapter, log });
+
+  registerIpc();
+  createWindow();
+  monitor.start();
+  checkSetup();
+  if (devEnv('BUDDY_CAPTURE')) captureForDev(devEnv('BUDDY_CAPTURE'), devEnv('BUDDY_CAPTURE_JS'));
+  if (devEnv('BUDDY_TEST_ALERT')) {
+    // dev switch: show one sample alert so you can check how Windows labels it
+    setTimeout(() => {
+      new Notification({ title: `✓ Test alert · ${PRODUCT_NAME}`, body: 'This is how agent alerts will look.' }).show();
+      cleanStrayShortcutSoon();
+    }, 2500);
+  }
+});
+
+// ---- Desktop alerts: only for real changes, only when you're not already looking at the app ----
+let lastStates = null;
+function alertOnChanges(snap) {
+  const next = sessionStates(snap);
+  if (lastStates) {
+    const prefs = readSettings(db);
+    const focused = Boolean(win?.isFocused()) && !devEnv('BUDDY_ALERT_WHEN_FOCUSED'); // dev switch for testing
+    for (const ev of transitions(lastStates, next)) {
+      if (!shouldAlert(ev, prefs, focused)) {
+        log(`alert skipped by settings: ${ev.kind} ${ev.name}`);
+        continue;
+      }
+      const { title, body } = describe(ev);
+      const n = new Notification({ title, body, silent: !prefs['alerts.sound'], icon: ICON });
+      n.on('click', () => {
+        if (!win) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        send('focus-session', ev.key);
+      });
+      n.show();
+      cleanStrayShortcutSoon();
+      win?.flashFrame(true);
+      log(`alert: ${title}`);
+    }
+  }
+  lastStates = next;
+}
+
+// BUDDY_CAPTURE=out.png [BUDDY_CAPTURE_JS="js to run in the page first"] → saves a screenshot, then quits.
+async function captureForDev(out, js) {
+  await new Promise((r) => setTimeout(r, 4000));
+  if (js) {
+    await win.webContents.executeJavaScript(js);
+    await new Promise((r) => setTimeout(r, Number(devEnv('BUDDY_CAPTURE_WAIT') ?? 2500)));
+  }
+  const img = await win.webContents.capturePage();
+  writeFileSync(out, img.toPNG());
+  log(`captured ${out}`);
+  app.quit();
+}
+
+app.on('window-all-closed', () => {
+  terminals?.closeAll();
+  monitor?.stop();
+  db?.close();
+  app.quit();
+});

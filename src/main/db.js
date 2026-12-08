@@ -1,0 +1,75 @@
+// Local SQLite store (Node's built-in node:sqlite, so nothing to compile).
+import { DatabaseSync } from 'node:sqlite';
+
+const PALETTE = ['#7c9cff', '#5fd4c4', '#f48fb1', '#ffb86b', '#b39dff', '#8bd17c', '#ff8a80', '#64c8ff'];
+
+export function openDb(file) {
+  const db = new DatabaseSync(file);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS projects (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      color TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS session_meta (
+      session_key TEXT PRIMARY KEY,
+      reviewed INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    DROP TABLE IF EXISTS summaries; -- leftover cache from the removed API summaries feature
+  `);
+  // Added later: a name you gave the agent in BuildSpace (its worktree and branch keep their own).
+  const metaCols = db.prepare('PRAGMA table_info(session_meta)').all().map((c) => c.name);
+  if (!metaCols.includes('display_name')) db.exec('ALTER TABLE session_meta ADD COLUMN display_name TEXT');
+
+  const q = {
+    listProjects: db.prepare('SELECT id, name, path, color FROM projects ORDER BY created_at'),
+    addProject: db.prepare('INSERT INTO projects (name, path, color, created_at) VALUES (?, ?, ?, ?)'),
+    projectByPath: db.prepare('SELECT id, name, path, color FROM projects WHERE path = ?'),
+    removeProject: db.prepare('DELETE FROM projects WHERE id = ?'),
+    getReviewed: db.prepare('SELECT reviewed FROM session_meta WHERE session_key = ?'),
+    setReviewed: db.prepare(`INSERT INTO session_meta (session_key, reviewed, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(session_key) DO UPDATE SET reviewed = excluded.reviewed, updated_at = excluded.updated_at`),
+    getDisplayName: db.prepare('SELECT display_name FROM session_meta WHERE session_key = ?'),
+    setDisplayName: db.prepare(`INSERT INTO session_meta (session_key, display_name, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(session_key) DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.updated_at`),
+    getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
+    putSetting: db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+  };
+
+  return {
+    listProjects: () => q.listProjects.all().map((r) => ({ ...r })),
+    addProject(name, path) {
+      const existing = q.projectByPath.get(path);
+      if (existing) return { ...existing };
+      const used = new Set(q.listProjects.all().map((p) => p.color));
+      const color = PALETTE.find((c) => !used.has(c)) ?? PALETTE[used.size % PALETTE.length];
+      q.addProject.run(name, path, color, Date.now());
+      return { ...q.projectByPath.get(path) };
+    },
+    removeProject: (id) => q.removeProject.run(id),
+    isReviewed: (key) => q.getReviewed.get(key)?.reviewed === 1,
+    setReviewed: (key, reviewed) => q.setReviewed.run(key, reviewed ? 1 : 0, Date.now()),
+    displayName: (key) => q.getDisplayName.get(key)?.display_name ?? null,
+    setDisplayName: (key, name) => q.setDisplayName.run(key, name ?? null, Date.now()),
+    // Raw key/value storage (values are JSON). User-facing settings are validated in settings.js.
+    getSetting(key, fallback = null) {
+      const row = q.getSetting.get(key);
+      if (!row) return fallback;
+      try {
+        return JSON.parse(row.value);
+      } catch {
+        return fallback;
+      }
+    },
+    putSetting: (key, value) => q.putSetting.run(key, JSON.stringify(value)),
+    close: () => db.close(),
+  };
+}

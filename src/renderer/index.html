@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; font-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <!-- style-src allows inline styles only because the terminal widget (xterm.js) injects <style> tags.
+       Scripts stay locked to the app's own files. font-src allows data: for the code viewer's icon font,
+       which Monaco embeds in its own stylesheet. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BuildSpace</title>
+  <link rel="stylesheet" href="vendor/xterm.css" />
+  <link rel="stylesheet" href="vendor/monaco/vs/editor/editor.main.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div id="sidebar-resizer" class="resizer"></div>
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="6" class="logo-core" />
+          <circle cx="16" cy="16" r="12" class="logo-orbit" />
+          <circle cx="27.5" cy="12.5" r="2.6" class="logo-dot a" />
+          <circle cx="6" cy="22" r="2" class="logo-dot b" />
+        </svg>
+        <span>BuildSpace</span>
+      </div>
+
+      <nav class="nav">
+        <button id="nav-overview" class="nav-item">
+          <span class="nav-icon" aria-hidden="true">✦</span>
+          <span class="nav-text">
+            <span class="nav-title">All projects</span>
+            <span id="overview-line" class="nav-sub"></span>
+          </span>
+        </button>
+      </nav>
+
+      <div class="section-label"><span>Projects</span><button id="toggle-finished" class="link" title="Stopped agents and finished ones you've reviewed"></button></div>
+      <div id="project-cards" class="cards"></div>
+
+      <div class="sidebar-footer">
+        <button id="add-project" class="primary">
+          <span aria-hidden="true">＋</span> Add project
+        </button>
+        <button id="open-settings" class="icon-square" title="Settings" aria-label="Settings">⚙</button>
+      </div>
+    </aside>
+
+    <main class="stage">
+      <canvas id="graph" aria-label="Projects and agents graph"></canvas>
+
+      <div class="overlay top-left">
+        <div class="chip crumbs">
+          <button id="crumb-home" class="crumb">All projects</button>
+          <span id="crumb-sep" class="crumb-sep" hidden>›</span>
+          <span id="crumb-project" class="crumb current" hidden></span>
+        </div>
+      </div>
+
+      <div class="overlay top-right" id="notices"></div>
+
+      <div class="overlay bottom-left legend" aria-label="Legend">
+        <span class="legend-item"><i class="lg working"></i>Working</span>
+        <span class="legend-item"><i class="lg needs-you"></i>Needs you</span>
+        <span class="legend-item"><i class="lg idle"></i>Idle</span>
+        <span class="legend-item"><i class="lg done"></i>Done</span>
+        <span class="legend-item"><i class="lg failed"></i>Failed</span>
+        <button id="shortcuts-help" class="legend-help" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+      </div>
+
+
+      <div class="overlay bottom-right">
+        <button id="files-btn" class="term-chip" hidden title="Browse this project’s files (Ctrl+Shift+E)"><span aria-hidden="true">▦</span> Files</button>
+        <button id="term-chip" class="term-chip" hidden title="Show your open terminals">▤ Terminals <span id="term-chip-count" class="count"></span></button>
+        <button id="new-term" class="fab" hidden title="Open a terminal in this project (Ctrl+N)"><span aria-hidden="true">＋</span> New terminal</button>
+      </div>
+
+      <section id="term-sheet" class="term-sheet" aria-label="Terminal">
+        <header class="term-head">
+          <div id="term-tabs" class="term-tabs" role="tablist"></div>
+          <div class="term-actions">
+            <button id="term-files" class="btn" title="Browse this project’s files (Ctrl+Shift+E)">▦ Files</button>
+            <button id="term-bg" class="btn" hidden title="Keep this Claude Code session running after you close BuildSpace">↧ Move to background</button>
+            <button id="term-popout" class="btn" title="Open this session in Windows Terminal">Pop out ↗</button>
+            <button id="term-end" class="btn end" title="Stop this agent (asks first)">■ End session</button>
+            <button id="term-close" class="btn" title="Hide the terminals. Tabs stay open and agents keep working.">Hide</button>
+          </div>
+        </header>
+        <div class="term-subbar"><span id="term-sub" class="term-sub"></span></div>
+        <div id="term-body" class="term-body"></div>
+      </section>
+
+      <section id="files-sheet" class="term-sheet files-sheet" aria-label="Files">
+        <header class="term-head">
+          <div class="files-title">
+            <span class="files-label">Viewing</span>
+            <select id="files-source" class="files-source" title="The project folder, or an agent’s own copy of it"></select>
+          </div>
+          <div id="files-tabs" class="term-tabs files-tabs" role="tablist"></div>
+          <div class="term-actions">
+            <button id="files-terms" class="btn" hidden title="Back to your terminals (Ctrl+`)">▤ Terminals</button>
+            <button id="files-refresh" class="btn" title="Reload the file list">↻ Refresh</button>
+            <button id="files-close" class="btn" title="Back to the constellation (Esc)">Hide</button>
+          </div>
+        </header>
+        <div class="files-body">
+          <nav id="files-tree" class="files-tree" aria-label="Files"></nav>
+          <div id="files-resizer" class="resizer"></div>
+          <div class="files-main">
+            <div id="files-path" class="files-path"></div>
+            <div id="files-editor" class="files-editor"></div>
+            <div id="files-placeholder" class="files-placeholder"></div>
+          </div>
+        </div>
+      </section>
+
+      <div id="empty" class="empty" hidden></div>
+
+      <aside id="panel" class="panel" aria-live="polite">
+        <button id="panel-close" class="icon-btn close" aria-label="Close">✕</button>
+        <div id="panel-body"></div>
+      </aside>
+    </main>
+  </div>
+
+  <div id="modal" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div id="modal-icon" class="modal-icon"></div>
+      <h2 id="modal-title"></h2>
+      <div id="modal-body" class="modal-body"></div>
+      <label id="modal-type" class="field" hidden>
+        <span id="modal-type-label"></span>
+        <input id="modal-input" spellcheck="false" autocomplete="off" />
+      </label>
+      <p id="modal-error" class="pop-error" hidden></p>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

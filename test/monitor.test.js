@@ -1,0 +1,117 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../src/main/db.js';
+import { createMonitor } from '../src/main/monitor.js';
+
+const project = 'C:\\Throwaway\\demo';
+function setup() {
+  const db = openDb(':memory:');
+  db.addProject('demo', project);
+  let state = 'done';
+  const adapter = {
+    list: async () => [{
+      key: 'k1', shortId: 'abcd1234', name: 'fix', kind: 'background',
+      cwd: `${project}\\.claude\\worktrees\\fix`, pid: null, state, activity: 'idle', waitingFor: null, startedAt: 1,
+    }],
+    readTranscript: async () => null,
+    listSubagents: async () => [],
+  };
+  let calls = 0;
+  const snaps = [];
+  const mon = createMonitor({
+    adapter,
+    db,
+    changedFiles: async () => {
+      calls++;
+      return 3;
+    },
+    onSnapshot: (s) => snaps.push(s),
+  });
+  return { mon, setState: (s) => (state = s), calls: () => calls, last: () => snaps.at(-1) };
+}
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+test('counts changed files once per finish, not on every poll', async () => {
+  const t = setup();
+  await t.mon.poll();
+  await settle();
+  await t.mon.poll();
+  await t.mon.poll();
+  assert.equal(t.calls(), 1);
+  assert.equal(t.last().projects[0].sessions[0].changedFiles, 3);
+});
+
+test('recounts after the agent works again and finishes again', async () => {
+  const t = setup();
+  await t.mon.poll();
+  await settle();
+  t.setState('working');
+  await t.mon.poll();
+  assert.equal(t.last().projects[0].sessions[0].changedFiles, null);
+  t.setState('done');
+  await t.mon.poll();
+  await settle();
+  assert.equal(t.calls(), 2);
+});
+
+test('a name you gave the agent replaces its own, and clearing it goes back', async () => {
+  const db = openDb(':memory:');
+  db.addProject('demo', project);
+  db.setReviewed('k1', true);
+  const adapter = {
+    list: async () => [{
+      key: 'k1', shortId: 'abcd1234', name: 'fix', kind: 'background',
+      cwd: `${project}\\.claude\\worktrees\\fix`, pid: 1, state: 'done', activity: 'idle', waitingFor: null, startedAt: 1,
+    }],
+    readTranscript: async () => null,
+    listSubagents: async () => [],
+  };
+  const snaps = [];
+  const mon = createMonitor({ adapter, db, onSnapshot: (s) => snaps.push(s) });
+  const session = () => snaps.at(-1).projects[0].sessions[0];
+  await mon.poll();
+  assert.equal(session().name, 'fix');
+
+  db.setDisplayName('k1', 'Login bug');
+  await mon.refresh();
+  assert.equal(session().name, 'Login bug');
+  assert.equal(session().ownName, 'fix');
+  assert.equal(session().worktree, 'fix'); // the worktree keeps its real name
+  assert.equal(session().reviewed, true); // renaming doesn't touch "reviewed"
+
+  db.setDisplayName('k1', null);
+  await mon.refresh();
+  assert.equal(session().name, 'fix');
+});
+
+test('no Claude Code on the PC is not an error: projects show with no sessions', async () => {
+  const db = openDb(':memory:');
+  db.addProject('demo', project);
+  const missing = Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
+  const snaps = [];
+  const logs = [];
+  const mon = createMonitor({
+    adapter: { list: async () => { throw missing; }, readTranscript: async () => null, listSubagents: async () => [] },
+    db,
+    onSnapshot: (s) => snaps.push(s),
+    log: (m) => logs.push(m),
+  });
+  await mon.poll();
+  await mon.poll();
+  assert.equal(snaps.at(-1).error, null);
+  assert.equal(snaps.at(-1).projects.length, 1);
+  assert.equal(snaps.at(-1).projects[0].sessions.length, 0);
+  assert.equal(logs.filter((m) => /not found/.test(m)).length, 1, 'logged once, not on every poll');
+});
+
+test('other Claude Code failures are still reported', async () => {
+  const db = openDb(':memory:');
+  const snaps = [];
+  const mon = createMonitor({
+    adapter: { list: async () => { throw new Error('agents: unexpected output'); }, readTranscript: async () => null, listSubagents: async () => [] },
+    db,
+    onSnapshot: (s) => snaps.push(s),
+  });
+  await mon.poll();
+  assert.match(snaps.at(-1).error, /Could not read Claude Code sessions/);
+});

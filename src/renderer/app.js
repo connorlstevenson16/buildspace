@@ -1,0 +1,1091 @@
+import { createGraph } from './graph.js';
+import { createTerminalView } from './terminal-view.js';
+import { showModal } from './modal.js';
+import { addProjectFlow } from './add-project.js';
+import { finishFlow } from './finish.js';
+import { matchShortcut, SHORTCUTS } from './shortcuts.js';
+import { createFilesView } from './files-view.js';
+import { makeResizable } from './resizer.js';
+import { visibleProjects } from '../shared/visibility.js';
+import { openSettings } from './settings.js';
+
+const $ = (id) => document.getElementById(id);
+const STATE_LABEL = {
+  working: 'Working',
+  'needs-you': 'Needs you',
+  idle: 'Idle',
+  done: 'Done',
+  failed: 'Failed',
+  stopped: 'Stopped',
+};
+const FINISHED = new Set(['done', 'failed', 'stopped']);
+
+let snapshot = { projects: [], error: null };
+let view = { mode: 'home', projectId: null };
+let selectedKey = null;
+let showFinished = false; // stopped + reviewed agents are tucked away unless this is on
+let settings = null;
+
+const graph = createGraph($('graph'), {
+  onClickProject: (p) => openProject(p.id),
+  onClickSession: (s) => select(s?.key ?? null),
+  onHover: showTooltip,
+});
+// Drag handles: the sidebar, and the file tree inside the Files sheet. Widths are remembered.
+makeResizable({
+  handle: $('sidebar-resizer'), min: 220, max: 520, initial: 292, storageKey: 'ui.sidebarWidth', label: 'Resize the sidebar',
+  apply: (px) => document.querySelector('.app').style.setProperty('--sidebar-w', `${px}px`),
+  getLeft: () => $('sidebar').getBoundingClientRect().left,
+});
+makeResizable({
+  handle: $('files-resizer'), min: 160, max: 640, initial: 270, storageKey: 'ui.filesTreeWidth', label: 'Resize the file list',
+  apply: (px) => $('files-sheet').style.setProperty('--tree-w', `${px}px`),
+  getLeft: () => $('files-tree').getBoundingClientRect().left,
+});
+
+// Files sheet: shares the space with the terminal sheet, so opening one hides the other.
+const filesView = createFilesView(window.buddy, {
+  onOpen: () => {
+    hideSheet();
+    if (selectedKey) select(null);
+  },
+});
+const termView = createTerminalView($('term-body'), window.buddy, { isAppShortcut: (e) => isAppShortcut(e) });
+// Open terminal tabs: { id, kind: 'session'|'trust', shortId?, name, projectId, ended? }
+let tabs = [];
+let activeTab = null;
+let sheetOpen = false;
+let shellClaude = {}; // plain-terminal tab id -> { key, name, activity } of a claude running in it
+const hostTab = (s) => tabs.find((t) => t.kind === 'shell' && shellClaude[t.id]?.key === s.key) ?? null;
+const openReplies = new Set(); // agents whose full last reply is expanded in the panel
+
+// ---------- tiny DOM helper (textContent only: transcript text is never parsed as HTML) ----------
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style') for (const [sk, sv] of Object.entries(v)) el.style.setProperty(sk, sv); // CSSOM: CSP-safe
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(3)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+const svg = (tag, attrs = {}, ...kids) => {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  el.append(...kids);
+  return el;
+};
+// replaceChildren() would print `false`/arrays as text, so always go through this.
+const setChildren = (el, ...kids) => el.replaceChildren(...kids.flat(3).filter((k) => k instanceof Node));
+const pill = (state) => h('span', { class: `pill ${state}` }, STATE_LABEL[state] ?? state);
+const mini = (state, title) => h('span', { class: `mini ${state}`, title });
+
+// ---------- navigation ----------
+function openProject(id) {
+  view = { mode: 'project', projectId: id };
+  window.buddy.setLastProject(id);
+  selectedKey = null;
+  graph.setSelected(null);
+  render();
+}
+function goHome() {
+  view = { mode: 'home', projectId: null };
+  window.buddy.setLastProject(null);
+  selectedKey = null;
+  graph.setSelected(null);
+  render();
+}
+function select(key) {
+  selectedKey = key;
+  graph.setSelected(key);
+  if (key && view.mode === 'home') {
+    const f = findSession(key);
+    if (f) view = { mode: 'project', projectId: f.p.id };
+  }
+  render();
+}
+
+const currentProject = () => snapshot.projects.find((p) => p.id === view.projectId) ?? null;
+function findSession(key) {
+  for (const p of snapshot.projects) for (const s of p.sessions) if (s.key === key) return { s, p };
+  return null;
+}
+
+// ---------- rendering ----------
+function render() {
+  if (view.mode === 'project' && !currentProject()) view = { mode: 'home', projectId: null };
+  const project = currentProject();
+
+  const vis = visibleProjects(snapshot.projects, showFinished);
+  const vproject = vis.find((p) => p.id === view.projectId) ?? null;
+  graph.setView(view.mode === 'home' ? { mode: 'home', projects: vis } : { mode: 'project', project: vproject });
+
+  // breadcrumb
+  $('crumb-sep').hidden = !project;
+  $('crumb-project').hidden = !project;
+  $('crumb-project').textContent = project?.name ?? '';
+  $('crumb-home').classList.toggle('current', !project);
+
+  renderSidebar(project, vis);
+  renderNotices();
+  renderEmpty(project, vproject);
+  renderPanel();
+  renderTabs();
+  $('new-term').hidden = !project;
+  $('files-btn').hidden = !project;
+  filesView.setProject(project?.id ?? null);
+}
+
+// ---------- New terminal: a plain PowerShell in the project folder ----------
+// You type claude, codex, or anything else yourself. It lives only as long as its tab (or the app).
+let opening = false;
+const shellCounter = new Map(); // project id -> how many terminals it has had (for "Terminal 3")
+async function newTerminalFor(projectId) {
+  if (opening) return; // a double-click opens one, not two
+  if (currentProject()?.id !== projectId) openProject(projectId);
+  if (selectedKey) select(null);
+  opening = true;
+  $('new-term').disabled = true;
+  try {
+    const res = await window.buddy.openShell(projectId);
+    if (!res.ok) {
+      showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t open a terminal', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
+      return;
+    }
+    const n = (shellCounter.get(projectId) ?? 0) + 1;
+    shellCounter.set(projectId, n);
+    openTab({ kind: 'shell', name: `Terminal ${n}`, projectId }, res.termId, {
+      onExit: () => removeTab(res.termId), // you typed `exit`: the tab goes away
+    });
+  } finally {
+    opening = false;
+    $('new-term').disabled = false;
+  }
+}
+
+// ---------- Terminal tabs ----------
+function openTab(info, termId, { onExit } = {}) {
+  let t = tabs.find((x) => x.id === termId);
+  if (!t) {
+    t = { ...info, id: termId, ended: false };
+    tabs.push(t);
+  }
+  termView.open(termId, {
+    onExit: (code, meta) => {
+      t.ended = true;
+      if (meta?.closedByApp) removeTab(termId); // stopped, finished or popped out from elsewhere
+      onExit?.(code, meta);
+      renderTabs();
+    },
+  });
+  activateTab(termId);
+  showSheet();
+  render(); // plain terminals are listed in the sidebar too
+}
+function activateTab(id) {
+  if (!tabs.some((t) => t.id === id)) return;
+  activeTab = id;
+  termView.show(id);
+  renderTabs();
+}
+function showSheet() {
+  if (!tabs.length) return;
+  sheetOpen = true;
+  filesView.hide();
+  if (selectedKey) select(null);
+  $('term-sheet').classList.add('open');
+  renderTabs();
+  requestAnimationFrame(() => {
+    termView.refit();
+    termView.focus();
+  });
+}
+function hideSheet() {
+  sheetOpen = false;
+  $('term-sheet').classList.remove('open');
+  renderTabs();
+}
+async function closeTab(id) {
+  const t = tabs.find((x) => x.id === id);
+  if (t?.kind === 'shell' && !t.ended) {
+    const ok = await showModal({
+      icon: '✕',
+      color: '#f87171',
+      title: `Close “${t.name}”?`,
+      body: 'This ends the terminal, and anything still running in it stops. Use Hide instead to tuck it away and keep it running.',
+      actions: [
+        { label: 'Cancel', kind: 'btn', value: null },
+        { label: 'Close it', kind: 'danger', value: true },
+      ],
+    });
+    if (!ok) return;
+  }
+  removeTab(id);
+  await window.buddy.closeTerminal(id);
+}
+function removeTab(id) {
+  termView.close(id);
+  tabs = tabs.filter((t) => t.id !== id);
+  if (activeTab === id) {
+    activeTab = tabs.at(-1)?.id ?? null;
+    if (activeTab != null) termView.show(activeTab);
+  }
+  if (!tabs.length) hideSheet();
+  render();
+}
+const activeTabInfo = () => tabs.find((t) => t.id === activeTab) ?? null;
+function tabSession(t) {
+  if (t?.kind !== 'session') return null;
+  for (const p of snapshot.projects) for (const s of p.sessions) if (s.shortId === t.shortId) return s;
+  return null;
+}
+function renderTabs() {
+  // Switch buttons between the two sheets: Files needs an open project, Terminals needs a tab.
+  $('term-files').hidden = !currentProject();
+  $('files-terms').hidden = !tabs.length;
+  setChildren($('term-tabs'), tabs.map((t) => {
+    const s = tabSession(t);
+    const state = t.ended ? 'stopped' : t.kind === 'shell' ? 'shell' : s?.appState ?? (t.kind === 'trust' ? 'needs-you' : 'working');
+    return h('div', {
+      class: `term-tab${t.id === activeTab ? ' active' : ''}${t.ended ? ' ended' : ''}`,
+      title: t.ended ? 'This view has closed' : s?.summary ?? t.name,
+      onclick: () => activateTab(t.id),
+    },
+      mini(state),
+      h('span', { class: 'tt-name' }, s?.name ?? t.name),
+      h('button', {
+        class: 'tt-close',
+        title: t.kind === 'trust' ? 'Cancel' : t.kind === 'shell' ? 'Close this terminal (asks first)' : 'Close this tab (the agent keeps running)',
+        'aria-label': `Close tab ${s?.name ?? t.name}`,
+        onclick: (e) => {
+          e.stopPropagation();
+          closeTab(t.id);
+        },
+      }, '✕'));
+  }));
+  const t = activeTabInfo();
+  const s = tabSession(t);
+  $('term-sub').textContent = !t ? '' : t.kind === 'trust' ? 'Just choose “Yes, I trust this folder”. Your agent starts by itself after'
+    : t.kind === 'shell' ? `PowerShell · ${snapshot.projects.find((p) => p.id === t.projectId)?.path ?? ''}`
+    : t.ended ? 'This view has closed — close the tab or reopen it from the agent'
+    : s?.worktree ? `worktree ${s.worktree}` : s ? 'Background agent · project folder' : 'starting…';
+  $('term-popout').hidden = t?.kind !== 'session' || t.ended;
+  $('term-bg').hidden = !(t?.kind === 'shell' && !t.ended && shellClaude[t.id]);
+  $('term-end').hidden = t?.kind !== 'session' || !s?.alive;
+  $('term-chip').hidden = sheetOpen || !tabs.length;
+  $('term-chip-count').textContent = String(tabs.length);
+  markCurrentAgent();
+}
+// The claude running in this plain terminal becomes a background agent (same conversation),
+// so it keeps going after you close BuildSpace. Its new tab opens; the terminal stays.
+async function moveActiveToBackground() {
+  const t = activeTabInfo();
+  const c = t && shellClaude[t.id];
+  if (!c) return;
+  const busy = c.activity === 'busy';
+  const res = await showModal({
+    icon: '↧',
+    color: '#7c9cff',
+    title: 'Move it to the background?',
+    body: [
+      'Claude Code keeps the same conversation but runs in the background, so it keeps going after you close BuildSpace. It opens in a new tab here, and still asks before changing anything.',
+      busy ? ' It’s in the middle of something right now: that step is interrupted, so tell it to carry on once it’s moved.' : '',
+    ].join(''),
+    actions: [
+      { label: 'Cancel', kind: 'btn', value: null },
+      { label: 'Move to background', kind: 'primary-sm', busyLabel: 'Moving…', run: () => window.buddy.moveToBackground(t.id) },
+    ],
+  });
+  if (!res?.ok) return;
+  delete shellClaude[t.id];
+  openTab({ kind: 'session', shortId: res.shortId, name: res.name, projectId: t.projectId }, res.termId);
+}
+async function popOutActive() {
+  const s = tabSession(activeTabInfo());
+  if (!s) return;
+  await window.buddy.popOut(s.key); // main closes this tab; the exit event removes it here
+}
+async function openTerminalFor(key) {
+  const found = findSession(key);
+  if (!found) return;
+  const res = await window.buddy.openTerminal(key);
+  if (!res.ok) {
+    showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t open its terminal', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
+    return;
+  }
+  if (res.existing && tabs.some((t) => t.id === res.termId)) {
+    activateTab(res.termId);
+    showSheet();
+  } else {
+    openTab({ kind: 'session', shortId: found.s.shortId, name: found.s.name, projectId: found.p.id }, res.termId);
+  }
+}
+
+// ---------- Keyboard shortcuts (see shortcuts.js) ----------
+function isAppShortcut(e) {
+  return matchShortcut(e) != null;
+}
+function runShortcut(a) {
+  if (a === 'new-terminal') {
+    if (!currentProject()) {
+      if (snapshot.projects.length !== 1) return;
+      openProject(snapshot.projects[0].id);
+    }
+    newTerminalFor(currentProject().id);
+  } else if (a === 'home') {
+    hideSheet();
+    goHome();
+  } else if (a === 'toggle-files') {
+    if (currentProject()) filesView.toggle(currentProject().id);
+  } else if (a === 'toggle-terminals') {
+    sheetOpen ? hideSheet() : showSheet();
+  } else if (a === 'next-tab' || a === 'prev-tab') {
+    if (!tabs.length) return;
+    const i = tabs.findIndex((t) => t.id === activeTab);
+    const next = tabs[(i + (a === 'next-tab' ? 1 : -1) + tabs.length) % tabs.length];
+    activateTab(next.id);
+    showSheet();
+  } else if (a?.project) {
+    const p = snapshot.projects[a.project - 1];
+    if (p) {
+      hideSheet();
+      openProject(p.id);
+    }
+  }
+}
+function showShortcuts() {
+  const ul = h('ul', { class: 'files shortcuts' },
+    SHORTCUTS.map((sc) => h('li', {}, h('span', { class: 'tag kbd' }, sc.keys), h('span', {}, sc.what))));
+  showModal({ icon: '⌨', color: '#7c9cff', title: 'Keyboard shortcuts', body: [ul], actions: [{ label: 'Got it', kind: 'btn' }] });
+}
+
+// ---------- Sidebar agent rows: click = its terminal, ✎ = rename, ⓘ = details ----------
+let renaming = null; // session key whose name is being edited in the sidebar
+
+// Clicking an agent jumps to its terminal, like the tabs above the terminal. Agents without one
+// (started in their own window) and stopped ones (attaching would wake them up) show details instead.
+function openAgent(s) {
+  const host = hostTab(s);
+  if (host) {
+    activateTab(host.id);
+    showSheet();
+  } else if (s.shortId && s.rawState !== 'stopped') {
+    openTerminalFor(s.key);
+  } else {
+    hideSheet();
+    select(s.key);
+  }
+}
+const tabShortId = () => (sheetOpen ? activeTabInfo()?.shortId ?? null : null);
+
+function agentRow(s) {
+  const editing = renaming === s.key;
+  const onScreen = s.shortId && s.shortId === tabShortId();
+  const goesToTerminal = hostTab(s) || (s.shortId && s.rawState !== 'stopped');
+  return h('div', {
+    class: `agent-row${s.key === selectedKey ? ' selected' : ''}${onScreen ? ' current' : ''}`,
+    'data-short': s.shortId ?? '',
+    role: 'button',
+    tabindex: editing ? null : '0',
+    title: goesToTerminal ? 'Open its terminal' : 'Show details',
+    onclick: (e) => {
+      e.stopPropagation();
+      if (!editing) openAgent(s);
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && e.target === e.currentTarget) openAgent(s);
+    },
+  },
+    mini(s.appState),
+    editing
+      ? renameInput({
+          name: s.name,
+          placeholder: s.ownName ?? 'Name',
+          hint: s.ownName && s.ownName !== s.name ? `Clear it to go back to “${s.ownName}”` : 'Enter to save, Esc to cancel',
+          save: (value) => window.buddy.renameSession(s.key, value),
+        })
+      : h('span', { class: 'agent-name' }, s.name,
+          canMerge(s) && h('span', { class: 'merge-chip', title: 'Ready to review and merge, or clean up' },
+            mergeChipText(s))),
+    !editing && h('span', { class: 'agent-tools' },
+      h('button', {
+        class: 'agent-tool',
+        title: 'Rename',
+        'aria-label': `Rename ${s.name}`,
+        onclick: (e) => {
+          e.stopPropagation();
+          renaming = s.key;
+          render();
+        },
+      }, '✎'),
+      h('button', {
+        class: 'agent-tool',
+        title: 'Details',
+        'aria-label': `Details for ${s.name}`,
+        onclick: (e) => {
+          e.stopPropagation();
+          hideSheet();
+          select(s.key);
+        },
+      }, 'ⓘ')),
+    h('span', { class: 'agent-sum' }, s.summary));
+}
+
+// A plain terminal you opened in this project: click to switch to it, ✎ to rename, ✕ to close.
+function shellRow(t) {
+  const key = `tab:${t.id}`;
+  const editing = renaming === key;
+  return h('div', {
+    class: 'agent-row shell-row',
+    'data-tab': String(t.id),
+    role: 'button',
+    tabindex: editing ? null : '0',
+    title: 'Switch to this terminal',
+    onclick: (e) => {
+      e.stopPropagation();
+      if (editing) return;
+      activateTab(t.id);
+      showSheet();
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && e.target === e.currentTarget) {
+        activateTab(t.id);
+        showSheet();
+      }
+    },
+  },
+    mini('shell'),
+    editing
+      ? renameInput({
+          name: t.name,
+          placeholder: 'Terminal',
+          hint: 'Enter to save, Esc to cancel',
+          save: (value) => {
+            const clean = value.replace(/\s+/g, ' ').trim().slice(0, 60);
+            if (clean) t.name = clean;
+          },
+        })
+      : h('span', { class: 'agent-name' }, t.name),
+    !editing && h('span', { class: 'agent-tools' },
+      h('button', {
+        class: 'agent-tool',
+        title: 'Rename',
+        'aria-label': `Rename ${t.name}`,
+        onclick: (e) => {
+          e.stopPropagation();
+          renaming = key;
+          render();
+        },
+      }, '✎'),
+      h('button', {
+        class: 'agent-tool',
+        title: 'Close this terminal (asks first)',
+        'aria-label': `Close ${t.name}`,
+        onclick: (e) => {
+          e.stopPropagation();
+          closeTab(t.id);
+        },
+      }, '✕')),
+    h('span', { class: 'agent-sum' }, shellClaude[t.id] ? 'Claude Code is running here' : 'Terminal · project folder'));
+}
+
+// The inline name box used by agent and terminal rows. Enter or clicking away saves, Esc cancels.
+function renameInput({ name, placeholder, hint, save }) {
+  let done = false;
+  const finish = async (keep) => {
+    if (done) return;
+    done = true;
+    const value = input.value;
+    renaming = null;
+    if (keep && value.trim() !== name) await save(value);
+    render();
+  };
+  const input = h('input', {
+    class: 'agent-rename',
+    maxlength: '60',
+    'aria-label': `New name for ${name}`,
+    placeholder,
+    title: hint,
+    onclick: (e) => e.stopPropagation(),
+    onkeydown: (e) => {
+      e.stopPropagation(); // keep Esc/Enter away from the app's own shortcuts
+      if (e.key === 'Enter') finish(true);
+      else if (e.key === 'Escape') finish(false);
+    },
+    onblur: () => input.isConnected && finish(true),
+  });
+  input.value = name;
+  requestAnimationFrame(() => {
+    input.focus();
+    input.select();
+  });
+  return input;
+}
+
+// Marks the row whose terminal is showing, without rebuilding the sidebar.
+function markCurrentAgent() {
+  const sid = tabShortId();
+  const tid = sheetOpen && activeTab != null ? String(activeTab) : null;
+  for (const row of document.querySelectorAll('.agent-row')) {
+    const on = row.dataset.tab ? row.dataset.tab === tid : Boolean(sid) && row.dataset.short === sid;
+    row.classList.toggle('current', on);
+  }
+}
+
+const shellsOf = (projectId) => tabs.filter((t) => t.kind === 'shell' && t.projectId === projectId);
+
+function renderSidebar(project, vis) {
+  // Don't rebuild under your fingers while you're typing a new name (live updates resume after).
+  const editor = document.querySelector('.agent-rename');
+  if (renaming && editor && document.activeElement === editor) return;
+  if (renaming && !(renaming.startsWith('tab:') ? tabs.some((t) => `tab:${t.id}` === renaming) : findSession(renaming))) renaming = null;
+  $('toggle-finished').textContent = showFinished ? 'Hide finished' : 'Show finished';
+  const all = snapshot.projects.flatMap((p) => p.sessions);
+  const needs = all.filter((s) => s.appState === 'needs-you').length;
+  const working = all.filter((s) => s.appState === 'working').length;
+  $('overview-line').textContent = snapshot.projects.length
+    ? [`${snapshot.projects.length} project${snapshot.projects.length === 1 ? '' : 's'}`, working && `${working} working`, needs && `${needs} need you`]
+        .filter(Boolean).join(' · ')
+    : 'No projects yet';
+  $('nav-overview').classList.toggle('active', !project);
+
+  setChildren($('project-cards'),
+    ...vis.map((p) => {
+      const active = project?.id === p.id;
+      return h('div', {
+        class: `card${active ? ' active' : ''}`,
+        style: { '--card-color': p.color },
+        tabindex: '0',
+        role: 'button',
+        title: p.path,
+        onclick: () => (active ? null : openProject(p.id)),
+        onkeydown: (e) => e.key === 'Enter' && openProject(p.id),
+      },
+        h('div', { class: 'card-head' },
+          h('span', { class: 'card-dot' }),
+          h('span', { class: 'card-name' }, p.name)),
+        h('div', { class: `card-line${p.counts['needs-you'] ? ' needs' : ''}` }, p.countLine,
+          p.hiddenCount > 0 && h('span', { class: 'hidden-note' }, ` · ${p.hiddenCount} hidden `,
+            h('button', {
+              class: 'link',
+              onclick: (e) => {
+                e.stopPropagation();
+                showFinished = true;
+                render();
+              },
+            }, 'Show'))),
+        !active && p.sessions.length > 0 &&
+          h('div', { class: 'card-dots' }, p.sessions.slice(0, 14).map((s) => mini(s.appState, `${s.name}: ${STATE_LABEL[s.appState]}`))),
+        active && (p.sessions.length > 0 || shellsOf(p.id).length > 0) &&
+          h('div', { class: 'agents' }, shellsOf(p.id).map((t) => shellRow(t)), p.sessions.map((s) => agentRow(s))),
+        active && h('button', {
+          class: 'new-row',
+          onclick: (e) => {
+            e.stopPropagation();
+            newTerminalFor(p.id);
+          },
+        }, '＋ New terminal'),
+        !active && h('button', {
+          class: 'card-add',
+          title: `New terminal in ${p.name}`,
+          'aria-label': `New terminal in ${p.name}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            newTerminalFor(p.id);
+          },
+        }, '＋'),
+        h('button', {
+          class: 'remove',
+          title: 'Remove from BuildSpace (the folder is not touched)',
+          'aria-label': `Remove ${p.name}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            if (confirm(`Remove “${p.name}” from BuildSpace?\n\nThe folder and its files are not touched.`)) window.buddy.removeProject(p.id);
+          },
+        }, '✕'));
+    }),
+  );
+}
+
+function renderNotices() {
+  const box = $('notices');
+  box.replaceChildren();
+  if (setupItems().length && !setupInCentre()) box.append(setupCard());
+  if (snapshot.error) box.append(h('div', { class: 'notice error' }, snapshot.error));
+}
+
+// ---- First-run checks: what's missing and the command that fixes it (from src/main/preflight.js) ----
+// Git missing is an error (it's needed). Claude Code notes are optional ("warn") and can be hidden;
+// a hidden note comes back only if it changes (e.g. a different version).
+let setup = { items: [] };
+let setupChecking = false;
+const HIDDEN_SETUP_KEY = 'setup.hidden';
+const setupKey = (i) => `${i.id}:${i.title}`;
+function hiddenSetup() {
+  try {
+    const v = JSON.parse(localStorage.getItem(HIDDEN_SETUP_KEY) ?? '[]');
+    return new Set(Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+const setupItems = () => {
+  const hidden = hiddenSetup();
+  return setup.items.filter((i) => i.level === 'error' || !hidden.has(setupKey(i)));
+};
+const setupErrors = () => setupItems().some((i) => i.level === 'error');
+// On a fresh install (home, no projects yet) a blocking problem takes the welcome card's place.
+const setupInCentre = () => setupErrors() && view.mode === 'home' && !snapshot.projects.length;
+function setupCard() {
+  const copyBtn = (cmd) => {
+    const b = h('button', { class: 'setup-copy', title: 'Copy', 'aria-label': `Copy: ${cmd}` }, 'Copy');
+    b.addEventListener('click', () => {
+      navigator.clipboard.writeText(cmd).then(() => {
+        b.textContent = 'Copied';
+        setTimeout(() => (b.textContent = 'Copy'), 1500);
+      }, () => {});
+    });
+    return b;
+  };
+  const items = setupItems();
+  const errors = setupErrors();
+  return h('section', { class: 'setup-card', 'aria-label': 'Setup check' },
+    h('h2', {}, errors ? 'Almost ready: finish setting up' : 'Heads up'),
+    items.map((i) => h('div', { class: `setup-item ${i.level}` },
+      h('h3', {}, h('span', { class: 'setup-dot', 'aria-hidden': 'true' }), i.title),
+      h('p', {}, i.text),
+      i.commands.map((cmd) => h('div', { class: 'setup-cmd' }, h('code', {}, cmd), copyBtn(cmd))),
+      i.after && h('p', { class: 'setup-after' }, i.after))),
+    h('div', { class: 'setup-actions' },
+      !errors && h('button', {
+        class: 'btn',
+        title: 'Hide this note. It comes back only if something changes.',
+        onclick: () => {
+          const hidden = hiddenSetup();
+          for (const i of items) hidden.add(setupKey(i));
+          localStorage.setItem(HIDDEN_SETUP_KEY, JSON.stringify([...hidden]));
+          render();
+        },
+      }, 'Hide'),
+      h('button', {
+        class: 'btn',
+        disabled: setupChecking,
+        onclick: async () => {
+          setupChecking = true;
+          render();
+          try {
+            setup = await window.buddy.recheckSetup();
+          } finally {
+            setupChecking = false;
+            render();
+          }
+        },
+      }, setupChecking ? 'Checking…' : 'Check again')));
+}
+window.buddy.onSetup((s) => {
+  setup = s;
+  render();
+});
+window.buddy.getSetup().then((s) => {
+  setup = s;
+  render();
+});
+
+function renderEmpty(project, vproject) {
+  const empty = $('empty');
+  empty.replaceChildren();
+  let card = null;
+  if (setupInCentre()) {
+    card = setupCard();
+  } else if (view.mode === 'home' && !snapshot.projects.length) {
+    card = h('div', { class: 'empty-card' },
+      emptyArt(),
+      h('h2', {}, 'Add your first project'),
+      h('p', {}, 'Pick a project folder to open terminals in it and browse its files. Run claude, codex or any other tool there; Claude Code sessions also show up here as a live constellation.'),
+      h('button', { class: 'primary', onclick: addProject }, '＋ Add project'));
+  } else if (vproject && !vproject.sessions.length && vproject.hiddenCount > 0) {
+    card = h('div', { class: 'empty-card' },
+      emptyArt(),
+      h('h2', {}, 'All caught up'),
+      h('p', {}, `Its ${vproject.hiddenCount} finished agent${vproject.hiddenCount === 1 ? ' is' : 's are'} tucked away.`),
+      h('div', { class: 'empty-actions' },
+        h('button', { class: 'btn', onclick: () => { showFinished = true; render(); } }, 'Show finished'),
+        h('button', { class: 'primary', onclick: () => newTerminalFor(vproject.id) }, '＋ New terminal')));
+  } else if (project && !project.sessions.length) {
+    card = h('div', { class: 'empty-card' },
+      emptyArt(),
+      h('h2', {}, 'No agents here yet'),
+      h('p', {}, 'Open a terminal and run claude, codex or anything else. Claude Code sessions show up here as planets.'),
+      h('button', { class: 'primary', onclick: () => newTerminalFor(project.id) }, '＋ New terminal'));
+  }
+  empty.hidden = !card;
+  if (card) empty.append(card);
+}
+
+function emptyArt() {
+  return svg('svg', { class: 'empty-art', viewBox: '0 0 84 84', 'aria-hidden': 'true' },
+    svg('circle', { class: 'o', cx: 42, cy: 42, r: 30 }),
+    svg('circle', { class: 'c', cx: 42, cy: 42, r: 11 }),
+    svg('circle', { class: 'g', cx: 69, cy: 30, r: 5 }),
+    svg('circle', { class: 'a', cx: 18, cy: 60, r: 4 }));
+}
+
+function renderPanel() {
+  const panel = $('panel');
+  const found = selectedKey && findSession(selectedKey);
+  panel.classList.toggle('open', Boolean(found));
+  graph.setRightInset(found ? panel.offsetWidth + 16 : 0);
+  if (!found) return;
+  const { s } = found;
+  const finished = FINISHED.has(s.rawState) || s.appState === 'done';
+  const steps = s.steps.slice(-15);
+  const waitingLive = s.appState === 'needs-you' && s.rawState !== 'done';
+  const permission = s.waitingFor === 'permission prompt';
+  // Stoppable whenever its process is still alive — working, waiting, idle, or finished-but-open.
+  const running = s.alive && s.rawState !== 'stopped';
+  const canReply = Boolean(s.shortId) && !permission && (s.rawState === 'done' || s.appState === 'idle' || waitingLive);
+
+  // Keep what you're typing (and the caret) across live re-renders.
+  const active = document.activeElement;
+  const hadFocus = active?.id === 'reply-text';
+  const caret = hadFocus ? [active.selectionStart, active.selectionEnd] : null;
+  const meta = [
+    s.kind === 'interactive' ? 'Terminal session' : 'Background session',
+    s.worktree && `worktree ${s.worktree}`,
+    s.startedAt && `started ${timeAgo(s.startedAt)}`,
+  ].filter(Boolean).join(' · ');
+
+  setChildren($('panel-body'),
+    h('div', { class: 'p-eyebrow' }, pill(s.appState)),
+    h('h2', { class: 'p-title' }, s.name),
+    h('div', { class: 'p-meta' }, meta),
+
+    h('div', { class: `p-hero ${s.appState}` },
+      h('div', { class: 'label' }, finished ? 'What happened' : 'Right now'),
+      h('div', { class: 'now' }, s.summary)),
+
+    canMerge(s) && mergeCallout(s),
+
+    permission && s.shortId && h('div', { class: 'p-note' },
+      'It’s asking permission to do something. Review it in the terminal so you can see exactly what it wants — nothing is approved automatically.'),
+    waitingLive && !s.shortId && h('div', { class: 'p-note' }, 'It’s waiting on you in its own terminal window.'),
+
+    h('div', { class: 'p-actions' },
+      permission && s.shortId && h('button', { class: 'btn warn', onclick: () => openTerminalFor(s.key) }, 'Review in terminal'),
+      s.rawState === 'done' &&
+        h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed) },
+          s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
+      !permission && (s.shortId || hostTab(s)
+        ? h('button', { class: 'btn', onclick: () => (hostTab(s) ? openAgent(s) : openTerminalFor(s.key)) }, 'Open terminal')
+        : h('button', { class: 'btn', disabled: true, title: 'You started this session in its own terminal window — switch to that window to use it.' }, 'Open terminal')),
+      s.worktree && h('button', { class: 'btn', title: 'See the files in this agent’s own copy of the project', onclick: () => filesView.show(found.p.id, s.key) }, 'Browse its files'),
+      running && s.shortId && h('button', { class: 'btn', onclick: () => stopSession(s) }, 'Stop')),
+
+    s.lastText && lastReply(s),
+    canReply && replyBox(s),
+
+    s.prompt && h('div', { class: 'p-section' }, h('h3', {}, 'Task'), h('div', { class: 'p-task' }, s.prompt)),
+
+    steps.length > 0 && h('div', { class: 'p-section' },
+      h('h3', {}, s.steps.length > steps.length ? `Steps · last ${steps.length}` : 'Steps'),
+      h('ol', { class: `timeline ${s.appState}` }, steps.map((st, i) =>
+        h('li', { class: [st.failed && 'failed', i === steps.length - 1 && 'latest'].filter(Boolean).join(' ') },
+          stepText(st, s))))),
+
+    s.subagents.length > 0 && h('div', { class: 'p-section' },
+      h('h3', {}, 'Helpers'),
+      h('div', { class: 'helpers' }, s.subagents.map((a) =>
+        h('div', { class: 'helper' }, mini(a.finished ? 'done' : 'working'), a.description)))),
+  );
+
+  if (hadFocus && $('reply-text')) {
+    $('reply-text').focus();
+    $('reply-text').setSelectionRange(...caret);
+  }
+}
+
+function stepText(st, s) {
+  if (st.failed) return `${st.text} — failed`;
+  if (st.pending && s.waitingFor === 'permission prompt') return `${st.text} — waiting for your OK`;
+  if (st.pending && s.appState === 'working') return `${st.text} …`;
+  return st.text;
+}
+
+// ---------- Quick reply ----------
+const drafts = new Map(); // session key -> unsent text
+let replyStatus = null; // { key, text, error }
+
+function replyBox(s) {
+  const status = replyStatus?.key === s.key ? replyStatus : null;
+  const send = async () => {
+    const ta = $('reply-text');
+    const text = ta.value.trim();
+    if (!text) return;
+    replyStatus = { key: s.key, text: 'Sending…' };
+    renderPanel();
+    const res = await window.buddy.reply(s.key, text);
+    if (res.ok) {
+      drafts.delete(s.key);
+      replyStatus = { key: s.key, text: 'Sent ✓' };
+    } else {
+      replyStatus = { key: s.key, text: res.error, error: true };
+    }
+    renderPanel();
+  };
+  return h('div', { class: 'p-section reply' },
+    h('h3', {}, s.rawState === 'done' ? 'Ask for more' : 'Reply'),
+    h('textarea', {
+      id: 'reply-text',
+      placeholder: s.rawState === 'done' ? 'e.g. Now add a test for it' : 'Type your answer…',
+      oninput: (e) => drafts.set(s.key, e.target.value),
+      onkeydown: (e) => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send();
+      },
+    }, drafts.get(s.key) ?? ''),
+    h('div', { class: 'reply-row' },
+      status
+        ? h('span', { class: `reply-status${status.error ? ' error' : ''}` }, status.text)
+        : h('span', { class: 'reply-hint' }, 'Ctrl+Enter to send'),
+      h('button', { class: 'btn primary-sm', onclick: send }, 'Send')));
+}
+
+// ---------- Merge: make finished agents obvious ----------
+function mergeChipText(s) {
+  const n = s.changedFiles ?? mergeInfo.get(s.key)?.count;
+  if (n === 0) return 'Clean up';
+  return n > 0 ? `Merge · +${n}` : 'Merge';
+}
+
+// Background agents that finished and still have a working copy (worktree) to merge or clean up.
+const canMerge = (s) => {
+  if (!['done', 'stopped'].includes(s.rawState) || !s.shortId) {
+    mergeInfo.delete(s.key); // it's working again: re-check its changes next time it finishes
+    return false;
+  }
+  return !mergeInfo.get(s.key)?.error;
+};
+const mergeInfo = new Map(); // session key -> { count, base } | 'loading' | { error }
+
+function mergeCallout(s) {
+  const info = mergeInfo.get(s.key);
+  if (!info) {
+    mergeInfo.set(s.key, 'loading');
+    window.buddy.finishInspect(s.key).then((rep) => {
+      const files = new Set([...(rep.committed ?? []), ...(rep.uncommitted ?? [])].map((f) => f.path));
+      mergeInfo.set(s.key, rep.ok ? { count: files.size, base: rep.base, leftover: rep.leftover } : { error: rep.error });
+      render(); // updates the panel card and the sidebar chip
+    });
+  }
+  const ready = info && info !== 'loading' && !info.error;
+  const line = !ready
+    ? info?.error ?? 'Checking what it changed…'
+    : info.leftover
+      ? 'An earlier clean-up was interrupted. Tidy up its leftover folder.'
+      : info.count
+      ? `It changed ${info.count === 1 ? '1 file. Review it' : `${info.count} files. Review them`}, then merge into ${info.base} — or discard.`
+      : 'It didn’t change any files. Clean up to remove its working copy.';
+  return h('div', { class: 'merge-callout' },
+    h('div', { class: 'mc-text' },
+      h('div', { class: 'mc-title' },
+        ready && !info.count ? `${s.rawState === 'stopped' ? 'Stopped' : 'Finished'} — nothing to merge` : 'Ready to merge'),
+      h('div', { class: 'mc-sub' }, line)),
+    h('button', { class: 'btn merge-btn', onclick: () => finishSession(s) }, ready && !info.count ? 'Clean up' : 'Review & merge'));
+}
+
+async function finishSession(s) {
+  mergeInfo.delete(s.key);
+  const result = await finishFlow(s);
+  if (result) select(null); // it's gone from the list once Claude Code forgets it
+}
+
+async function stopSession(s) {
+  return showModal({
+    icon: '■',
+    color: '#f87171',
+    title: `Stop “${s.name}”?`,
+    body: 'It stops right away and its terminal closes. Nothing is lost: its conversation and its changes stay in its own copy of the project. Afterwards use “Review & merge” to keep its work or throw it away.',
+    actions: [
+      { label: 'Cancel', kind: 'btn', value: null },
+      { label: 'Stop it', kind: 'danger', busyLabel: 'Stopping…', run: () => window.buddy.stop(s.key) },
+    ],
+  });
+}
+
+// ---------- tooltip ----------
+function showTooltip(hit, x, y) {
+  const tip = $('tooltip');
+  if (!hit) {
+    tip.hidden = true;
+    return;
+  }
+  let title, body;
+  if (hit.kind === 'project') [title, body] = [hit.data.name, hit.data.countLine];
+  else if (hit.kind === 'session') [title, body] = [hit.data.name, hit.data.summary];
+  else [title, body] = [`Helper of ${hit.parent?.name ?? 'agent'}`, `${hit.data.description} · ${hit.data.finished ? 'finished' : 'working'}`];
+  tip.replaceChildren(h('b', {}, title), body);
+  tip.hidden = false;
+  const r = tip.getBoundingClientRect();
+  tip.style.left = `${Math.min(x + 16, innerWidth - r.width - 10)}px`;
+  tip.style.top = `${Math.min(y + 16, innerHeight - r.height - 10)}px`;
+}
+
+// The agent's most recent message, as plain text (never HTML: it's untrusted). Long ones fold.
+const REPLY_CLIP = 600;
+function lastReply(s) {
+  const text = plainReply(s.lastText);
+  const open = openReplies.has(s.key);
+  const long = text.length > REPLY_CLIP;
+  const at = s.lastTextAt ? Date.parse(s.lastTextAt) : NaN;
+  return h('div', { class: 'p-reply' },
+    h('div', { class: 'head' },
+      h('span', { class: 'label' }, 'Last reply'),
+      Number.isFinite(at) && h('span', { class: 'when' }, timeAgo(at))),
+    h('div', { class: `text${open ? ' open' : ''}` }, long && !open ? text.slice(0, REPLY_CLIP).trimEnd() + '…' : text),
+    long && h('button', {
+      class: 'btn more',
+      onclick: () => {
+        if (open) openReplies.delete(s.key);
+        else openReplies.add(s.key);
+        renderPanel();
+      },
+    }, open ? 'Show less' : 'Show all'));
+}
+// Light clean-up of Markdown so it reads well as plain text.
+function plainReply(md) {
+  return String(md ?? '')
+    .replace(/^```[^\n]*$/gm, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function timeAgo(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const hrs = Math.round(m / 60);
+  return hrs < 24 ? `${hrs} h ago` : `${Math.round(hrs / 24)} d ago`;
+}
+
+async function addProject() {
+  const p = await addProjectFlow();
+  if (p) openProject(p.id);
+}
+
+// ---------- wiring ----------
+$('nav-overview').addEventListener('click', goHome);
+$('crumb-home').addEventListener('click', goHome);
+$('add-project').addEventListener('click', addProject);
+$('panel-close').addEventListener('click', () => select(null));
+$('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));
+// Closing the window ends plain terminals, so ask first (agents started earlier keep running).
+window.buddy.onCloseRequested(async ({ shells, claudes = 0 }) => {
+  const ok = await showModal({
+    icon: '✕',
+    color: '#f87171',
+    title: 'Close BuildSpace?',
+    body: claudes > 0
+      ? `Claude Code is running in ${claudes === 1 ? 'one of your terminals' : `${claudes} of your terminals`}. Closing ends ${claudes === 1 ? 'it' : 'them'}. To keep ${claudes === 1 ? 'it' : 'them'} going, cancel and use “Move to background” above the terminal first. Background agents keep running either way.`
+      : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops. Background Claude agents keep running.`,
+    actions: [
+      { label: 'Cancel', kind: 'btn', value: null },
+      { label: 'Close BuildSpace', kind: 'danger', value: true },
+    ],
+  });
+  if (ok) window.buddy.confirmClose();
+});
+$('term-close').addEventListener('click', hideSheet);
+$('shortcuts-help').addEventListener('click', showShortcuts);
+$('open-settings').addEventListener('click', () =>
+  openSettings({
+    onChange: (key, value) => {
+      if (settings) settings[key] = value;
+      if (key === 'lists.showFinished') {
+        showFinished = value;
+        render();
+      }
+    },
+  }));
+$('toggle-finished').addEventListener('click', () => {
+  showFinished = !showFinished;
+  render();
+});
+window.buddy.getSettings().then((r) => {
+  settings = r.settings;
+  showFinished = settings['lists.showFinished'];
+  render();
+});
+addEventListener('keydown', (e) => {
+  const action = matchShortcut(e);
+  if (!action || !$('modal').hidden) return;
+  e.preventDefault();
+  e.stopPropagation();
+  runShortcut(action);
+}, true);
+$('term-chip').addEventListener('click', showSheet);
+$('term-files').addEventListener('click', () => currentProject() && filesView.show(currentProject().id));
+$('files-terms').addEventListener('click', showSheet);
+$('files-btn').addEventListener('click', () => currentProject() && filesView.toggle(currentProject().id));
+$('term-popout').addEventListener('click', popOutActive);
+$('term-bg').addEventListener('click', moveActiveToBackground);
+window.buddy.onShellClaude((map) => {
+  shellClaude = map ?? {};
+  render();
+});
+window.buddy.onTermEvicted(({ id }) => removeTab(id));
+// End session: actually stop the agent (Close only hides the terminal).
+$('term-end').addEventListener('click', async () => {
+  const s = tabSession(activeTabInfo());
+  if (!s) return;
+  const stopped = await stopSession(s);
+  if (stopped) {
+    hideSheet();
+    select(s.key); // show its panel, where "Review & merge" now appears
+  }
+});
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (e.target.closest?.('#term-sheet')) return; // Esc belongs to Claude Code inside the terminal
+  if (filesView.isOpen()) {
+    if (!filesView.editorWantsEscape()) filesView.hide();
+    return;
+  }
+  if (selectedKey) return select(null);
+  if (view.mode === 'project') goHome();
+});
+
+// Clicking a desktop alert brings you straight to that agent.
+window.buddy.onFocusSession((key) => {
+  hideSheet();
+  select(key);
+});
+
+window.buddy.onSnapshot((snap) => {
+  snapshot = snap;
+  render();
+  maybeRestore();
+});
+// Reopen the project you had open last time, as soon as the project list has loaded.
+let restoreProject;
+function maybeRestore() {
+  if (restoreProject == null || !snapshot.projects.length) return;
+  const id = restoreProject;
+  restoreProject = null;
+  if (snapshot.projects.some((p) => p.id === id)) openProject(id);
+}
+window.buddy.getLastProject().then((id) => {
+  restoreProject = id;
+  maybeRestore();
+});
+window.buddy.getSnapshot().then((snap) => {
+  if (snap) snapshot = snap;
+  render();
+  maybeRestore();
+});
+render();

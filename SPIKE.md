@@ -1,0 +1,96 @@
+# Phase 0 spike: how Claude Code background sessions really behave
+
+Tested 2026-11-28 on Windows 11, Claude Code CLI 2.1.331 (background sessions reported v2.1.332), Node 26.13, git 2.56.
+The test repo was a throwaway git repo in `%TEMP%`. The scripts are `spike/poll.mjs` and `spike/pty-test.mjs`, and real samples are in `spike/fixtures/`.
+
+## TL;DR
+The app's core loop works with Claude Code's own commands and nothing extra:
+
+| Need | How | Verified |
+|---|---|---|
+| Start a session in its own worktree | `claude --bg -w <name> -n <name> --permission-mode manual [prompt]` | yes (with and without a prompt) |
+| Read every session's state | `claude agents --json --all --cwd <projectPath>` (~200 ms, no terminal needed) | yes |
+| In-app terminal | node-pty spawns `claude.exe attach <id>`; you type into it | yes |
+| Close terminal, keep working | kill the attach process; the session keeps running | yes |
+| Pop-out terminal | `wt -d <projectPath> claude attach <id>` | yes (you tested it) |
+| Steps taken / summaries | transcript JSONL at `~/.claude/projects/<slug>/<sessionId>.jsonl` | yes |
+| Instant "needs you" alert | `Notification` hook via `--settings` fires for background sessions | yes (optional) |
+
+## Commands and outputs
+
+### Start
+```
+claude --bg -w spike-c -n spike-c --model haiku --permission-mode manual "task..."
+```
+stdout (exit 0):
+```
+backgrounded · 9405c667 · spike-c
+  claude agents             list sessions
+  claude attach 9405c667    open in this terminal
+  ...
+```
+The first launch also prints `Starting background service…` on stderr.
+Parse the id with `/^backgrounded · (\w+) · (.+)$/m`. The prompt is optional. With no prompt, you get an empty session waiting for you, which is the "New terminal" case.
+
+### Status: `claude agents --json --all [--cwd <path>]`
+A JSON array. Real fields:
+
+| field | when | values seen |
+|---|---|---|
+| `id` | background only | 8-char short id, e.g. `9405c667` |
+| `sessionId` | always | UUID (first 8 chars = `id`) |
+| `name` | when set | from `-n` |
+| `kind` | always | `background`, `interactive` |
+| `cwd` | always | **the worktree path while running; changes to the repo root once stopped** |
+| `startedAt` | always | Unix ms |
+| `pid` | while alive | number |
+| `status` | while alive | `busy`, `idle`, `waiting`; **missing for a moment right after start** |
+| `state` | background | `working`, `blocked`, `done` (docs also list `failed`, `stopped`) |
+| `waitingFor` | when blocked | `permission prompt` (docs: `input needed`, `sandbox request`, `worker request`, `dialog open`) |
+
+`--cwd <repo>` also matches sessions in that repo's worktrees.
+
+### State timelines observed (polled every 2 s)
+- **Task, manual mode:** `working/(none)` → `working/busy` → `blocked/waiting/permission prompt` (about 5 s after start) → you approve → `done/idle`.
+- **Empty session (no prompt):** `working/idle` → after about 2 min `blocked/idle` with no `waitingFor` → you type → `done/idle`.
+- **Task, default (auto) mode:** reaches `done/idle` with no prompt. See the surprise below.
+
+### Mapping to the app's colours
+| App state | Rule |
+|---|---|
+| working (green pulse) | `state=working` and `status=busy` |
+| needs you (amber) | `state=blocked`, OR `state=done` and not yet marked reviewed |
+| idle/empty (dim) | `state=working` and `status=idle` (session waiting for its first message) |
+| done (faded green) | `state=done` and reviewed |
+| failed (red) | `state=failed` (not observed yet) |
+
+## Surprises
+1. **Background sessions default to auto mode.** With no `--permission-mode`, the log showed `⏵⏵ auto mode on`, and file writes ran without asking. Auto mode means a safety checker built into Claude Code approves actions it judges safe. Because of the "never auto-approve" rule, **the app will always pass `--permission-mode manual`**. With it, writes stop at `permission prompt`, as verified.
+2. **`state` alone is misleading.** An empty session shows `state: working` while idle. Always combine it with `status`.
+3. **`cwd` changes** from the worktree path to the repo root when a session stops. Match sessions to projects with "is the project path, or starts with `<project>\.claude\worktrees\`".
+4. **`claude logs <id>` is a raw terminal screen dump:** ANSI colour codes, redraws, 396 KB for a tiny session. It's useless for summaries. Use the transcript JSONL instead.
+5. **The trust prompt blocks scripts.** `claude --bg` in a new folder fails, exit 1:
+   `Workspace not trusted. Run 'claude' in <folder> once and accept the trust prompt, then retry.`
+   Plan: when you add a project, the app opens `claude` in that folder in the built-in terminal so you can accept the prompt once. Before trust is done, the project shows "needs you".
+   **Detecting acceptance (verified 2026-11-29, Claude Code v2.1.332, throwaway repo in %TEMP%):** while the trust prompt shows, the process is *not* in `claude agents --json --all`. About 1 s after choosing "Yes, I trust this folder", it appears as an `interactive` entry with `status: idle` and the **same `pid` as the node-pty process**. "No, exit" is the default choice; it exits with code 1 and is never listed. Note: a `claude` started with this session's `CLAUDE_CODE_*` env vars is never listed at all; the installed app doesn't have them.
+6. **The detach key doesn't exit the attach.** `←` returns to the agent view inside the same terminal. That's fine: closing the panel kills the attach process, and the session survives (`pid` still alive, state unchanged).
+7. **node-pty on Windows needs the absolute exe path** (`where claude` → `C:\Users\<you>\.local\bin\claude.exe`). node-pty 1.1.0 ships prebuilt Windows binaries, so no compilers are needed. npm 11 warns that the install script didn't run, which doesn't matter because the prebuilt binary loads.
+8. **Cleanup is protective.** `claude stop <id>` keeps the worktree. `claude rm <id>` deletes it only if there are no uncommitted changes **and** no commits that don't exist on a remote. In a local-only repo that means it almost never deletes. Clean (unchanged) sessions are removed fully, worktree and branch. The app will need its own "finish" flow (merge branch → `git worktree remove` → `claude rm`), confirmed by you.
+9. **The docs mention `claude --bg --exec`, but `--help` doesn't list it.** Not needed; ignored.
+10. **The `Notification` hook works for background sessions.** Payload fields: `session_id` (full UUID), `transcript_path`, `cwd`, `hook_event_name`, `message` ("Claude needs your permission"), `notification_type` (`permission_prompt`). It arrived about 6 s *after* polling had already seen `blocked`, so polling stays the primary signal.
+11. **Sessions say they didn't commit.** Spike-c's final message: "I didn't commit it." The work sits uncommitted in the worktree until someone commits it.
+12. **A `claude` typed into a plain terminal can be moved to the background** (verified 2026-12-02, Claude Code 2.1.334, throwaway repos in %TEMP%, both in a Node script and end to end in the app).
+    - While it runs, `claude agents --json` lists it as `kind: "interactive"` with its full `sessionId` and `pid`. That pid's parent process is the terminal's PowerShell (the node-pty pid), which is how the app knows which tab it's in.
+    - Ending it (two Ctrl+C was enough in the app; `taskkill /T /F` also worked in the script), then `claude --bg --resume <sessionId> --permission-mode manual` in the same folder brings it back as `kind: "background"` under the **same id** (short id = the first 8 characters of the sessionId). Output: `backgrounded · 62af0fbd (idle — send a prompt to start)` (no name; sample in `spike/fixtures/bg-resume-stdout.txt`). Its name becomes the short id.
+    - The conversation carries over (earlier messages shown in the attach, context % kept), and it's in manual mode. It shows `state: "blocked"`, `status: "idle"` until you send something.
+    - It kept running after the app quit.
+    - It runs in the folder the interactive one ran in (usually the project folder, not a worktree).
+13. **`claude auth status --json`** (verified 2026-12-02, Claude Code 2.1.335): prints JSON with `loggedIn` (boolean), `authMethod` ("claude.ai"), and account fields (email, organisation, plan). BuildSpace reads only `loggedIn`. Logged-out output not yet seen.
+
+## Transcript format (for "steps taken" and summaries)
+Path: `~/.claude/projects/<slug>/<sessionId>.jsonl`. The slug is the session's cwd with `:\/.` replaced by `-`. It's safer to find the file by globbing `*/<sessionId>.jsonl`, or to take `transcript_path` from a hook.
+Each line is JSON. The ones we care about have `type` `user` / `assistant`, plus `timestamp`, `isSidechain` (subagent work), and `message.content`, which is either a string (your prompt) or a list of parts: `text`, `tool_use {name, input}`, `tool_result {is_error, content}`, `thinking`. Many other line types (`mode`, `permission-mode`, `api-request`, …) are internal and must be ignored.
+This format is **not a documented API**, so the parser must skip anything unexpected and never crash. See `spike/fixtures/transcript-spike-c.jsonl`.
+
+## Leftovers
+Three spike sessions (spike-a/b/c) are still listed in `claude agents` because `rm` protected their committed throwaway branches. To clear them, open `claude agents`, select each, and press Ctrl+X twice. Then delete `%LOCALAPPDATA%\Temp\project-buddy-spike-1795930046`.

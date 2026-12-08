@@ -1,0 +1,59 @@
+[
+  {
+    "pid": 37172,
+    "id": "75742909",
+    "cwd": "C:\\Users\\you\\AppData\\Local\\Temp\\project-buddy-spike-1795930046\\.claude\\worktrees\\spike-empty",
+    "kind": "background",
+    "startedAt": 1795930172900,
+    "sessionId": "75742909-2605-430d-b003-52f7b56b582d",
+    "name": "spike-empty",
+    "status": "idle",
+    "state": "done"
+  },
+  {
+    "pid": 24960,
+    "id": "25d9779d",
+    "cwd": "C:\\Users\\you\\AppData\\Local\\Temp\\project-buddy-spike-1795930046\\.claude\\worktrees\\spike-a",
+    "kind": "background",
+    "startedAt": 1795930173508,
+    "sessionId": "25d9779d-f2b4-470d-8900-accf95762c6c",
+    "name": "spike-a",
+    "status": "idle",
+    "state": "done"
+  },
+  {
+    "pid": 17316,
+    "id": "ce76c71f",
+    "cwd": "C:\\Users\\you\\AppData\\Local\\Temp\\project-buddy-spike-1795930046\\.claude\\worktrees\\spike-b",
+    "kind": "background",
+    "startedAt": 1795930174031,
+    "sessionId": "ce76c71f-5069-4e27-a1c5-2bfd1e90213f",
+    "name": "spike-b",
+    "status": "idle",
+    "state": "done"
+  },
+  {
+    "pid": 7356,
+    "id": "9405c667",
+    "cwd": "C:\\Users\\you\\AppData\\Local\\Temp\\project-buddy-spike-1795930046\\.claude\\worktrees\\spike-c",
+    "kind": "background",
+    "startedAt": 1795930286307,
+    "sessionId": "9405c667-b705-4cc3-ab2d-9ba13ab14891",
+    "name": "spike-c",
+    "status": "waiting",
+    "waitingFor": "permission prompt",
+    "state": "blocked"
+  },
+  {
+    "pid": 31324,
+    "id": "897579ea",
+    "cwd": "C:\\Users\\you\\AppData\\Local\\Temp\\project-buddy-spike-1795930046\\.claude\\worktrees\\spike-hook",
+    "kind": "background",
+    "startedAt": 1795930412248,
+    "sessionId": "897579ea-30f5-46cd-bb1e-174370ba8d8e",
+    "name": "spike-hook",
+    "status": "waiting",
+    "waitingFor": "permission prompt",
+    "state": "blocked"
+  }
+]
