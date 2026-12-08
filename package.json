@@ -2,7 +2,7 @@
   "name": "buildspace",
   "version": "0.1.0",
   "private": true,
-  "description": "Desktop workspace for coding from the terminal across your projects, with Claude Code session tracking",
+  "description": "Desktop workspace for developers who work from the terminal: terminals, files and git changes for every project in one window",
   "license": "MIT",
   "engines": {
     "node": ">=22"

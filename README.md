@@ -1,23 +1,21 @@
 # BuildSpace
 
-A desktop workspace for coding from the terminal across all your projects: terminals, files and git changes for each project in one window. Use whatever command-line tool you like (Claude Code, Codex, or just plain commands).
+A desktop workspace for developers who work from the terminal. Every project gets its own terminals, file browser and editor, and view of what's changed in git, all in one window. Use whatever command-line tools you like: git, npm, test runners, AI coding tools, or plain commands.
 
-If you use Claude Code, BuildSpace also keeps an eye on its sessions. Each project shows up as a galaxy, and its Claude Code agents are stars coloured by what they're doing. Amber means an agent needs you: it's waiting for an answer, or it finished and you haven't reviewed its work yet.
+Your projects show up as galaxies on one screen, so you can see all of them at a glance and jump between them.
 
 **Windows only for now** (tested on Windows 11). Mac support is planned.
 
 ## What it does
 
-- **Terminals inside the app.** `Ctrl+N` opens a PowerShell in the project folder. Run `claude`, `codex` or anything else there.
-- **Browse and edit files** (`Ctrl+Shift+E`) in VS Code's editor, with what's changed marked. `Ctrl+S` saves. It's for quick edits: you get syntax colours but no autocomplete or error checking. If an agent changes a file while you're editing it, you're asked before anything is overwritten.
+- **All your projects in one window.** Add a folder and it becomes a project with its own terminals and files. `Ctrl+1` to `Ctrl+9` switch between them.
+- **Terminals inside the app.** `Ctrl+N` opens a PowerShell in the project folder. Open as many as you need, in tabs, and run anything there.
+- **Browse and edit files** (`Ctrl+Shift+E`) in VS Code's editor. `Ctrl+S` saves. It's for quick edits: you get syntax colours but no autocomplete or error checking. If something else changes a file while you're editing it, you're asked before anything is overwritten.
+- **See what's changed.** Files you've changed since your last commit are marked and listed at the top of the file browser.
+- **Git setup for new folders.** If a folder isn't a git repo yet, the app offers to set one up, asking at each step.
+- **Works offline and stays private.** BuildSpace makes no internet connections of its own. Your terminals have normal internet access.
 
-With Claude Code, you also get:
-
-- **See every session at once.** Working, waiting for you, finished, failed, across every project you add. Click an agent for a plain-English timeline of what it did. Background agents open in tabs too.
-- **Keep running after I close.** A `claude` running in one of your terminals normally ends when you close the app. One click turns it into a background agent that keeps going, with the same conversation.
-- **Desktop alerts** when an agent starts waiting for you, finishes or fails (by default only when the app isn't in front).
-- **Quick reply** to an agent that's waiting, without opening its terminal. Permission prompts are never answered from the app: you always review those in the terminal.
-- **Review & merge.** For an agent that worked in its own copy of the project (a git worktree), see what it changed, then merge it into your branch or throw it away. A merge that would clash is cancelled and your branch is left exactly as it was. The file viewer can show each agent's copy too.
+There is also optional [session tracking for Claude Code](#optional-claude-code-session-tracking), if you use that tool.
 
 ## What you need
 
@@ -26,7 +24,6 @@ With Claude Code, you also get:
 | Windows 11 | Tested on standard (x64) PCs. Windows 10 and ARM PCs should work but haven't been tested yet. |
 | [Node.js](https://nodejs.org) 22 or newer | Only used to install the app. The LTS version is fine. |
 | [Git](https://git-scm.com/download/win) | Projects need to be git repos. The app can set one up for you. |
-| Claude Code 2.1.334 or newer (optional) | Only for the Claude Code features above. Everything else works without it. Check with `claude --version`. |
 
 ## Install
 
@@ -40,7 +37,7 @@ It checks for Git and Node.js (and offers to install whichever is missing, askin
 
 That puts BuildSpace in your Start menu and on your desktop. It installs just for you (no admin rights) into `%LOCALAPPDATA%\Programs\BuildSpace`.
 
-**To update:** close BuildSpace and run the same line again.
+**To update:** close BuildSpace and run the same line again. BuildSpace never updates itself.
 
 **To uninstall:** in PowerShell, `cd "$env:LOCALAPPDATA\BuildSpace-source"` then `npm.cmd run uninstall-app`. Afterwards you can delete that folder. Your projects list and settings stay in `%APPDATA%\BuildSpace`; delete that folder too if you want them gone.
 
@@ -59,33 +56,50 @@ To run it without installing (handy when changing the code): `npm start`.
 
 ## Getting started
 
-If Git is missing, BuildSpace shows a setup card with the command that installs it. Once you've run it, the card goes away by itself. (If you have Claude Code but BuildSpace can't use it, you get a note you can hide.)
+If Git is missing, BuildSpace shows a setup card with the command that installs it. Once you've run it, the card goes away by itself.
 
 1. Open BuildSpace and click **Add project**. Pick a project folder.
    - If it isn't a git repo yet, or has no commits, the app offers to set that up. Each step asks first. Files that look like secrets (`.env`, keys…) are kept out of the first commit and listed for you.
-2. Press `Ctrl+N` for a terminal in that folder and use whatever tool you like.
-3. With Claude Code: a `claude` you run there appears in the app straight away, and background agents you start with `claude --bg` show up too.
+2. Press `Ctrl+N` for a terminal in that folder and use whatever tools you like.
+3. Press `Ctrl+Shift+E` to browse and edit the project's files.
+
+The **?** button at the bottom of the window lists every keyboard shortcut.
 
 ## Privacy and safety
 
-- **No network.** BuildSpace makes no internet connections of its own: no accounts, no telemetry, no analytics. Your projects list and settings stay on your PC.
+- **No network.** BuildSpace makes no internet connections of its own: no accounts, no telemetry, no analytics, no update checks. Your projects list and settings stay on your PC.
+- **Nothing destructive without a click.** Git setup, closing terminals and anything that could lose work all ask first, inside the app.
+- **Saving is limited to your project.** The editor can only save over existing text files inside the project you opened, and never inside its `.git` folder.
+- **Only add folders you trust**, as you would when opening them in an editor. Committing runs a project's own git hooks, as git always does.
+
+## Optional: Claude Code session tracking
+
+Everything above works with no AI tool installed. If you happen to use [Claude Code](https://claude.com/claude-code) (2.1.334 or newer; check with `claude --version`), BuildSpace also keeps an eye on its sessions in the projects you've added. Without it, none of this appears and nothing is reported as missing.
+
+- **See every session at once.** Agents show as stars around their project, coloured by what they're doing: working, waiting for you, finished, failed. Amber means one needs you. Click an agent for a plain-English timeline of what it did.
+- **It just shows up.** A `claude` you run in a BuildSpace terminal appears straight away, and so do background agents started with `claude --bg`.
+- **Keep running after I close.** A `claude` running in one of your terminals normally ends when you close the app. One click turns it into a background agent that keeps going, with the same conversation.
+- **Desktop alerts** when an agent starts waiting for you, finishes or fails (by default only when the app isn't in front).
+- **Quick reply** to an agent that's waiting, without opening its terminal.
+- **Review & merge.** For an agent that worked in its own copy of the project (a git worktree), see what it changed, then merge it into your branch or throw it away. A merge that would clash is cancelled and your branch is left exactly as it was. Discarding an agent's work asks you to type its name.
+
+Safety rules for these features:
+
+- **Never auto-approves.** The app always uses Claude Code's manual permission mode and never answers permission prompts for you: you review those in the terminal.
 - **Your Claude login, not API billing.** Sessions started from the app never get `ANTHROPIC_API_KEY`, so they use your Claude Code login rather than pay-per-use API credit.
-- **Never auto-approves.** The app always uses Claude Code's manual permission mode, and never answers permission prompts for you.
-- **Nothing destructive without a click.** Merge, discard, stop and git setup all ask first. Discarding an agent's work asks you to type its name.
-- **Only add folders you trust**, as you would when opening them in an editor. Merging and committing run a project's own git hooks, as git always does.
 
 ## Troubleshooting
 
 - **The setup card stays after you fixed something**: click **Check again**. If it still stays, close BuildSpace completely and open it again.
-- **"Claude Code: switch to its native version"**: BuildSpace can't start the npm version of Claude Code (`npm install -g …`). Run `claude install` once to switch to the native version.
-- **An agent never shows up**: BuildSpace only lists sessions inside projects you've added (the project folder, or its `.claude\worktrees\` copies).
 - **Windows blocks the app (Smart App Control)**: the installer copies Electron's own program unchanged and only renames it, because Windows trusts that widely used file but blocks repackaged copies of it. If it's blocked anyway, please open an issue with what Windows said. Don't turn Smart App Control off to get around it: Windows can only turn it back on by resetting the PC.
+- **"Claude Code: switch to its native version"** (Claude Code users only): BuildSpace can't start the npm version of Claude Code (`npm install -g …`). Run `claude install` once to switch to the native version, or hide the note if you don't use it with BuildSpace.
+- **A Claude Code agent never shows up**: BuildSpace only lists sessions inside projects you've added (the project folder, or its `.claude\worktrees\` copies).
 
 ## For developers
 
 - `npm test` runs the tests (Node's built-in test runner).
 - Plain JavaScript (ES modules) and Electron. The main process does all process, file and git work; the page is UI only and talks to it over a small fixed bridge.
-- `CLAUDE.md` holds the project's rules, and `SPIKE.md` records verified Claude Code behaviour.
+- `CLAUDE.md` holds the project's rules (AI coding tools that read that file will follow them too), and `SPIKE.md` records the Claude Code behaviour the tracking relies on.
 - Set `BUDDY_DATA_DIR` to a scratch folder when testing, so you don't touch your real projects list.
 
 ## License
