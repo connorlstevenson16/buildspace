@@ -88,6 +88,12 @@ Safety rules for these features:
 - **Never auto-approves.** The app always uses Claude Code's manual permission mode and never answers permission prompts for you: you review those in the terminal.
 - **Your Claude login, not API billing.** Sessions started from the app never get `ANTHROPIC_API_KEY`, so they use your Claude Code login rather than pay-per-use API credit.
 
+## Optional: Codex session tracking
+
+If you use the [Codex CLI](https://developers.openai.com/codex/cli), a `codex` you run in a project you've added shows up as a star too, with **working**, **finished** and **failed** states and the same desktop alerts. BuildSpace only reads the session files Codex already writes on your PC. It never runs Codex, never touches your Codex login, and without Codex nothing appears.
+
+Not there yet for Codex: "needs you" when it asks permission, the step-by-step timeline, quick reply, "Keep running after I close", and review & merge.
+
 ## Troubleshooting
 
 - **The setup card stays after you fixed something**: click **Check again**. If it still stays, close BuildSpace completely and open it again.

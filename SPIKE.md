@@ -92,5 +92,27 @@ Path: `~/.claude/projects/<slug>/<sessionId>.jsonl`. The slug is the session's c
 Each line is JSON. The ones we care about have `type` `user` / `assistant`, plus `timestamp`, `isSidechain` (subagent work), and `message.content`, which is either a string (your prompt) or a list of parts: `text`, `tool_use {name, input}`, `tool_result {is_error, content}`, `thinking`. Many other line types (`mode`, `permission-mode`, `api-request`, …) are internal and must be ignored.
 This format is **not a documented API**, so the parser must skip anything unexpected and never crash. See `spike/fixtures/transcript-spike-c.jsonl`.
 
+## Codex CLI (watch only)
+Verified 2026-12-07 with Codex CLI 0.171.0 (its session service reported 0.174.0), by running `codex.cmd` in a PowerShell pty in a throwaway repo. Every turn ended with an error before Codex did any work, so only what a failed turn shows is proven.
+
+**Seen**
+- Session files: `~/.codex/sessions/YYYY/MM/DD/rollout-<local time>-<uuid>.jsonl` (`CODEX_HOME` moves `~/.codex`). One JSON object per line: `timestamp`, `ordinal`, `type`, `payload`.
+- Line 1 is `session_meta`: `id`, `cwd`, `timestamp`, `originator` ("codex-tui"), `thread_source` ("user"), `cli_version`. It also holds account ids and a long built-in prompt, so never copy a raw file into the repo.
+- The file appears about a second after the first message is sent and is written live. `event_msg` / `task_started` opens a turn, `event_msg` / `task_complete` closes it (`last_agent_message`, `error`, times). A failed turn has `last_agent_message: null` and `error: { message }`.
+- Your message is a `response_item` / `message` with role `user` whose `internal_chat_message_metadata_passthrough.content_item_kinds` includes `user.text`. Codex files its own context notes under role `user` too.
+- `~/.codex/session_index.jsonl`: `{ id, thread_name, updated_at }` per line, appended on change.
+- A new folder shows "Trust this folder?" first; no session file exists until it is answered.
+- In a terminal the process chain is powershell → cmd → node → codex.exe (through `codex.cmd`).
+- On Ctrl+C it prints "Disconnected from this task. Any running work continues. To reconnect, run: codex resume <id>".
+
+**Not seen yet** (needs a turn that succeeds)
+- A successful turn: tool calls, and what a permission prompt looks like in the file. So there is no "needs you" for a Codex approval, and no steps.
+- `turn_aborted` (named in Codex's protocol schema) after an interrupt.
+- `--worktree`: where the worktree goes, which review & merge would need.
+- Whether work really continues after its terminal closes. Until known, a running turn whose file is quiet for 10 minutes is shown as stopped.
+- The local app-server (`codex app-server proxy`, experimental) has `thread/list` and a status with `waitingOnApproval` / `waitingOnUserInput`; a first `initialize` got no answer.
+
+Fixture: `spike/fixtures/codex-rollout-failed-turn.jsonl` (real, with account ids, machine paths, long texts and the error message replaced).
+
 ## Leftovers
 Three spike sessions (spike-a/b/c) are still listed in `claude agents` because `rm` protected their committed throwaway branches. To clear them, open `claude agents`, select each, and press Ctrl+X twice. Then delete `%LOCALAPPDATA%\Temp\project-buddy-spike-1795930046`.

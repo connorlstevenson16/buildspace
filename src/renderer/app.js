@@ -761,7 +761,7 @@ function renderPanel() {
   const hadFocus = active?.id === 'reply-text';
   const caret = hadFocus ? [active.selectionStart, active.selectionEnd] : null;
   const meta = [
-    s.kind === 'interactive' ? 'Terminal session' : 'Background session',
+    s.tool === 'codex' ? 'Codex · terminal session' : s.kind === 'interactive' ? 'Terminal session' : 'Background session',
     s.worktree && `worktree ${s.worktree}`,
     s.startedAt && `started ${timeAgo(s.startedAt)}`,
   ].filter(Boolean).join(' · ');
@@ -788,7 +788,7 @@ function renderPanel() {
           s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
       !permission && (s.shortId || hostTab(s)
         ? h('button', { class: 'btn', onclick: () => (hostTab(s) ? openAgent(s) : openTerminalFor(s.key)) }, 'Open terminal')
-        : h('button', { class: 'btn', disabled: true, title: 'You started this session in its own terminal window — switch to that window to use it.' }, 'Open terminal')),
+        : h('button', { class: 'btn', disabled: true, title: s.tool === 'codex' ? 'Codex runs in the terminal where you started it. Switch to that tab to use it.' : 'You started this session in its own terminal window — switch to that window to use it.' }, 'Open terminal')),
       s.worktree && h('button', { class: 'btn', title: 'See the files in this agent’s own copy of the project', onclick: () => filesView.show(found.p.id, s.key) }, 'Browse its files'),
       running && s.shortId && h('button', { class: 'btn', onclick: () => stopSession(s) }, 'Stop')),
 

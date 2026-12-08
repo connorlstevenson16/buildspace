@@ -1,4 +1,5 @@
-// The contract every coding-agent adapter implements. Only Claude Code exists today.
+// The contract every coding-agent adapter implements. Claude Code is the full one; Codex is
+// watch-only (it lists sessions and reads them, nothing else). combined.js puts them behind one.
 // The rest of the app (monitor, UI) only ever talks to this shape, never to a CLI directly.
 //
 // interface Adapter {
@@ -15,6 +16,7 @@
 // }
 //
 // Session (normalised, tool-agnostic):
+//   tool       adapter id that listed it ('codex'); absent means Claude Code
 //   key        stable unique id used by the app (full session UUID when available)
 //   shortId    id the tool's own commands accept (e.g. `claude attach <shortId>`), or null
 //   name, kind ('background'|'interactive'), cwd, startedAt (ms), pid (number|null)

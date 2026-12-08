@@ -7,6 +7,8 @@ import { writeFileSync, existsSync } from 'node:fs';
 import { openDb } from './db.js';
 import { createClaudeCodeAdapter, childEnv, MAX_TASK_CHARS } from './adapters/claude-code/index.js';
 import { createMonitor } from './monitor.js';
+import { createCodexAdapter } from './adapters/codex/index.js';
+import { combineAdapters } from './adapters/combined.js';
 import { createTerminalHost } from './terminal.js';
 import { createTrustWatch } from './trust-watch.js';
 import * as git from './git.js';
@@ -77,7 +79,8 @@ let terminals = null;
 let finisher = null;
 let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
 let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
-const adapter = createClaudeCodeAdapter();
+// Claude Code sessions can be started, stopped and merged; Codex sessions are only watched.
+const adapter = combineAdapters(createClaudeCodeAdapter(), [createCodexAdapter({ log: (m) => log(m) })], { log: (m) => log(m) });
 const trustWatch = createTrustWatch();
 const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
 let shellClaudeNow = new Map(); // plain-terminal tab id -> the interactive claude session running in it

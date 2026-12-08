@@ -15,7 +15,7 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 - "Keep running after I close" (called "Move to background" until 2026-12-07; internally still `shell:to-background`): a `claude` running in a plain terminal (matched by parent pid, `src/main/shell-claude.js`) is ended, then continued with `claude --bg --resume <sessionId> --permission-mode manual` (SPIKE.md #12). It then has no worktree of its own.
 - Monitoring = poll `claude agents --json --all --cwd <project>` every ~2 s. Hooks are optional extras.
 - Amber ("needs you") = `blocked`, OR `done` and not marked reviewed.
-- Launching goes through an **adapter interface** (`start`, `list`, `attachCommand`, `stop`, `remove`, `transcript`). Only the Claude Code adapter exists; don't build others.
+- Launching goes through an **adapter interface** (`start`, `list`, `attachCommand`, `stop`, `remove`, `transcript`). Claude Code is the only full adapter. Codex is **watch-only** (owner asked for it 2026-12-07): `src/main/adapters/codex/` reads Codex's session files for status and alerts and nothing else. It never runs `codex`, never starts, stops or changes a session, and never reads `~/.codex/auth.json`. `adapters/combined.js` merges the two. Don't add other tools unless the owner asks.
 
 ## Security (non-negotiable)
 - No network listeners, no accounts, no telemetry, and **no outbound network calls at all**. (An optional Anthropic API summaries feature was removed on purpose; don't add API usage back.)

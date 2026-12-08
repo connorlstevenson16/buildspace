@@ -68,6 +68,7 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         key: s.key,
         shortId: s.shortId,
         kind: s.kind,
+        tool: s.tool ?? 'claude-code', // which CLI it belongs to
         name: db.displayName(s.key) ?? ownName,
         ownName, // its name in Claude Code, shown when you rename it
         worktree: worktreeName(s.cwd) ?? worktreeName(m.worktree),
