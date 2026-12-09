@@ -100,6 +100,7 @@ function openProject(id) {
 }
 function goHome() {
   if (view.mode !== 'home' && leavingWithUnsaved(goHome)) return;
+  if (sheetOpen) hideSheet(); // the overview shows the galaxy, not a terminal (tabs keep running)
   view = { mode: 'home', projectId: null };
   window.buddy.setLastProject(null);
   selectedKey = null;
@@ -131,11 +132,9 @@ function render() {
   const vproject = vis.find((p) => p.id === view.projectId) ?? null;
   graph.setView(view.mode === 'home' ? { mode: 'home', projects: vis } : { mode: 'project', project: vproject });
 
-  // breadcrumb
-  $('crumb-sep').hidden = !project;
-  $('crumb-project').hidden = !project;
+  // project name label (top left), only inside a project
+  $('crumbs').hidden = !project;
   $('crumb-project').textContent = project?.name ?? '';
-  $('crumb-home').classList.toggle('current', !project);
 
   renderSidebar(project, vis);
   renderNotices();
@@ -988,7 +987,6 @@ async function addProject() {
 
 // ---------- wiring ----------
 $('nav-overview').addEventListener('click', goHome);
-$('crumb-home').addEventListener('click', goHome);
 $('add-project').addEventListener('click', addProject);
 $('panel-close').addEventListener('click', () => select(null));
 $('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));

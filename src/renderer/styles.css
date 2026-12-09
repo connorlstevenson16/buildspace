@@ -241,9 +241,7 @@ button.link:hover { background: #ff4d6d14; }
 }
 .crumbs { display: flex; align-items: center; gap: 4px; padding: 5px 6px; }
 .crumb { padding: 5px 12px; border-radius: 999px; color: var(--text-2); font-weight: 500; }
-button.crumb:hover { background: #ffffff10; color: var(--text); }
 .crumb.current { color: var(--text); font-weight: 600; }
-.crumb-sep { color: var(--muted); }
 
 .notice { padding: 8px 14px; font-size: 12.5px; color: var(--text-2); max-width: 420px; }
 .notice.error { color: #fecaca; background: #2a1418d9; }
