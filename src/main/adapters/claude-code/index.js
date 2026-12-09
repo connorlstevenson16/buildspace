@@ -6,6 +6,7 @@ import path from 'node:path';
 import { parseAgentsJson } from './parse-agents.js';
 import { parseTranscript } from './parse-transcript.js';
 import { parseBgOutput, isTrustError } from './parse-bg.js';
+import { locateCommand, pickProgram } from '../../platform.js';
 
 export class TrustRequiredError extends Error {
   constructor(projectPath) {
@@ -66,15 +67,16 @@ export function taskArg(task) {
 
 const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024; // read only the tail of very long transcripts
 
-export function createClaudeCodeAdapter({ claudeHome = path.join(os.homedir(), '.claude') } = {}) {
+export function createClaudeCodeAdapter({ claudeHome = path.join(os.homedir(), '.claude'), platform = process.platform } = {}) {
   let exePromise = null;
   const transcriptPaths = new Map(); // session key -> path
   const transcriptCache = new Map(); // path -> { mtimeMs, size, parsed }
 
   function resolveExe() {
-    // node-pty (Phase 2) needs an absolute path, so resolve it once with `where`.
-    exePromise ??= run('where', ['claude']).then(
-      (out) => out.split(/\r?\n/).map((l) => l.trim()).find((l) => /\.exe$/i.test(l)) ?? 'claude',
+    // node-pty needs an absolute path, so resolve it once (`where` on Windows, `which` on a Mac).
+    const find = locateCommand('claude', platform);
+    exePromise ??= run(find.file, find.args).then(
+      (out) => pickProgram(out, platform).exe ?? 'claude',
       () => 'claude',
     );
     return exePromise;

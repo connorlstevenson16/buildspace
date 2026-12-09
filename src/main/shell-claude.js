@@ -1,11 +1,12 @@
 // Which plain terminal tab each interactive `claude` runs in, so the app can offer
 // "Move to background" for it. A `claude` typed into a tab's PowerShell is a direct child of
-// that shell (verified, SPIKE.md #11), so we match its parent process id to the tab's shell pid.
+// that shell (verified on Windows, SPIKE.md #11; a Mac shell starts it the same way), so we match its parent process id to the tab's shell pid.
 // Parent ids never change, so each claude pid is looked up once and cached.
 import { execFile } from 'node:child_process';
+import { parentLookupCommand } from './platform.js';
 
 // lookupParents(pids) → Promise<Map<pid, parentPid>>
-export function createShellClaudeWatch({ lookupParents = windowsParents, log = () => {} } = {}) {
+export function createShellClaudeWatch({ lookupParents = processParents, log = () => {} } = {}) {
   const parentOf = new Map(); // claude pid -> parent pid
   let busy = false;
 
@@ -41,15 +42,15 @@ export function createShellClaudeWatch({ lookupParents = windowsParents, log = (
   return { update };
 }
 
-// One PowerShell call for all the pids we haven't seen yet.
-export function windowsParents(pids) {
+// One call (PowerShell on Windows, ps on a Mac) for all the pids we haven't seen yet.
+export function processParents(pids, platform = process.platform) {
   const ids = pids.filter((p) => Number.isInteger(p) && p > 0);
   if (!ids.length) return Promise.resolve(new Map());
-  const filter = ids.map((p) => `ProcessId=${p}`).join(' OR ');
-  const cmd = `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }`;
+  const { file, args } = parentLookupCommand(ids, platform);
   return new Promise((resolve, reject) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 15000 }, (err, stdout) => {
-      if (err) return reject(err);
+    execFile(file, args, { windowsHide: true, timeout: 15000 }, (err, stdout) => {
+      // ps exits 1 when one of the pids has already gone; whatever it printed still counts.
+      if (err && typeof err.code !== 'number') return reject(err);
       resolve(parseParents(stdout));
     });
   });

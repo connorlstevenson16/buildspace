@@ -1,0 +1,143 @@
+// Everything that differs between Windows and macOS, in one place. No Electron in here, so it can
+// be tested with plain Node. Every function takes the platform as an argument (default: this PC),
+// so the Mac branches are tested on Windows and the other way round.
+// The Mac branches were written on Windows: see STATUS.md for what still needs a run on a real Mac.
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+
+const here = process.platform;
+export const isWindows = (platform = here) => platform === 'win32';
+
+// Windows and (by default) macOS treat "File.txt" and "file.txt" as the same file.
+export const caseInsensitiveFs = (platform = here) => platform === 'win32' || platform === 'darwin';
+
+const windowsPowerShell = (env) => path.win32.join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+// Your own shell on a Mac (zsh unless you changed it).
+function loginShell(env, platform) {
+  const sh = env.SHELL;
+  if (typeof sh === 'string' && sh.startsWith('/')) return sh;
+  return platform === 'darwin' ? '/bin/zsh' : '/bin/sh';
+}
+
+// "New terminal": Windows PowerShell (every Windows 11 PC has it), or your login shell on a Mac.
+// → { file, args, env, label }
+export function shellSpec({ platform = here, env = process.env } = {}) {
+  if (isWindows(platform)) return { file: windowsPowerShell(env), args: ['-NoLogo'], env, label: 'PowerShell' };
+  const file = loginShell(env, platform);
+  // A Mac app opened from the Dock has no language set, which garbles non-English text in a terminal.
+  const withLang = env.LANG || env.LC_ALL ? env : { ...env, LANG: 'en_US.UTF-8' };
+  // -l: a login shell, like Terminal.app opens, so your usual PATH and settings are loaded.
+  return { file, args: ['-l'], env: withLang, label: path.posix.basename(file) };
+}
+
+// How to ask where a program is: → { file, args }
+export function locateCommand(name, platform = here) {
+  return isWindows(platform) ? { file: 'where', args: [name] } : { file: 'which', args: ['-a', name] };
+}
+
+// The answer to locateCommand → { exe, script }. On Windows `exe` must be a real .exe (node-pty
+// can't start the .cmd wrapper an npm install leaves; that is reported as `script`). On a Mac any
+// file on the PATH can be started, so the first one is `exe` and there is never a `script`.
+export function pickProgram(text, platform = here) {
+  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (isWindows(platform)) {
+    return {
+      exe: lines.find((l) => /\.exe$/i.test(l)) ?? null,
+      script: lines.find((l) => /\.(cmd|bat|ps1)$/i.test(l)) ?? null,
+    };
+  }
+  return { exe: lines.find((l) => l.startsWith('/')) ?? null, script: null };
+}
+
+// One command that prints "<pid> <parent pid>" per line for the given process ids. → { file, args }
+export function parentLookupCommand(pids, platform = here) {
+  if (isWindows(platform)) {
+    const filter = pids.map((p) => `ProcessId=${p}`).join(' OR ');
+    const cmd = `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }`;
+    return { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', cmd] };
+  }
+  // Two separate -o: on a Mac, everything after "pid=" in one -o would be read as a column title.
+  return { file: 'ps', args: ['-o', 'pid=', '-o', 'ppid=', '-p', pids.join(',')] };
+}
+
+// Ends a process that ignored a polite request. Resolves when the attempt was made (not when it's gone).
+export function forceStop(pid, { platform = here, run = execFile, kill = process.kill.bind(process), wait = 1500 } = {}) {
+  if (isWindows(platform)) {
+    return new Promise((resolve) => run('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve()));
+  }
+  const signal = (name) => {
+    try {
+      kill(pid, name);
+      return true;
+    } catch {
+      return false; // already gone
+    }
+  };
+  if (!signal('SIGTERM')) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(() => {
+    signal('SIGKILL');
+    resolve();
+  }, wait));
+}
+
+// ---- PATH ----
+// Windows: programs installed while the app is open aren't on its PATH; the registry has the fresh one.
+// Mac: an app opened from the Dock or Spotlight only gets a bare system PATH (no Homebrew, no
+// ~/.local/bin), so the real one is read from your login shell, at start and again on each re-check.
+export const PATH_MARK = '__BUILDSPACE_PATH__';
+export function pathCommand({ platform = here, env = process.env } = {}) {
+  if (isWindows(platform)) {
+    const cmd = "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')";
+    return { file: windowsPowerShell(env), args: ['-NoProfile', '-NonInteractive', '-Command', cmd] };
+  }
+  // -i -l: read the same startup files a terminal window does. printenv works in every shell (fish
+  // included); the marker lines keep anything those files print out of the answer.
+  return { file: loginShell(env, platform), args: ['-ilc', `echo ${PATH_MARK}; printenv PATH; echo ${PATH_MARK}`] };
+}
+
+export function parsePathOutput(stdout, platform = here) {
+  const text = String(stdout ?? '');
+  if (isWindows(platform)) {
+    const out = text.trim();
+    return out.replace(/;/g, '') ? out : null;
+  }
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const start = lines.indexOf(PATH_MARK);
+  const end = lines.indexOf(PATH_MARK, start + 1);
+  if (start < 0 || end < 0) return null;
+  const found = lines.slice(start + 1, end).filter(Boolean).pop() ?? '';
+  return found.replace(/:/g, '') ? found : null;
+}
+
+// The fresh PATH first, then anything this process had that isn't in it. No duplicates.
+export function mergePath(fresh, current, platform = here) {
+  const sep = isWindows(platform) ? ';' : ':';
+  const seen = new Set();
+  const out = [];
+  for (const part of `${fresh ?? ''}${sep}${current ?? ''}`.split(sep)) {
+    const p = part.trim();
+    const bare = p.replace(/[\\/]+$/, '');
+    const k = isWindows(platform) ? bare.toLowerCase() : bare;
+    if (!p || seen.has(k)) continue;
+    seen.add(k);
+    out.push(p);
+  }
+  return out.join(sep);
+}
+
+// ---- "Pop out" on a Mac ----
+// Terminal.app can't be handed a command directly, but it runs a ".command" file opened with it.
+// This is that file's text. Every value is single-quoted so a folder name can't be read as code.
+const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+export function popoutScript(spec) {
+  return [
+    '#!/bin/sh',
+    '# Made by BuildSpace for "Pop out". Safe to delete.',
+    // The same rule as inside the app: never let a stray key switch a session to API billing.
+    'unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN',
+    `cd ${shQuote(spec.cwd)} || exit 1`,
+    `exec ${[spec.file, ...spec.args].map(shQuote).join(' ')}`,
+    '',
+  ].join('\n');
+}

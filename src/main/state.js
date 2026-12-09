@@ -1,7 +1,8 @@
 // Tool-agnostic rules: which project a session belongs to, and what colour/state the app shows.
 import path from 'node:path';
+import { caseInsensitiveFs } from './platform.js';
 
-const caseInsensitive = process.platform === 'win32';
+const caseInsensitive = caseInsensitiveFs();
 
 function norm(p) {
   let r = path.resolve(p).replace(/[\\/]+$/, '');

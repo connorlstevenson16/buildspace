@@ -8,6 +8,7 @@ function subscribe(channel, cb) {
 }
 
 contextBridge.exposeInMainWorld('buddy', {
+  platform: process.platform, // 'win32' or 'darwin': only used to word a few labels
   getSnapshot: () => ipcRenderer.invoke('snapshot:get'),
   getSetup: () => ipcRenderer.invoke('setup:get'),
   recheckSetup: () => ipcRenderer.invoke('setup:recheck'),

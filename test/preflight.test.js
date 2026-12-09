@@ -22,9 +22,9 @@ test('versions from claude and git output', () => {
 });
 
 test('where: native exe vs the npm wrapper', () => {
-  assert.deepEqual(parseWhere(WHERE_NATIVE), { exe: 'C:\\Users\\you\\.local\\bin\\claude.exe', script: null });
-  assert.deepEqual(parseWhere(WHERE_NPM), { exe: null, script: 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd' });
-  assert.deepEqual(parseWhere(''), { exe: null, script: null });
+  assert.deepEqual(parseWhere(WHERE_NATIVE, 'win32'), { exe: 'C:\\Users\\you\\.local\\bin\\claude.exe', script: null });
+  assert.deepEqual(parseWhere(WHERE_NPM, 'win32'), { exe: null, script: 'C:\\Users\\you\\AppData\\Roaming\\npm\\claude.cmd' });
+  assert.deepEqual(parseWhere('', 'win32'), { exe: null, script: null });
 });
 
 const ids = (items) => items.map((i) => i.id);
@@ -33,7 +33,7 @@ const GOOD = { claude: { exe: 'c.exe', version: [2, 1, 335] }, git: { found: tru
 test('cards: Claude Code is optional, Git is required', () => {
   assert.deepEqual(buildChecks(GOOD), []);
   assert.deepEqual(buildChecks({ ...GOOD, claude: {} }), [], 'no Claude Code at all: nothing to say');
-  const npm = buildChecks({ ...GOOD, claude: { script: 'claude.cmd' } });
+  const npm = buildChecks({ ...GOOD, claude: { script: 'claude.cmd' } }, 'win32');
   assert.deepEqual([npm[0].id, npm[0].level, npm[0].commands], ['claude', 'warn', ['claude install']]);
   const old = buildChecks({ ...GOOD, claude: { exe: 'c.exe', version: [2, 1, 300] } });
   assert.match(old[0].title, /2\.1\.300 is too old/);
@@ -64,28 +64,28 @@ test('runChecks end to end with real outputs', async () => {
     [`${exe} --version`]: { code: 0, stdout: CLAUDE_VERSION },
   });
   const env = { PATH: 'x' };
-  assert.deepEqual(await runChecks({ env, run: ok.run }), []);
+  assert.deepEqual(await runChecks({ env, run: ok.run, platform: 'win32' }), []);
   assert.ok(ok.calls.every((c) => c.env === env), 'runs with the env it was given');
 
   const noClaude = fakeRun({ 'git --version': { code: 0, stdout: GIT_VERSION }, 'where claude': { code: 1, stdout: '' } });
-  assert.deepEqual(await runChecks({ run: noClaude.run }), [], 'no Claude Code is fine');
+  assert.deepEqual(await runChecks({ run: noClaude.run, platform: 'win32' }), [], 'no Claude Code is fine');
 
   const none = fakeRun({ 'where claude': { code: 1, stdout: '' } });
-  assert.deepEqual(ids(await runChecks({ run: none.run })), ['git']);
+  assert.deepEqual(ids(await runChecks({ run: none.run, platform: 'win32' })), ['git']);
 
   const old = fakeRun({
     'git --version': { code: 0, stdout: GIT_VERSION },
     'where claude': { code: 0, stdout: WHERE_NATIVE },
     [`${exe} --version`]: { code: 0, stdout: '2.1.200 (Claude Code)' },
   });
-  assert.deepEqual(ids(await runChecks({ run: old.run })), ['claude']);
+  assert.deepEqual(ids(await runChecks({ run: old.run, platform: 'win32' })), ['claude']);
   assert.ok(!ok.calls.some((c) => c.args[0] === 'auth'), 'never asks Claude Code about your account');
 });
 
 test('mergePath: registry first, then extras, no duplicates', () => {
   assert.equal(
-    mergePath('C:\\Windows;C:\\Users\\you\\.local\\bin', 'c:\\windows\\;D:\\extra;;C:\\Users\\you\\.local\\bin'),
+    mergePath('C:\\Windows;C:\\Users\\you\\.local\\bin', 'c:\\windows\\;D:\\extra;;C:\\Users\\you\\.local\\bin', 'win32'),
     'C:\\Windows;C:\\Users\\you\\.local\\bin;D:\\extra',
   );
-  assert.equal(mergePath(null, 'A;B'), 'A;B');
+  assert.equal(mergePath(null, 'A;B', 'win32'), 'A;B');
 });

@@ -3,11 +3,12 @@
 // main.js turns that into a root folder; this module only ever reads and writes inside that root.
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { caseInsensitiveFs } from './platform.js';
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024; // bigger files show "too large to preview"
 export const MAX_ENTRIES = 3000; // per folder
 const HIDDEN = new Set(['.git', 'node_modules']);
-const caseInsensitive = process.platform === 'win32';
+const caseInsensitive = caseInsensitiveFs();
 const key = (p) => (caseInsensitive ? p.toLowerCase() : p);
 
 // A relative path from the page → the real absolute path, or null if it isn't inside root.
@@ -31,7 +32,7 @@ const toRel = (realRoot, abs) => path.relative(realRoot, abs).split(path.sep).jo
 // Hidden from the tree: .git, node_modules, and agents' worktrees (each has its own entry in the
 // "Viewing" picker, and they'd otherwise show up as a huge copy of the project inside itself).
 function hidden(relDir, name) {
-  if (HIDDEN.has(name)) return true;
+  if (HIDDEN.has(key(name))) return true;
   return key(relDir) === '.claude' && key(name) === 'worktrees';
 }
 

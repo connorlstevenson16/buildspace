@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen } from
 import { transitions, sessionStates, describe, shouldAlert } from './notify.js';
 import { removeStrayShortcuts } from './stray-shortcut.js';
 import path from 'node:path';
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { writeFileSync, existsSync } from 'node:fs';
 import { openDb } from './db.js';
 import { createClaudeCodeAdapter, childEnv, MAX_TASK_CHARS } from './adapters/claude-code/index.js';
@@ -18,6 +18,8 @@ import { cleanDisplayName, matchProject } from './state.js';
 import { createShellClaudeWatch } from './shell-claude.js';
 import * as files from './files.js';
 import * as preflight from './preflight.js';
+import { writeFile } from 'node:fs/promises';
+import * as platform from './platform.js';
 import { APP_ID, PRODUCT_NAME, TOAST_CLSID, DB_FILE, dataFolder, migrateLegacyData } from './app-identity.js';
 
 const here = import.meta.dirname;
@@ -38,7 +40,8 @@ app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-component-update');
 app.commandLine.appendSwitch('disable-domain-reliability');
 
-// Data folder: always %APPDATA%\BuildSpace (dev and installed share it), unless the
+// Data folder: always %APPDATA%\BuildSpace (on a Mac: ~/Library/Application Support/BuildSpace;
+// dev and installed share it), unless the
 // BUDDY_DATA_DIR developer switch points somewhere else for testing.
 // First run after the rename: move the old %APPDATA%\project-buddy folder over.
 let dataMigration = 'none';
@@ -66,7 +69,7 @@ app.on('second-instance', () => {
 
 // Windows labels desktop alerts with the app's identity; without this they say "Electron".
 // The installed app's Start-menu shortcut carries the same ID, which adds the name and icon.
-if (process.platform === 'win32') {
+if (platform.isWindows()) {
   app.setAppUserModelId(APP_ID);
   app.setToastActivatorCLSID(TOAST_CLSID); // matches the shortcuts, so Electron doesn't make an "Electron" one
 }
@@ -111,7 +114,7 @@ const log = (msg) => console.log(`[buddy] ${msg}`);
 const send = (channel, payload) => win?.webContents.send(channel, payload);
 
 // ---- First-run checks (Claude Code installed, new enough, logged in; Git installed) ----
-// Run at start. While anything is wrong, re-run every 15 s with a fresh PATH from the registry,
+// Run at start. While anything is wrong, re-run every 15 s with a fresh PATH (see platform.js),
 // so installing a missing program in another window is noticed without restarting the app.
 let setup = { checked: false, items: [] };
 let setupRun = null;
@@ -213,8 +216,6 @@ function createWindow() {
   win.loadFile(path.join(here, '..', 'renderer', 'index.html'));
 }
 
-// Windows PowerShell, which every Windows 11 PC has.
-const shellExe = () => path.join(process.env.SystemRoot ?? 'C:\\Windows','System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const projectById = (id) => db.listProjects().find((p) => p.id === Number(id)) ?? null;
 const errText = (err) => String(err?.message ?? err);
 
@@ -384,12 +385,13 @@ function registerIpc() {
     }
   });
 
-  // ---- New terminal: a plain PowerShell in the project folder. You type claude, codex… yourself.
+  // ---- New terminal: a plain shell (PowerShell; your login shell on a Mac) in the project folder. You type claude, codex… yourself.
   // The API key is still kept out, so a `claude` typed here uses your Claude Code login.
   ipcMain.handle('shell:open', async (_e, projectId) => {
     const project = projectById(projectId);
     if (!project) return { ok: false, error: 'Unknown project.' };
-    const spec = { file: shellExe(), args: ['-NoLogo'], cwd: project.path, env: childEnv() };
+    const sh = platform.shellSpec({ env: childEnv() });
+    const spec = { file: sh.file, args: sh.args, cwd: project.path, env: sh.env };
     try {
       return { ok: true, termId: terminals.open(spec, { label: `shell ${project.name}`, kind: 'shell' }) };
     } catch (err) {
@@ -411,7 +413,7 @@ function registerIpc() {
     for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
     if (processAlive(s.pid)) {
       log(`claude ${s.pid} didn't exit on Ctrl+C; ending it`);
-      await new Promise((r) => execFile('taskkill', ['/PID', String(s.pid), '/T', '/F'], { windowsHide: true }, () => r()));
+      await platform.forceStop(s.pid);
       for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
     }
     if (processAlive(s.pid)) return { ok: false, error: 'It didn’t stop, so nothing was changed. Try typing /exit in the terminal first.' };
@@ -565,13 +567,24 @@ function registerIpc() {
     return res;
   });
 
-  // Pop out: the same attach, in a real Windows Terminal window.
+  // Pop out: the same attach, in a real Windows Terminal window (Terminal.app on a Mac).
   ipcMain.handle('term:popout', async (_e, key) => {
     const found = monitor.findSession(String(key));
     if (!found) return { ok: false, error: 'That session is no longer running here.' };
     const spec = await adapter.attachSpec(found.session);
     if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
-    terminals.closeForSession(found.session.shortId); // it moves to Windows Terminal
+    terminals.closeForSession(found.session.shortId); // it moves to the other window
+    if (!platform.isWindows()) {
+      // Terminal.app runs a ".command" file opened with it (see platform.popoutScript).
+      try {
+        const file = path.join(app.getPath('temp'), `buildspace-popout-${String(found.session.shortId).replace(/[^0-9A-Za-z]/g, '')}.command`);
+        await writeFile(file, platform.popoutScript(spec), { mode: 0o700 });
+        spawn('open', [file], { detached: true, stdio: 'ignore' }).unref();
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: errText(err) };
+      }
+    }
     // Windows Terminal reads ';' as "start another command", so a folder name containing one must be escaped.
     const wtArg = (a) => String(a).replace(/;/g, '\\;');
     const child = spawn('wt', ['-d', spec.cwd, spec.file, ...spec.args].map(wtArg), { env: spec.env, detached: true, stdio: 'ignore', windowsHide: false });
@@ -586,7 +599,7 @@ function registerIpc() {
 
 // Electron makes an "Electron" Start-menu shortcut when an alert is shown (see stray-shortcut.js).
 function cleanStrayShortcuts() {
-  if (process.platform !== 'win32') return;
+  if (!platform.isWindows()) return;
   removeStrayShortcuts({
     dir: path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
     exe: process.execPath,
@@ -635,8 +648,13 @@ app.whenReady().then(() => {
 
   registerIpc();
   createWindow();
-  monitor.start();
-  checkSetup();
+  // On a Mac the app starts with a bare PATH, so read the real one before looking for git or claude.
+  if (platform.isWindows()) {
+    monitor.start();
+    checkSetup();
+  } else {
+    checkSetup({ refreshPath: true }).finally(() => monitor.start());
+  }
   if (devEnv('BUDDY_CAPTURE')) captureForDev(devEnv('BUDDY_CAPTURE'), devEnv('BUDDY_CAPTURE_JS'));
   if (devEnv('BUDDY_TEST_ALERT')) {
     // dev switch: show one sample alert so you can check how Windows labels it

@@ -10,6 +10,7 @@ import { visibleProjects } from '../shared/visibility.js';
 import { openSettings } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
+const IS_MAC = window.buddy.platform === 'darwin';
 const STATE_LABEL = {
   working: 'Working',
   'needs-you': 'Needs you',
@@ -146,7 +147,7 @@ function render() {
   filesView.setProject(project?.id ?? null);
 }
 
-// ---------- New terminal: a plain PowerShell in the project folder ----------
+// ---------- New terminal: a plain shell (PowerShell, or your Mac's shell) in the project folder ----------
 // You type claude, codex, or anything else yourself. It lives only as long as its tab (or the app).
 let opening = false;
 const shellCounter = new Map(); // project id -> how many terminals it has had (for "Terminal 3")
@@ -276,7 +277,7 @@ function renderTabs() {
   const t = activeTabInfo();
   const s = tabSession(t);
   $('term-sub').textContent = !t ? '' : t.kind === 'trust' ? 'Just choose “Yes, I trust this folder”. Your agent starts by itself after'
-    : t.kind === 'shell' ? `PowerShell · ${snapshot.projects.find((p) => p.id === t.projectId)?.path ?? ''}`
+    : t.kind === 'shell' ? `${IS_MAC ? 'Terminal' : 'PowerShell'} · ${snapshot.projects.find((p) => p.id === t.projectId)?.path ?? ''}`
     : t.ended ? 'This view has closed — close the tab or reopen it from the agent'
     : s?.worktree ? `worktree ${s.worktree}` : s ? 'Background agent · project folder' : 'starting…';
   $('term-popout').hidden = t?.kind !== 'session' || t.ended;
@@ -1040,6 +1041,7 @@ $('term-files').addEventListener('click', () => currentProject() && filesView.sh
 $('files-terms').addEventListener('click', showSheet);
 $('files-btn').addEventListener('click', () => currentProject() && filesView.toggle(currentProject().id));
 $('term-popout').addEventListener('click', popOutActive);
+if (IS_MAC) $('term-popout').title = 'Open this session in a Terminal window';
 $('term-bg').addEventListener('click', moveActiveToBackground);
 window.buddy.onShellClaude((map) => {
   shellClaude = map ?? {};

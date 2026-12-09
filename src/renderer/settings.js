@@ -64,7 +64,7 @@ export async function openSettings({ onChange = () => {} } = {}) {
     });
     return el('label', { class: `set-row${loginItem?.available ? '' : ' disabled'}` },
       el('span', { class: 'set-text' },
-        el('span', { class: 'set-label' }, 'Open when I sign in to Windows'),
+        el('span', { class: 'set-label' }, window.buddy.platform === 'darwin' ? 'Open when I log in to my Mac' : 'Open when I sign in to Windows'),
         el('span', { class: 'set-hint' }, loginItem?.available
           ? 'So alerts work without opening it yourself'
           : 'Install the app (npm run install-app) to use this')),

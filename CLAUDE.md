@@ -5,12 +5,13 @@
 A desktop workspace for coding from the terminal across projects: terminals, files and git changes per project, for any CLI tool. Claude Code sessions are also watched and steered when Claude Code is installed, but it is **optional**: never make it a requirement or show its absence as an error (decided 2026-12-02). Shared publicly: Windows first, then Mac.
 
 ## Scope
-- **Windows 11 only.** No packaged installers (the one-line `install.ps1` just runs the steps below), signing, auto-update, or other OSes. Still use `path`/`os` helpers instead of hard-coded paths.
+- **Windows 11, with macOS support being added** (owner asked 2026-12-08; most of the people it's shared with use Macs). No packaged installers (the one-line `install.ps1` just runs the steps below), signing, auto-update, or Linux. Use `path`/`os` helpers instead of hard-coded paths.
+- Anything that differs between Windows and macOS goes in `src/main/platform.js`, as a function that takes the platform as an argument, with a test for both. No `process.platform` checks scattered elsewhere. The Mac side is written on Windows and can't be run here: list what still needs a real Mac in STATUS.md, and never describe Mac behaviour as verified until someone has run it.
 - Electron app. The main process (Node) owns all process launching, SQLite and file access. The renderer is UI only, talking to main over IPC through a preload bridge (`contextIsolation: true`, `nodeIntegration: false`).
 - See SPIKE.md for verified Claude Code behaviour. Re-verify before relying on anything not in it.
 
 ## Session model
-- "New terminal" = a plain PowerShell (node-pty) in the project folder, with `childEnv()`. The owner types `claude`, `codex`, etc. themselves (decided 2026-12-02 so the app isn't tied to one AI tool). It dies with its tab or the app, so closing either asks first. Plain terminals are never evicted for tab room.
+- "New terminal" = a plain PowerShell (node-pty; on a Mac, the login shell) in the project folder, with `childEnv()`. The owner types `claude`, `codex`, etc. themselves (decided 2026-12-02 so the app isn't tied to one AI tool). It dies with its tab or the app, so closing either asks first. Plain terminals are never evicted for tab room.
 - Background Claude agents (`claude --bg`, own worktree) are still monitored, and their tab is `claude.exe attach <id>`. Closing that tab kills only the attach process. The `session:new` / trust code that started them from the app is kept, but nothing in the UI calls it now.
 - "Keep running after I close" (called "Move to background" until 2026-12-07; internally still `shell:to-background`): a `claude` running in a plain terminal (matched by parent pid, `src/main/shell-claude.js`) is ended, then continued with `claude --bg --resume <sessionId> --permission-mode manual` (SPIKE.md #12). It then has no worktree of its own.
 - Monitoring = poll `claude agents --json --all --cwd <project>` every ~2 s. Hooks are optional extras.

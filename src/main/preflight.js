@@ -3,12 +3,14 @@
 // sessions. Only a Claude Code that's installed but can't be used (npm version, too old) gets a
 // dismissible note. Tolerant of output it doesn't recognise: when unsure, it says nothing.
 import { execFile } from 'node:child_process';
-import path from 'node:path';
+import * as os from './platform.js';
 
 // --bg, `agents --json` and moving a session to the background were verified on 2.1.334 (SPIKE.md).
 export const MIN_CLAUDE = '2.1.334';
 
-const INSTALL_GIT = 'winget install --id Git.Git -e --source winget';
+// Where you type commands, and how Git is installed there.
+const TERMINAL = (platform) => (os.isWindows(platform) ? 'PowerShell' : 'Terminal');
+const INSTALL_GIT = (platform) => (os.isWindows(platform) ? 'winget install --id Git.Git -e --source winget' : 'xcode-select --install');
 const NOTICES = 'BuildSpace notices by itself once it’s done. If it doesn’t, close BuildSpace completely and open it again.';
 
 // "2.1.335 (Claude Code)" / "git version 2.56.0.windows.4" → [2, 1, 335]
@@ -22,18 +24,12 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-// `where claude` lists every match on PATH. BuildSpace needs the .exe (node-pty can't start the
-// .cmd wrapper an npm install leaves).
-export function parseWhere(text) {
-  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  return {
-    exe: lines.find((l) => /\.exe$/i.test(l)) ?? null,
-    script: lines.find((l) => /\.(cmd|bat|ps1)$/i.test(l)) ?? null,
-  };
-}
+// `where claude` (Windows) / `which -a claude` (Mac) lists every match on PATH. On Windows
+// BuildSpace needs the .exe (node-pty can't start the .cmd wrapper an npm install leaves).
+export const parseWhere = (text, platform = process.platform) => os.pickProgram(text, platform);
 
 // What was found → the cards to show (empty list = all good).
-export function buildChecks({ claude = {}, git = {} } = {}) {
+export function buildChecks({ claude = {}, git = {} } = {}, platform = process.platform) {
   const items = [];
   const min = parseVersion(MIN_CLAUDE);
   const ignore = 'Not using Claude Code with BuildSpace? Ignore this: everything else works without it.';
@@ -41,7 +37,7 @@ export function buildChecks({ claude = {}, git = {} } = {}) {
     items.push({
       id: 'claude', level: 'warn',
       title: 'Claude Code: switch to its native version',
-      text: 'Your Claude Code is the npm version, which BuildSpace can’t show or open. To use it with BuildSpace, switch to the native version in PowerShell:',
+      text: `Your Claude Code is the npm version, which BuildSpace can’t show or open. To use it with BuildSpace, switch to the native version in ${TERMINAL(platform)}:`,
       commands: ['claude install'],
       after: ignore,
     });
@@ -49,7 +45,7 @@ export function buildChecks({ claude = {}, git = {} } = {}) {
     items.push({
       id: 'claude', level: 'warn',
       title: `Claude Code ${claude.version.join('.')} is too old for BuildSpace`,
-      text: `BuildSpace shows Claude Code sessions from version ${MIN_CLAUDE}. Update it in PowerShell:`,
+      text: `BuildSpace shows Claude Code sessions from version ${MIN_CLAUDE}. Update it in ${TERMINAL(platform)}:`,
       commands: ['claude update'],
       after: ignore,
     });
@@ -58,8 +54,8 @@ export function buildChecks({ claude = {}, git = {} } = {}) {
     items.push({
       id: 'git', level: 'error',
       title: 'Git isn’t installed',
-      text: 'BuildSpace needs Git to add projects, show what changed and merge agents’ work. Install it in PowerShell:',
-      commands: [INSTALL_GIT],
+      text: `BuildSpace needs Git to add projects, show what changed and merge agents’ work. Install it in ${TERMINAL(platform)}:`,
+      commands: [INSTALL_GIT(platform)],
       after: `Or download it from git-scm.com. ${NOTICES}`,
     });
   }
@@ -76,37 +72,37 @@ export function runProgram(file, args, { env, timeout = 15000 } = {}) {
   });
 }
 
-export async function runChecks({ env, run = runProgram } = {}) {
+export async function runChecks({ env, run = runProgram, platform = process.platform } = {}) {
   const tryRun = (file, args, opts) => run(file, args, { env, ...opts }).catch(() => null);
-  const gitP = tryRun('git', ['--version']);
-  const where = await tryRun('where', ['claude']);
-  const found = parseWhere(where?.code === 0 ? where.stdout : '');
+  const gitP = gitFound(tryRun, platform);
+  const find = os.locateCommand('claude', platform);
+  const where = await tryRun(find.file, find.args);
+  const found = parseWhere(where?.code === 0 ? where.stdout : '', platform);
   const claude = { ...found, version: null };
   if (claude.exe) claude.version = parseVersion((await tryRun(claude.exe, ['--version']))?.stdout);
-  const g = await gitP;
-  return buildChecks({ claude, git: { found: g?.code === 0 && Boolean(parseVersion(g.stdout)) } });
+  return buildChecks({ claude, git: { found: await gitP } }, platform);
 }
 
-// Programs installed while BuildSpace is open aren't on its PATH (it was copied when the app started).
-// Windows keeps the up-to-date one in the registry; this reads it.
-export async function freshPath(run = runProgram) {
-  const ps = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const cmd = "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')";
-  const r = await run(ps, ['-NoProfile', '-NonInteractive', '-Command', cmd]);
-  const out = r.code === 0 ? r.stdout.trim() : '';
-  return out.replace(/;/g, '') ? out : null;
-}
-
-// The registry's PATH first, then anything this process had that isn't in it. No duplicates.
-export function mergePath(fresh, current) {
-  const seen = new Set();
-  const out = [];
-  for (const part of `${fresh ?? ''};${current ?? ''}`.split(';')) {
-    const p = part.trim();
-    const k = p.replace(/[\\/]+$/, '').toLowerCase();
-    if (!p || seen.has(k)) continue;
-    seen.add(k);
-    out.push(p);
+async function gitFound(tryRun, platform) {
+  if (platform === 'darwin') {
+    // Every Mac has a /usr/bin/git, but until Apple's developer tools are installed it is only a
+    // stand-in that pops up an "install?" window each time it runs. So don't run that one (this
+    // check repeats every 15 s): ask whether the tools are there instead.
+    const find = os.locateCommand('git', platform);
+    const where = await tryRun(find.file, find.args);
+    const first = os.pickProgram(where?.code === 0 ? where.stdout : '', platform).exe;
+    if (!first) return false;
+    if (first === '/usr/bin/git' && (await tryRun('xcode-select', ['-p']))?.code !== 0) return false;
   }
-  return out.join(';');
+  const g = await tryRun('git', ['--version']);
+  return g?.code === 0 && Boolean(parseVersion(g.stdout));
 }
+
+// The PATH a newly opened terminal would have (see platform.js for why it can differ from ours).
+export async function freshPath(run = runProgram, { platform = process.platform, env = process.env } = {}) {
+  const { file, args } = os.pathCommand({ platform, env });
+  const r = await run(file, args, { env });
+  return r.code === 0 ? os.parsePathOutput(r.stdout, platform) : null;
+}
+
+export const mergePath = os.mergePath;
