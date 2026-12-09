@@ -49,6 +49,7 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 
 ## Installed app
 - `npm run install-app` / `npm run uninstall-app` (scripts/). Per-user, no admin. Re-run install-app after code changes, with the app closed.
+- **Mac** (`scripts/mac-app.mjs`, one-line `install.sh`): Electron.app is copied with `ditto`, its program renamed to `BuildSpace` (so `app.isPackaged` is true and the developer switches are off), `Info.plist` edited with `plutil`, our files put in `Contents/Resources/app`, then the bundle is signed again ad hoc (`codesign --force --deep --sign -`) and placed in `~/Applications`. No packaging tools, no Apple developer account, and never strip the quarantine mark from anything. Only a bundle whose `Info.plist` has our app ID is ever replaced or removed.
 - **Never modify `electron.exe`** (no rcedit, no packaging tools that embed icons or version info). Smart App Control is on and blocks the rewritten, unknown exe. Copy it unchanged and rename it; the icon goes on the shortcuts.
 - The data folder is pinned to `%APPDATA%\BuildSpace` (`src/main/app-identity.js`). On first start the app moves an old `%APPDATA%\project-buddy` folder there (`migrateLegacyData`). Don't change the name again without a migration like that, or saved projects will seem to vanish.
 - The app ID `com.personal.buildspace` must match between `main.js` and the shortcuts (both use `APP_ID`). install-app removes any other Start-menu/desktop shortcut pointing at the app (old names, a stray "Electron" one), since Windows search shows those instead.

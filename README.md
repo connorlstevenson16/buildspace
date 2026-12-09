@@ -22,10 +22,13 @@ There is also optional [session tracking for Claude Code](#optional-claude-code-
 | | |
 |---|---|
 | Windows 11 | Tested on standard (x64) PCs. Windows 10 and ARM PCs should work but haven't been tested yet. |
+| or a Mac | **New and not tested on a real Mac yet.** If you try it, please open an issue with what happened, working or not. |
 | [Node.js](https://nodejs.org) 22 or newer | Only used to install the app. The LTS version is fine. |
 | [Git](https://git-scm.com/download/win) | Projects need to be git repos. The app can set one up for you. |
 
 ## Install
+
+### Windows
 
 Paste this one line into PowerShell:
 
@@ -41,7 +44,27 @@ That puts BuildSpace in your Start menu and on your desktop. It installs just fo
 
 **To uninstall:** in PowerShell, `cd "$env:LOCALAPPDATA\BuildSpace-source"` then `npm.cmd run uninstall-app`. Afterwards you can delete that folder. Your projects list and settings stay in `%APPDATA%\BuildSpace`; delete that folder too if you want them gone.
 
+### Mac (new, not yet tested on a real Mac)
+
+Paste this one line into Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/connorlstevenson16/buildspace/main/install.sh | bash
+```
+
+It checks for Git and Node.js (and says how to get whichever is missing), downloads BuildSpace to `~/Library/Application Support/BuildSpace-source`, builds `BuildSpace.app` on your Mac and puts it in your own Applications folder (`~/Applications`; no password needed). You can [read the script](install.sh) before running it; it's short.
+
+Open it from Spotlight (Cmd+Space) or Launchpad. The app is built on your Mac from Electron's official copy and signed for your Mac only, so there's no "unidentified developer" warning to click through and nothing to pay Apple for.
+
+**To update:** quit BuildSpace and run the same line again.
+
+**To uninstall:** in Terminal, `cd ~/Library/Application\ Support/BuildSpace-source && npm run uninstall-app`. Afterwards you can delete that folder. Your projects list and settings stay in `~/Library/Application Support/BuildSpace`.
+
+On a Mac the app's shortcuts use Cmd where this page says Ctrl (Ctrl+Tab stays Ctrl+Tab).
+
 ### Or install by hand
+
+These steps are the same on Windows and Mac.
 
 ```powershell
 git clone https://github.com/connorlstevenson16/buildspace.git

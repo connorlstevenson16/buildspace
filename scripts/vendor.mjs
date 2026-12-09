@@ -3,7 +3,10 @@
 import { mkdirSync, copyFileSync, cpSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { makePtyHelperRunnable } from './app-files.mjs';
+
 const root = path.resolve(import.meta.dirname, '..');
+makePtyHelperRunnable(path.join(root, 'node_modules')); // Mac only; see app-files.mjs
 const out = path.join(root, 'src', 'renderer', 'vendor');
 mkdirSync(out, { recursive: true });
 for (const [from, to] of [

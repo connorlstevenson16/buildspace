@@ -6,6 +6,11 @@ import path from 'node:path';
 import { PRODUCT_NAME, installPaths, DATA_FOLDER_NAME } from '../src/main/app-identity.js';
 import { installedAppRunning, electronPath } from './app-running.mjs';
 
+if (process.platform === 'darwin') {
+  (await import('./mac-app.mjs')).uninstallMac();
+  process.exit(0);
+}
+
 const root = path.resolve(import.meta.dirname, '..');
 const electronExe = electronPath();
 const p = installPaths({ localAppData: process.env.LOCALAPPDATA, appData: process.env.APPDATA, desktop: '' });

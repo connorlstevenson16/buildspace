@@ -54,3 +54,15 @@ export function installPaths({ localAppData, appData, desktop }, name = PRODUCT_
     desktopLink: path.join(desktop, `${name}.lnk`),
   };
 }
+
+// The same on a Mac: one app bundle in your own Applications folder (Spotlight and Launchpad show
+// it; no admin rights needed, unlike /Applications). Always "/" paths, so this is testable anywhere.
+export function macInstallPaths(home, name = PRODUCT_NAME) {
+  const appBundle = path.posix.join(home, 'Applications', `${name}.app`);
+  return {
+    appBundle,
+    plist: path.posix.join(appBundle, 'Contents', 'Info.plist'),
+    exe: path.posix.join(appBundle, 'Contents', 'MacOS', name),
+    resources: path.posix.join(appBundle, 'Contents', 'Resources'),
+  };
+}

@@ -8,10 +8,17 @@
 // UNCHANGED, rename the exe (renaming doesn't change the file), put the app in resources\app (which
 // Electron loads automatically), and attach the icon via the shortcuts instead.
 import { execFileSync } from 'node:child_process';
-import { existsSync, rmSync, cpSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, rmSync, cpSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { PRODUCT_NAME, LEGACY, installPaths } from '../src/main/app-identity.js';
-import { installedAppRunning, EXE_NAME, skipOtherPrebuilds, electronPath } from './app-running.mjs';
+import { installedAppRunning, EXE_NAME, electronPath } from './app-running.mjs';
+import { stageAppFiles } from './app-files.mjs';
+
+// On a Mac the app is a .app bundle in ~/Applications: a different set of steps (scripts/mac-app.mjs).
+if (process.platform === 'darwin') {
+  (await import('./mac-app.mjs')).installMac();
+  process.exit(0);
+}
 
 const root = path.resolve(import.meta.dirname, '..');
 // Asking the electron package for its path downloads the program first if needed: since Electron 45,
@@ -44,33 +51,8 @@ rmSync(path.join(stage, 'resources', 'default_app.asar'), { force: true });
 renameSync(path.join(stage, 'electron.exe'), path.join(stage, EXE_NAME));
 
 // The app itself: source, icon, package.json, and only the libraries it needs at runtime.
-const appDir = path.join(stage, 'resources', 'app');
-mkdirSync(appDir, { recursive: true });
-cpSync(path.join(root, 'src'), path.join(appDir, 'src'), { recursive: true });
-cpSync(path.join(root, 'assets'), path.join(appDir, 'assets'), { recursive: true });
-const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
-delete pkg.devDependencies;
-pkg.scripts = {};
-writeFileSync(path.join(appDir, 'package.json'), JSON.stringify(pkg, null, 2));
-
-// `npm run` provides the path to npm's own script, so npm can be run without a shell.
-const npmLs = ['ls', '--omit=dev', '--all', '--parseable'];
-const lsOut = process.env.npm_execpath
-  ? execFileSync(process.execPath, [process.env.npm_execpath, ...npmLs], { cwd: root, encoding: 'utf8' })
-  : execFileSync('npm.cmd', npmLs, { cwd: root, encoding: 'utf8', shell: true });
-const runtimeDeps = lsOut
-  .split(/\r?\n/)
-  .map((l) => l.trim())
-  .filter((l) => l && path.resolve(l) !== root);
-for (const dep of runtimeDeps) {
-  const rel = path.relative(root, dep);
-  cpSync(dep, path.join(appDir, rel), {
-    recursive: true,
-    // node-pty ships builds for every platform; keep only this PC's (win32-x64, or win32-arm64 on ARM laptops).
-    filter: (src) => !skipOtherPrebuilds(src),
-  });
-}
-console.log(`  ${runtimeDeps.length} runtime libraries copied`);
+const libraries = stageAppFiles(root, path.join(stage, 'resources', 'app'));
+console.log(`  ${libraries} runtime libraries copied`);
 
 step(`Installing to ${p.programDir}`);
 if (existsSync(p.programDir)) {

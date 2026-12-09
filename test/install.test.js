@@ -97,3 +97,39 @@ test('install copies only this PC’s node-pty build (x64 or ARM)', () => {
   assert.equal(skipOtherPrebuilds(path.join('node_modules', 'node-pty', 'lib', 'index.js'), 'win32', 'x64'), false);
   assert.equal(skipOtherPrebuilds(path.join('node_modules', 'other', 'prebuilds', 'linux-x64'), 'win32', 'x64'), false);
 });
+
+// ---- Mac install (pure parts only; the install itself has not been run on a Mac yet) ----
+test('Mac: the app goes in your own Applications folder', async () => {
+  const { macInstallPaths } = await import('../src/main/app-identity.js');
+  const p = macInstallPaths('/Users/you');
+  assert.equal(p.appBundle, '/Users/you/Applications/BuildSpace.app');
+  assert.equal(p.plist, '/Users/you/Applications/BuildSpace.app/Contents/Info.plist');
+  assert.equal(p.exe, '/Users/you/Applications/BuildSpace.app/Contents/MacOS/BuildSpace');
+});
+
+test('Mac: bundle from Electron’s path, plist changes, and only our own bundle is ever replaced', async () => {
+  const { electronBundle, plistEdits, isOurBundle, appRunning } = await import('../scripts/mac-app.mjs');
+  assert.equal(electronBundle('/src/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'), '/src/node_modules/electron/dist/Electron.app');
+  assert.throws(() => electronBundle('/usr/local/bin/electron'));
+  const edits = Object.fromEntries(plistEdits());
+  assert.equal(edits.CFBundleIdentifier, APP_ID);
+  assert.equal(edits.CFBundleExecutable, 'BuildSpace', 'not "Electron": that name marks a developer copy');
+  assert.equal(edits.CFBundleName, 'BuildSpace');
+  assert.equal(edits.CFBundleIconFile, 'icon.icns');
+  assert.equal(isOurBundle(`<key>CFBundleIdentifier</key>\n\t<string>${APP_ID}</string>`), true);
+  assert.equal(isOurBundle('<key>CFBundleIdentifier</key>\n\t<string>com.github.Electron</string>'), false);
+  assert.equal(isOurBundle(undefined), false);
+  assert.equal(appRunning('BuildSpace', () => ''), true);
+  assert.equal(appRunning('BuildSpace', () => { throw new Error('exit 1'); }), false);
+});
+
+test('Mac: keeps only this Mac’s terminal build and marks its helper runnable', async () => {
+  const { ptyHelperPath, makePtyHelperRunnable } = await import('../scripts/app-files.mjs');
+  const f = (...p) => path.join('node_modules', 'node-pty', 'prebuilds', ...p);
+  assert.equal(skipOtherPrebuilds(f('darwin-arm64', 'spawn-helper'), 'darwin', 'arm64'), false);
+  assert.equal(skipOtherPrebuilds(f('darwin-x64', 'pty.node'), 'darwin', 'arm64'), true);
+  assert.equal(skipOtherPrebuilds(f('win32-x64', 'pty.node'), 'darwin', 'arm64'), true);
+  assert.equal(ptyHelperPath('nm', 'darwin', 'arm64'), path.join('nm', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper'));
+  assert.equal(makePtyHelperRunnable('nm', { platform: 'win32' }), false, 'nothing to do on Windows');
+  assert.equal(makePtyHelperRunnable(path.join(os.tmpdir(), 'no-such-folder'), { platform: 'darwin', arch: 'arm64' }), false);
+});
