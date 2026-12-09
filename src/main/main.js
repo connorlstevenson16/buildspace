@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
 import { transitions, sessionStates, describe, shouldAlert } from './notify.js';
 import { removeStrayShortcuts } from './stray-shortcut.js';
 import path from 'node:path';
@@ -647,6 +647,9 @@ app.whenReady().then(() => {
   finisher = createFinisher({ adapter, log });
 
   registerIpc();
+  // A Mac gets its own short menu (see platform.js); Windows keeps what it had.
+  const menu = platform.appMenuTemplate(PRODUCT_NAME);
+  if (menu) Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
   createWindow();
   // On a Mac the app starts with a bare PATH, so read the real one before looking for git or claude.
   if (platform.isWindows()) {

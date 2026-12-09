@@ -126,6 +126,44 @@ export function mergePath(fresh, current, platform = here) {
   return out.join(sep);
 }
 
+// ---- The menu bar ----
+// Windows: no menu of our own (the bar is hidden). A Mac needs one: Cmd+C, Cmd+V, Cmd+Q, Cmd+W and
+// Cmd+H only work as menu items. Deliberately no Reload or developer tools (a reload would drop
+// every terminal's screen) and no Help links. → a template for Electron's Menu, or null.
+export function appMenuTemplate(appName, platform = here) {
+  if (platform !== 'darwin') return null;
+  return [
+    {
+      label: appName,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'togglefullscreen' }, { type: 'separator' }, { role: 'close' }],
+    },
+  ];
+}
+
 // ---- "Pop out" on a Mac ----
 // Terminal.app can't be handed a command directly, but it runs a ".command" file opened with it.
 // This is that file's text. Every value is single-quoted so a folder name can't be read as code.

@@ -2,6 +2,7 @@
 // Hidden panes stay alive, so switching tabs keeps each terminal's scrollback.
 import { Terminal } from './vendor/xterm.mjs';
 import { FitAddon } from './vendor/addon-fit.mjs';
+import { IS_MAC } from './shortcuts.js';
 
 const THEME = {
   background: '#0c0e13',
@@ -39,7 +40,7 @@ export function createTerminalView(container, api, { isAppShortcut = () => false
     container.append(el);
     const term = new Terminal({
       theme: THEME,
-      fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, monospace',
+      fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, Menlo, monospace',
       fontSize: 13.5,
       lineHeight: 1.15,
       cursorBlink: true,
@@ -53,6 +54,8 @@ export function createTerminalView(container, api, { isAppShortcut = () => false
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== 'keydown') return true;
       if (isAppShortcut(e)) return false; // let the app handle it
+      // On a Mac, Cmd+C / Cmd+V come from the Edit menu, and Ctrl+C / Ctrl+V always go to the session.
+      if (IS_MAC) return true;
       // Ctrl+C copies when text is selected; otherwise it goes to the session as usual.
       if (e.ctrlKey && e.key === 'c' && term.hasSelection()) {
         navigator.clipboard.writeText(term.getSelection());

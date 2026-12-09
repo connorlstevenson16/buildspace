@@ -6,6 +6,7 @@
 // disk while you were editing it is never overwritten or reloaded without your say.
 // The main process decides which folder each source is; this file only ever sends relative paths.
 import { showModal } from './modal.js';
+import { keyText } from './shortcuts.js';
 
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 2500; // open file changed on disk?
@@ -423,7 +424,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     placeholder.replaceChildren(
       h('div', { class: 'files-ph-card' },
         !t ? [h('b', {}, 'Pick a file on the left to view or edit it.'),
-          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to see an agent’s own copy of the project.' : 'Changed files are marked, and open files update by themselves. Ctrl+S saves your edits.')]
+          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to see an agent’s own copy of the project.' : keyText('Changed files are marked, and open files update by themselves. Ctrl+S saves your edits.'))]
           : t.kind === 'binary' ? [h('b', {}, 'This isn’t a text file.'), h('span', {}, 'Images and other binary files can’t be shown here.')]
           : t.kind === 'too-big' ? [h('b', {}, 'This file is too large to preview.'), h('span', {}, `It’s ${sizeText(t.size)}; the limit is 2 MB.`)]
           : t.kind === 'error' ? [h('b', {}, 'Can’t show this file.'), h('span', {}, t.error)]
@@ -691,8 +692,8 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
         h('button', { class: 'fp-btn', title: 'Show the file as it is on disk now. Your unsaved edits are dropped.', onclick: () => reload(t) }, 'Reload'));
     }
     if (t.saving) out.push(h('span', { class: 'fp-ro' }, 'Saving…'));
-    else if (t.dirty) out.push(h('button', { class: 'fp-btn fp-save', title: 'Save (Ctrl+S)', onclick: () => save(t) }, 'Save'));
-    else if (!t.diskChanged) out.push(h('span', { class: 'fp-ro', title: 'Type to edit. Ctrl+S saves.' }, 'Saved'));
+    else if (t.dirty) out.push(h('button', { class: 'fp-btn fp-save', title: keyText('Save (Ctrl+S)'), onclick: () => save(t) }, 'Save'));
+    else if (!t.diskChanged) out.push(h('span', { class: 'fp-ro', title: keyText('Type to edit. Ctrl+S saves.') }, 'Saved'));
     out[0].classList.add('fp-first'); // pushes the group to the right
     return out;
   }

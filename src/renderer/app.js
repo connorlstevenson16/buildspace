@@ -3,14 +3,13 @@ import { createTerminalView } from './terminal-view.js';
 import { showModal } from './modal.js';
 import { addProjectFlow } from './add-project.js';
 import { finishFlow } from './finish.js';
-import { matchShortcut, SHORTCUTS } from './shortcuts.js';
+import { matchShortcut, SHORTCUTS, IS_MAC, keyText } from './shortcuts.js';
 import { createFilesView } from './files-view.js';
 import { makeResizable } from './resizer.js';
 import { visibleProjects } from '../shared/visibility.js';
 import { openSettings } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
-const IS_MAC = window.buddy.platform === 'darwin';
 const STATE_LABEL = {
   working: 'Working',
   'needs-you': 'Needs you',
@@ -856,7 +855,7 @@ function replyBox(s) {
     h('div', { class: 'reply-row' },
       status
         ? h('span', { class: `reply-status${status.error ? ' error' : ''}` }, status.text)
-        : h('span', { class: 'reply-hint' }, 'Ctrl+Enter to send'),
+        : h('span', { class: 'reply-hint' }, keyText('Ctrl+Enter to send')),
       h('button', { class: 'btn primary-sm', onclick: send }, 'Send')));
 }
 
@@ -993,7 +992,7 @@ $('panel-close').addEventListener('click', () => select(null));
 $('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));
 // Closing the window ends plain terminals, so ask first (agents started earlier keep running).
 window.buddy.onCloseRequested(async ({ shells = 0, claudes = 0, unsaved = 0 }) => {
-  const lost = unsaved > 0 ? `Your unsaved changes in ${unsaved === 1 ? 'one file' : `${unsaved} files`} will be lost. To keep them, cancel and save first (Ctrl+S).` : '';
+  const lost = unsaved > 0 ? `Your unsaved changes in ${unsaved === 1 ? 'one file' : `${unsaved} files`} will be lost. To keep them, cancel and save first (${keyText('Ctrl+S')}).` : '';
   const ok = await showModal({
     icon: '✕',
     color: '#f87171',
@@ -1041,7 +1040,11 @@ $('term-files').addEventListener('click', () => currentProject() && filesView.sh
 $('files-terms').addEventListener('click', showSheet);
 $('files-btn').addEventListener('click', () => currentProject() && filesView.toggle(currentProject().id));
 $('term-popout').addEventListener('click', popOutActive);
-if (IS_MAC) $('term-popout').title = 'Open this session in a Terminal window';
+if (IS_MAC) {
+  $('term-popout').title = 'Open this session in a Terminal window';
+  // The tooltips written into index.html name Ctrl keys.
+  for (const el of document.querySelectorAll('[title*="Ctrl+"]')) el.title = keyText(el.title);
+}
 $('term-bg').addEventListener('click', moveActiveToBackground);
 window.buddy.onShellClaude((map) => {
   shellClaude = map ?? {};

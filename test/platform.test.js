@@ -131,3 +131,13 @@ test('Mac setup checks: the stand-in /usr/bin/git is never run without the devel
   assert.deepEqual(await runChecks({ run: tools.run, platform: MAC }), []);
   assert.equal(buildChecks({ claude: {}, git: {} }, 'win32')[0].commands[0], 'winget install --id Git.Git -e --source winget');
 });
+
+test('menu: none of our own on Windows; a short one on a Mac, without reload or developer tools', async () => {
+  const { appMenuTemplate } = await import('../src/main/platform.js');
+  assert.equal(appMenuTemplate('BuildSpace', 'win32'), null);
+  const menu = appMenuTemplate('BuildSpace', MAC);
+  assert.deepEqual(menu.map((m) => m.label), ['BuildSpace', 'Edit', 'Window']);
+  const roles = menu.flatMap((m) => m.submenu.map((i) => i.role)).filter(Boolean);
+  for (const r of ['quit', 'hide', 'copy', 'paste', 'selectAll', 'close', 'minimize']) assert.ok(roles.includes(r), r);
+  for (const r of ['reload', 'forceReload', 'toggleDevTools']) assert.ok(!roles.includes(r), r);
+});
