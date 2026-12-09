@@ -593,7 +593,7 @@ function makeStars(n) {
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   return Array.from({ length: n }, () => ({
-    x: rnd(), y: rnd(), z: rnd(), a: 0.08 + Math.pow(rnd(), 2.2) * 0.55, size: rnd() < 0.08 ? 2 : rnd() < 0.2 ? 1.5 : 1,
+    x: rnd(), y: rnd(), z: rnd(), a: 0.14 + Math.pow(rnd(), 2.2) * 0.66, size: rnd() < 0.08 ? 2 : rnd() < 0.2 ? 1.5 : 1,
     rgb: rnd() < 0.7 ? '210,218,255' : rnd() < 0.5 ? '255,228,200' : '190,205,255',
     v: 0.5 + rnd() * 1.5, tw: 0.5 + rnd(), p: rnd() * 6,
   }));
