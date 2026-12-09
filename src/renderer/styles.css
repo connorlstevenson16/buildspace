@@ -222,9 +222,11 @@ button.link:hover { background: #ff4d6d14; }
 .stage {
   position: relative; min-width: 0; overflow: hidden;
   background:
-    radial-gradient(1200px 800px at 50% 45%, #141826 0%, transparent 60%),
-    radial-gradient(800px 600px at 85% 10%, #1a12201f 0%, transparent 60%),
-    var(--bg);
+    radial-gradient(1200px 800px at 50% 45%, #18203a 0%, transparent 62%),
+    radial-gradient(800px 600px at 85% 10%, #2a1a4a55 0%, transparent 60%),
+    radial-gradient(900px 600px at 10% 90%, #12305044 0%, transparent 60%),
+    radial-gradient(600px 400px at 30% 15%, #1e1a4033 0%, transparent 60%),
+    #0c0e16;
 }
 #graph { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #graph.grabbing { cursor: grabbing; }
