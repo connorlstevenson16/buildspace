@@ -155,9 +155,10 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
         ctx.fillRect(x, y, s.size, s.size);
         continue;
       }
-      // The few bright ones: a soft coloured glow, a white core, and thin cross spikes.
+      // The few bright ones: a soft coloured glow, a white core, and thin cross spikes. Kept a
+      // little dim on purpose, so they aren't mistaken for agents.
       const g = ctx.createRadialGradient(x, y, 0, x, y, s.size * 4);
-      g.addColorStop(0, `rgba(${s.rgb},${a * 0.5})`);
+      g.addColorStop(0, `rgba(${s.rgb},${a * 0.4})`);
       g.addColorStop(1, `rgba(${s.rgb},0)`);
       ctx.fillStyle = g;
       ctx.fillRect(x - s.size * 4, y - s.size * 4, s.size * 8, s.size * 8);
@@ -625,7 +626,7 @@ function makeStars() {
   }));
   const bright = Array.from({ length: 34 }, () => {
     const size = 1.4 + Math.pow(rnd(), 2) * 1.8;
-    return { ...base(), z: 0.6 + rnd() * 0.4, a: 0.65 + rnd() * 0.35, size, spike: size * (1.6 + rnd() * 2.2), v: 0.8 + rnd() * 1.2, bright: true };
+    return { ...base(), z: 0.6 + rnd() * 0.4, a: 0.5 + rnd() * 0.28, size, spike: size * (1.6 + rnd() * 2.2), v: 0.8 + rnd() * 1.2, bright: true };
   });
   return [...dust, ...mid, ...bright];
 }

@@ -1,5 +1,5 @@
 // Little bits of fun drawn around the graph (all in screen space, all off with "reduce motion"):
-// shooting stars, a passing rocket, a slow satellite, a solar flare when you click a sun 5 times,
+// shooting stars, a passing rocket, satellites, a spacewalking astronaut, a solar flare when you click a sun 5 times,
 // and now and then Claude Code and Codex drifting past, playfully bopping each other in zero gravity.
 // Original drawings only: no real logos.
 
@@ -11,8 +11,9 @@ export function createExtras(ctx) {
   let nextShoot = rand(3, 8);
   let rocket = null;
   let nextRocket = 20; // first one soon, so you get to see it
-  let satellite = null;
-  let nextSatellite = rand(25, 50);
+  let drifters = []; // satellites and astronauts crossing the sky, edge to edge, in any direction
+  let nextSatellite = 6;
+  let nextAstronaut = 14;
   let flare = null;
   let brawl = null;
   let mirrored = false; // while drawing a flipped fighter, so its face text isn't backwards
@@ -25,7 +26,7 @@ export function createExtras(ctx) {
       const fromLeft = Math.random() < 0.5;
       const ang = rand(0.3, 0.6) * (fromLeft ? 1 : -1) + (fromLeft ? 0 : Math.PI);
       shooting.push({ x: rand(0.1, 0.9) * w, y: rand(0.02, 0.45) * h, ang, born: s, life: rand(0.7, 1.1), speed: rand(700, 1000) });
-      nextShoot = s + rand(6, 15);
+      nextShoot = s + rand(4, 10);
     }
     shooting = shooting.filter((m) => s - m.born < m.life);
     for (const m of shooting) {
@@ -49,25 +50,29 @@ export function createExtras(ctx) {
       ctx.fill();
     }
 
-    if (!satellite && s >= nextSatellite) {
-      const ltr = Math.random() < 0.5;
-      satellite = { born: s, dur: rand(28, 40), ltr, y0: rand(0.08, 0.5) * h, y1: rand(0.08, 0.5) * h };
-    }
-    if (satellite) {
-      const f = (s - satellite.born) / satellite.dur;
-      if (f >= 1) {
-        satellite = null;
-        nextSatellite = s + rand(40, 80);
-      } else {
-        const x = satellite.ltr ? -10 + f * (w + 20) : w + 10 - f * (w + 20);
-        const y = satellite.y0 + (satellite.y1 - satellite.y0) * f;
-        ctx.fillStyle = 'rgba(220,225,240,0.55)';
-        ctx.fillRect(x - 1, y - 1, 2, 2);
-        if (Math.sin(s * 5) > 0.75) {
-          ctx.fillStyle = 'rgba(255,90,90,0.9)';
-          ctx.fillRect(x + 2, y - 1, 2, 2);
-        }
+    // Satellites (up to three at once) and now and then an astronaut on a spacewalk.
+    if (s >= nextSatellite) {
+      if (drifters.filter((d) => d.kind === 'satellite').length < 3) {
+        drifters.push({ kind: 'satellite', born: s, dur: rand(26, 44), ...crossing(w, h, 40), rot: rand(0, 6.3), turn: rand(-0.12, 0.12), size: rand(0.75, 1.15), look: Math.floor(rand(0, 3)) });
       }
+      nextSatellite = s + rand(12, 26);
+    }
+    if (s >= nextAstronaut) {
+      if (!drifters.some((d) => d.kind === 'astronaut')) {
+        drifters.push({ kind: 'astronaut', born: s, dur: rand(30, 42), ...crossing(w, h, 40), rot: rand(-0.5, 0.5), turn: rand(-0.16, 0.16), size: rand(0.85, 1.05) });
+      }
+      nextAstronaut = s + rand(45, 80);
+    }
+    drifters = drifters.filter((d) => s - d.born < d.dur);
+    for (const d of drifters) {
+      const f = (s - d.born) / d.dur, age = s - d.born;
+      ctx.save();
+      ctx.translate(d.x0 + (d.x1 - d.x0) * f, d.y0 + (d.y1 - d.y0) * f + Math.sin(age * 0.5 + d.rot) * 6);
+      ctx.rotate(d.rot + d.turn * age);
+      ctx.scale(d.size, d.size);
+      if (d.kind === 'satellite') drawSatellite(s, d.look);
+      else drawAstronaut(age);
+      ctx.restore();
     }
 
     if (!rocket && s >= nextRocket) {
@@ -83,12 +88,118 @@ export function createExtras(ctx) {
     if (brawl) drawBrawl(s, w);
   }
 
+  // A path from just outside one edge of the sky to just outside a different edge.
+  function crossing(w, h, m) {
+    const edge = (side) => [
+      { x: -m, y: rand(0.1, 0.9) * h }, { x: w + m, y: rand(0.1, 0.9) * h },
+      { x: rand(0.1, 0.9) * w, y: -m }, { x: rand(0.1, 0.9) * w, y: h + m },
+    ][side];
+    const from = Math.floor(rand(0, 4));
+    const to = (from + 1 + Math.floor(rand(0, 3))) % 4;
+    const a = edge(from), b = edge(to);
+    return { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
+  }
+
+  // A small made-up satellite: a body, two solar panels, a dish, and a blinking light.
+  function drawSatellite(s, look) {
+    const body = ['#cbd5e1', '#e7d3a1', '#d1d5db'][look];
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-19, 0);
+    ctx.lineTo(19, 0);
+    ctx.stroke();
+    for (const side of [-1, 1]) {
+      ctx.fillStyle = '#2f5fb3';
+      ctx.fillRect(side > 0 ? 7 : -19, -4.5, 12, 9);
+      ctx.strokeStyle = 'rgba(190,215,255,0.55)';
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      for (const k of [4, 8]) {
+        const px = (side > 0 ? 7 : -19) + k;
+        ctx.moveTo(px, -4.5);
+        ctx.lineTo(px, 4.5);
+      }
+      ctx.moveTo(side > 0 ? 7 : -19, 0);
+      ctx.lineTo(side > 0 ? 19 : -7, 0);
+      ctx.stroke();
+    }
+    ctx.fillStyle = body;
+    ctx.fillRect(-5, -5, 10, 10);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillRect(-5, 1, 10, 4);
+    // dish on a short stalk
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -5);
+    ctx.lineTo(0, -8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -12, 4.5, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+    if (Math.sin(s * 5 + look) > 0.6) {
+      ctx.fillStyle = 'rgba(255,90,90,0.95)';
+      ctx.beginPath();
+      ctx.arc(0, 6.5, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // An astronaut on a spacewalk, drifting and slowly tumbling, giving a little wave.
+  function drawAstronaut(age) {
+    const swing = Math.sin(age * 1.3) * 0.35;
+    const wave = Math.sin(age * 4) * 0.4 - 1.9;
+    const limb = (x, y, ang, len, wid) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.roundRect(-wid / 2, 0, wid, len, wid / 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    // backpack
+    ctx.fillStyle = '#94a3b8';
+    ctx.beginPath();
+    ctx.roundRect(-8.5, -6, 17, 15, 3);
+    ctx.fill();
+    // legs and arms
+    ctx.fillStyle = '#e5e9f0';
+    limb(-3, 7, 0.25 + swing, 10, 5);
+    limb(3, 7, -0.25 - swing * 0.7, 10, 5);
+    limb(-6, -3, 0.9 - swing, 9, 4.5);
+    limb(6, -3, wave, 9, 4.5);
+    // body
+    ctx.fillStyle = '#f1f5f9';
+    ctx.beginPath();
+    ctx.roundRect(-6.5, -5, 13, 14, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(-3, 0, 2.5, 2.5);
+    ctx.fillStyle = '#60a5fa';
+    ctx.fillRect(0.5, 0, 2.5, 2.5);
+    // helmet + visor
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.arc(0, -11, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.ellipse(0.5, -11, 4.8, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(147,197,253,0.75)';
+    ctx.beginPath();
+    ctx.ellipse(2, -12.5, 1.8, 1.1, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   function drawRocket(s, w) {
     const r = rocket;
     const f = (s - r.born) / r.dur;
     if (f >= 1.25) {
       rocket = null;
-      nextRocket = s + rand(60, 120);
+      nextRocket = s + rand(35, 70);
       return;
     }
     const dir = r.ltr ? 1 : -1;
@@ -209,7 +320,7 @@ export function createExtras(ctx) {
     const f = (s - b.born) / b.dur;
     if (f >= 1) {
       brawl = null;
-      nextBrawl = s + rand(120, 240);
+      nextBrawl = s + rand(75, 150);
       return;
     }
     const age = s - b.born;
