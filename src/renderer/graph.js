@@ -624,7 +624,7 @@ function makeStars() {
   const mid = Array.from({ length: 760 }, () => ({
     ...base(), z: rnd(), a: 0.45 + Math.pow(rnd(), 1.5) * 0.55, size: rnd() < 0.16 ? 2 : rnd() < 0.4 ? 1.5 : 1, v: 0.5 + rnd() * 1.5,
   }));
-  const bright = Array.from({ length: 34 }, () => {
+  const bright = Array.from({ length: 10 }, () => {
     const size = 1.4 + Math.pow(rnd(), 2) * 1.8;
     return { ...base(), z: 0.6 + rnd() * 0.4, a: 0.5 + rnd() * 0.28, size, spike: size * (1.6 + rnd() * 2.2), v: 0.8 + rnd() * 1.2, bright: true };
   });

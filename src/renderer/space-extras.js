@@ -12,7 +12,7 @@ export function createExtras(ctx) {
   let rocket = null;
   let nextRocket = 20; // first one soon, so you get to see it
   let drifters = []; // satellites and astronauts crossing the sky, edge to edge, in any direction
-  let nextSatellite = 6;
+  let nextSatellite = 10;
   let nextAstronaut = 14;
   let flare = null;
   let brawl = null;
@@ -50,12 +50,12 @@ export function createExtras(ctx) {
       ctx.fill();
     }
 
-    // Satellites (up to three at once) and now and then an astronaut on a spacewalk.
+    // Satellites (up to two at once) and now and then an astronaut on a spacewalk.
     if (s >= nextSatellite) {
-      if (drifters.filter((d) => d.kind === 'satellite').length < 3) {
+      if (drifters.filter((d) => d.kind === 'satellite').length < 2) {
         drifters.push({ kind: 'satellite', born: s, dur: rand(26, 44), ...crossing(w, h, 40), rot: rand(0, 6.3), turn: rand(-0.12, 0.12), size: rand(0.75, 1.15), look: Math.floor(rand(0, 3)) });
       }
-      nextSatellite = s + rand(12, 26);
+      nextSatellite = s + rand(28, 55);
     }
     if (s >= nextAstronaut) {
       if (!drifters.some((d) => d.kind === 'astronaut')) {
