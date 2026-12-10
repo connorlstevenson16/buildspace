@@ -25,7 +25,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
   const cam = { x: 0, y: 0, k: 1 };
   let enterAt = performance.now();
   const t0 = performance.now();
-  const stars = makeStars(460);
+  const stars = makeStars();
   const extras = createExtras(ctx); // shooting stars, rocket, a Claude Code vs Codex scuffle… (none with reduce motion)
   let nowS = 0; // real seconds since start, for the extras
 
@@ -145,11 +145,30 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
   requestAnimationFrame(frame);
 
   function drawStars(t) {
+    if (!(w > 0 && h > 0)) return; // not laid out yet
     for (const s of stars) {
       const x = ((s.x * w + cam.x * s.z * 0.3 + t * s.v) % w + w) % w;
       const y = ((s.y * h + cam.y * s.z * 0.3) % h + h) % h;
-      ctx.fillStyle = `rgba(${s.rgb},${s.a * (0.7 + 0.3 * Math.sin(t * s.tw + s.p))})`;
-      ctx.fillRect(x, y, s.size, s.size);
+      const a = s.a * (0.7 + 0.3 * Math.sin(t * s.tw + s.p));
+      if (!s.bright) {
+        ctx.fillStyle = `rgba(${s.rgb},${a})`;
+        ctx.fillRect(x, y, s.size, s.size);
+        continue;
+      }
+      // The few bright ones: a soft coloured glow, a white core, and thin cross spikes.
+      const g = ctx.createRadialGradient(x, y, 0, x, y, s.size * 4);
+      g.addColorStop(0, `rgba(${s.rgb},${a * 0.5})`);
+      g.addColorStop(1, `rgba(${s.rgb},0)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(x - s.size * 4, y - s.size * 4, s.size * 8, s.size * 8);
+      ctx.fillStyle = `rgba(255,255,255,${a})`;
+      ctx.beginPath();
+      ctx.arc(x, y, s.size * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(${s.rgb},${a * 0.45})`;
+      ctx.lineWidth = 1;
+      line(x - s.spike, y, x + s.spike, y);
+      line(x, y - s.spike, x, y + s.spike);
     }
   }
 
@@ -199,6 +218,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
         return { x: x + px * g.cos - py * g.sin, y: y + px * g.sin + py * g.cos };
       };
 
+      halo(x, y, R * 2.1, '#07080c', 0.72); // dims the starfield behind it, so the sky never washes a galaxy out
       halo(x, y, R * 2.6, p.color, isHover ? 0.1 : 0.06); // very wide, faint: blends into the sky
       discGlow(x, y, R * 1.5, g, p.color, isHover ? 0.3 : 0.22);
       discGlow(x, y, R * 0.8, g, mix(p.color, '#ffffff', 0.35), 0.22);
@@ -589,14 +609,25 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
 function gauss(rnd) {
   return (rnd() + rnd() + rnd() + rnd() - 2) * 1.22;
 }
-function makeStars(n) {
+// A dense sky in three layers: lots of faint dust, a scattering of clear stars, and a few bright
+// ones with a glow and cross spikes. Mostly blue-white, some warm, the odd orange one.
+function makeStars() {
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  return Array.from({ length: n }, () => ({
-    x: rnd(), y: rnd(), z: rnd(), a: 0.14 + Math.pow(rnd(), 2.2) * 0.66, size: rnd() < 0.08 ? 2 : rnd() < 0.2 ? 1.5 : 1,
-    rgb: rnd() < 0.7 ? '210,218,255' : rnd() < 0.5 ? '255,228,200' : '190,205,255',
-    v: 0.5 + rnd() * 1.5, tw: 0.5 + rnd(), p: rnd() * 6,
+  const tint = () => {
+    const r = rnd();
+    return r < 0.58 ? '210,220,255' : r < 0.8 ? '255,226,190' : r < 0.92 ? '160,195,255' : '255,176,120';
+  };
+  const base = () => ({ x: rnd(), y: rnd(), rgb: tint(), tw: 0.5 + rnd(), p: rnd() * 6 });
+  const dust = Array.from({ length: 2600 }, () => ({ ...base(), z: rnd() * 0.4, a: 0.2 + Math.pow(rnd(), 1.6) * 0.45, size: 1, v: 0.3 + rnd() * 0.6 }));
+  const mid = Array.from({ length: 760 }, () => ({
+    ...base(), z: rnd(), a: 0.45 + Math.pow(rnd(), 1.5) * 0.55, size: rnd() < 0.16 ? 2 : rnd() < 0.4 ? 1.5 : 1, v: 0.5 + rnd() * 1.5,
   }));
+  const bright = Array.from({ length: 34 }, () => {
+    const size = 1.4 + Math.pow(rnd(), 2) * 1.8;
+    return { ...base(), z: 0.6 + rnd() * 0.4, a: 0.65 + rnd() * 0.35, size, spike: size * (1.6 + rnd() * 2.2), v: 0.8 + rnd() * 1.2, bright: true };
+  });
+  return [...dust, ...mid, ...bright];
 }
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const easeOut = (x) => 1 - Math.pow(1 - x, 3);

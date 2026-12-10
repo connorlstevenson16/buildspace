@@ -548,24 +548,24 @@ function registerIpc() {
     if (!t) return { ok: false, error: 'That session is no longer listed.' };
     return finisher.inspect(t.session, t.project, t.wt);
   });
-  ipcMain.handle('finish:merge', async (_e, key) => {
+  // A failure comes back as a plain message for the card, never as a raw "Error invoking remote method".
+  async function finishStep(what, key, run) {
     const t = await finishTarget(key);
     if (!t) return { ok: false, error: 'That session is no longer listed.' };
     terminals.closeForSession(t.session.shortId);
-    const res = await finisher.merge(t.session, t.project, t.wt);
-    log(`finish/merge ${t.session.shortId}: ${res.ok ? 'merged' : res.error}`);
-    await monitor.poll();
+    let res;
+    try {
+      res = await run(t);
+    } catch (err) {
+      res = { ok: false, error: errText(err) };
+    }
+    log(`finish/${what} ${t.session.shortId}: ${res.ok ? 'done' : res.error}`);
+    await monitor.poll().catch(() => {});
     return res;
-  });
-  ipcMain.handle('finish:discard', async (_e, key) => {
-    const t = await finishTarget(key);
-    if (!t) return { ok: false, error: 'That session is no longer listed.' };
-    terminals.closeForSession(t.session.shortId);
-    const res = await finisher.discard(t.session, t.project, t.wt);
-    log(`finish/discard ${t.session.shortId}: ${res.ok ? 'discarded' : res.error}`);
-    await monitor.poll();
-    return res;
-  });
+  }
+  ipcMain.handle('finish:merge', (_e, key) => finishStep('merge', key, (t) => finisher.merge(t.session, t.project, t.wt)));
+  ipcMain.handle('finish:discard', (_e, key) => finishStep('discard', key, (t) => finisher.discard(t.session, t.project, t.wt)));
+  ipcMain.handle('finish:forget', (_e, key) => finishStep('forget', key, (t) => finisher.forgetOnly(t.session)));
 
   // Pop out: the same attach, in a real Windows Terminal window (Terminal.app on a Mac).
   ipcMain.handle('term:popout', async (_e, key) => {

@@ -197,12 +197,21 @@ function activateTab(id) {
   activeTab = id;
   termView.show(id);
   renderTabs();
+  document.querySelector('#term-tabs .term-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  followTab();
+}
+// The sidebar follows the terminal on screen: switching to a tab from another project opens
+// that project too (asking first if this one has unsaved edits in Files).
+function followTab() {
+  const pid = activeTabInfo()?.projectId;
+  if (pid != null && pid !== view.projectId && snapshot.projects.some((p) => p.id === pid)) openProject(pid);
 }
 function showSheet() {
   if (!tabs.length) return;
   sheetOpen = true;
   filesView.hide();
   if (selectedKey) select(null);
+  followTab();
   $('term-sheet').classList.add('open');
   renderTabs();
   requestAnimationFrame(() => {
@@ -241,8 +250,20 @@ function removeTab(id) {
     if (activeTab != null) termView.show(activeTab);
   }
   if (!tabs.length) hideSheet();
+  else if (sheetOpen) followTab(); // the tab now showing may belong to another project
   render();
 }
+// Tabs grouped by project, in the sidebar's project order (tabs keep their own order inside a set).
+// Tabs whose project is gone from the list come last.
+function tabGroups() {
+  const groups = snapshot.projects
+    .map((p) => ({ project: p, tabs: tabs.filter((t) => t.projectId === p.id) }))
+    .filter((g) => g.tabs.length);
+  const rest = tabs.filter((t) => !snapshot.projects.some((p) => p.id === t.projectId));
+  if (rest.length) groups.push({ project: null, tabs: rest });
+  return groups;
+}
+const tabsInOrder = () => tabGroups().flatMap((g) => g.tabs);
 const activeTabInfo = () => tabs.find((t) => t.id === activeTab) ?? null;
 function tabSession(t) {
   if (t?.kind !== 'session') return null;
@@ -253,7 +274,7 @@ function renderTabs() {
   // Switch buttons between the two sheets: Files needs an open project, Terminals needs a tab.
   $('term-files').hidden = !currentProject();
   $('files-terms').hidden = !tabs.length;
-  setChildren($('term-tabs'), tabs.map((t) => {
+  const tabEl = (t) => {
     const s = tabSession(t);
     const state = t.ended ? 'stopped' : t.kind === 'shell' ? 'shell' : s?.appState ?? (t.kind === 'trust' ? 'needs-you' : 'working');
     return h('div', {
@@ -272,7 +293,13 @@ function renderTabs() {
           closeTab(t.id);
         },
       }, '✕'));
-  }));
+  };
+  // One set of tabs per project: a small project name above, a line between sets.
+  setChildren($('term-tabs'), tabGroups().map((g) =>
+    h('div', { class: 'tab-group', role: 'group', 'aria-label': g.project?.name ?? 'Other', style: g.project?.color ? { '--card-color': g.project.color } : null },
+      h('div', { class: 'tab-group-name', title: g.project?.path ?? null },
+        h('span', { class: 'tab-group-dot' }), g.project?.name ?? 'Other'),
+      h('div', { class: 'tab-group-tabs' }, g.tabs.map(tabEl)))));
   const t = activeTabInfo();
   const s = tabSession(t);
   $('term-sub').textContent = !t ? '' : t.kind === 'trust' ? 'Just choose “Yes, I trust this folder”. Your agent starts by itself after'
@@ -287,7 +314,8 @@ function renderTabs() {
   markCurrentAgent();
 }
 // The claude running in this plain terminal becomes a background agent (same conversation),
-// so it keeps going after you close BuildSpace. Its new tab opens; the terminal stays.
+// so it keeps going after you close BuildSpace. Its tab takes the terminal's place, and the
+// terminal (by then an empty prompt) closes, so it reads as one tab carrying on.
 async function moveActiveToBackground() {
   const t = activeTabInfo();
   const c = t && shellClaude[t.id];
@@ -298,7 +326,7 @@ async function moveActiveToBackground() {
     color: '#7c9cff',
     title: 'Keep it running after you close BuildSpace?',
     body: [
-      'Right now this Claude Code session ends when you close its tab or BuildSpace. This restarts it with the same conversation as a background agent, which keeps going after you close BuildSpace. It opens in a new tab here, and still asks before changing anything.',
+      'Right now this Claude Code session ends when you close its tab or BuildSpace. This restarts it with the same conversation as a background agent, which keeps going after you close BuildSpace. It carries on in this same tab, and still asks before changing anything. The terminal underneath closes, so anything else you left running in it stops.',
       busy ? ' It’s in the middle of something right now: that step is interrupted, so tell it to carry on afterwards.' : '',
     ].join(''),
     actions: [
@@ -308,7 +336,18 @@ async function moveActiveToBackground() {
   });
   if (!res?.ok) return;
   delete shellClaude[t.id];
+  const at = tabs.findIndex((x) => x.id === t.id);
   openTab({ kind: 'session', shortId: res.shortId, name: res.name, projectId: t.projectId }, res.termId);
+  // Swap: the agent's tab goes where the terminal was, and the terminal goes away (no confirm
+  // card: the card above already said so, and the claude in it has ended).
+  if (at >= 0 && tabs.some((x) => x.id === t.id)) {
+    termView.close(t.id);
+    const agentTab = tabs.find((x) => x.id === res.termId);
+    tabs = tabs.filter((x) => x.id !== t.id && x.id !== res.termId);
+    if (agentTab) tabs.splice(Math.min(at, tabs.length), 0, agentTab);
+    render();
+    await window.buddy.closeTerminal(t.id);
+  }
 }
 async function popOutActive() {
   const s = tabSession(activeTabInfo());
@@ -351,8 +390,9 @@ function runShortcut(a) {
     sheetOpen ? hideSheet() : showSheet();
   } else if (a === 'next-tab' || a === 'prev-tab') {
     if (!tabs.length) return;
-    const i = tabs.findIndex((t) => t.id === activeTab);
-    const next = tabs[(i + (a === 'next-tab' ? 1 : -1) + tabs.length) % tabs.length];
+    const order = tabsInOrder(); // the order they show in, set by set
+    const i = order.findIndex((t) => t.id === activeTab);
+    const next = order[(i + (a === 'next-tab' ? 1 : -1) + order.length) % order.length];
     activateTab(next.id);
     showSheet();
   } else if (a?.project) {
@@ -882,13 +922,15 @@ function mergeCallout(s) {
     mergeInfo.set(s.key, 'loading');
     window.buddy.finishInspect(s.key).then((rep) => {
       const files = new Set([...(rep.committed ?? []), ...(rep.uncommitted ?? [])].map((f) => f.path));
-      mergeInfo.set(s.key, rep.ok ? { count: files.size, base: rep.base, leftover: rep.leftover } : { error: rep.error });
+      mergeInfo.set(s.key, rep.ok ? { count: files.size, base: rep.base, leftover: rep.leftover, shared: rep.shared } : { error: rep.error });
       render(); // updates the panel card and the sidebar chip
     });
   }
   const ready = info && info !== 'loading' && !info.error;
   const line = !ready
     ? info?.error ?? 'Checking what it changed…'
+    : info.shared
+      ? `“${info.shared}” is running in its folder, so that stays. You can take this one off the list.`
     : info.leftover
       ? 'An earlier clean-up was interrupted. Tidy up its leftover folder.'
       : info.count

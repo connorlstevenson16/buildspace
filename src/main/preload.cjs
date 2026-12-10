@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('buddy', {
   finishInspect: (sessionKey) => ipcRenderer.invoke('finish:inspect', sessionKey),
   finishMerge: (sessionKey) => ipcRenderer.invoke('finish:merge', sessionKey),
   finishDiscard: (sessionKey) => ipcRenderer.invoke('finish:discard', sessionKey),
+  finishForget: (sessionKey) => ipcRenderer.invoke('finish:forget', sessionKey),
 
   fileSources: (projectId) => ipcRenderer.invoke('files:sources', projectId),
   listFiles: (projectId, sourceId, rel) => ipcRenderer.invoke('files:list', projectId, sourceId, rel),

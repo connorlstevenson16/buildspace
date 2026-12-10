@@ -221,7 +221,11 @@ export async function discardWorktree(projectPath, worktreePath) {
     return { ok: true, branch };
   }
   // Leftover folder: delete it, let git forget it, and drop its branch if it's still around.
-  await rmWithRetry(worktreePath);
+  try {
+    await rmWithRetry(worktreePath);
+  } catch (err) {
+    throw new Error(`Its folder is still in use by another program (a terminal or agent open in it, or OneDrive syncing). Close that, then try again. (${err?.code ?? 'still there'})`);
+  }
   await forgetWorktree(projectPath, worktreePath);
   const branch = `worktree-${path.basename(worktreePath)}`;
   if ((await git(projectPath, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).code === 0) {

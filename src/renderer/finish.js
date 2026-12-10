@@ -48,6 +48,25 @@ async function leftoverFlow(s, rep) {
   return res ? 'discarded' : null;
 }
 
+// Another agent is running in this one's folder, so nothing on disk may be touched. All that can
+// be done for this one is to take it off the list.
+async function sharedFlow(s, rep) {
+  const res = await showModal({
+    icon: '⌫',
+    color: '#fbbf24',
+    title: `Remove “${s.name}” from the list?`,
+    body: [
+      p('Another agent, “', rep.shared, '”, is still running in this one’s folder ', code(rep.worktree), ', so the folder is left alone.'),
+      p('This only takes “', s.name, '” off the list. Nothing is deleted, and its conversation is kept.'),
+    ],
+    actions: [
+      { label: 'Not now', kind: 'btn', value: null },
+      { label: 'Remove from list', kind: 'primary-sm', busyLabel: 'Removing…', run: () => window.buddy.finishForget(s.key) },
+    ],
+  });
+  return res ? 'discarded' : null;
+}
+
 // Returns 'merged' | 'discarded' | null
 export async function finishFlow(s) {
   const rep = await window.buddy.finishInspect(s.key);
@@ -56,6 +75,7 @@ export async function finishFlow(s) {
     return null;
   }
 
+  if (rep.shared) return sharedFlow(s, rep);
   if (rep.leftover) return leftoverFlow(s, rep);
 
   const { ul, count } = changesList(rep);

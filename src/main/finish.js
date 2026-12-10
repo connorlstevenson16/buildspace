@@ -18,6 +18,20 @@ export function resolveWorktree(session, project, remembered) {
   return null;
 }
 
+// Another agent that is still running inside this folder (two agents can end up sharing one: a
+// stopped agent is matched to its folder by name, and a later agent may have been started there).
+// Deleting the folder would pull it out from under that agent, and Windows refuses anyway.
+export function otherAgentIn(sessions, session, wt) {
+  if (!wt) return null;
+  const inside = (p) => {
+    if (typeof p !== 'string' || !p) return false;
+    const rel = path.relative(path.resolve(wt), path.resolve(p));
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  return (sessions ?? []).find((s) => s.key !== session.key && s.pid != null && inside(s.cwd)) ?? null;
+}
+const label = (s) => s.name ?? s.shortId ?? 'another agent';
+
 export function createFinisher({ adapter, log = () => {} }) {
   // Stop the agent and wait (up to ~10 s) until its process has really exited, so it isn't
   // holding files in its folder open when we try to remove it.
@@ -43,9 +57,17 @@ export function createFinisher({ adapter, log = () => {} }) {
     }
   }
 
+  // Throws if the agent list can't be read: better to refuse than to delete under a running agent.
+  async function sharedWith(session, wt) {
+    return otherAgentIn(await adapter.list(), session, wt);
+  }
+  const sharedError = (other) => `Another agent, “${label(other)}”, is still running in this folder, so it’s left alone. Stop or finish that one first.`;
+
   async function inspect(session, project, wt) {
     if (!wt) return { ok: false, error: 'Couldn’t find this agent’s worktree. It may already have been cleaned up.' };
     try {
+      const other = await sharedWith(session, wt);
+      if (other) return { ok: true, shared: label(other), worktree: wt, committed: [], uncommitted: [] };
       return { ok: true, worktree: wt, ...(await git.worktreeReport(project.path, wt)) };
     } catch (err) {
       // Folder still there but git no longer treats it as a worktree: only offer to remove leftovers.
@@ -56,6 +78,8 @@ export function createFinisher({ adapter, log = () => {} }) {
 
   async function merge(session, project, wt) {
     if (!wt) return { ok: false, error: 'Couldn’t find this agent’s worktree.' };
+    const other = await sharedWith(session, wt);
+    if (other) return { ok: false, error: sharedError(other) };
     await stopQuietly(session);
     const res = await git.mergeWorktree(project.path, wt, { label: session.name ?? session.shortId ?? 'agent' });
     if (res.ok && !res.cleanupError) await forget(session);
@@ -64,11 +88,20 @@ export function createFinisher({ adapter, log = () => {} }) {
 
   async function discard(session, project, wt) {
     if (!wt) return { ok: false, error: 'Couldn’t find this agent’s worktree.' };
+    const other = await sharedWith(session, wt);
+    if (other) return { ok: false, error: sharedError(other) };
     await stopQuietly(session);
     const res = await git.discardWorktree(project.path, wt);
     if (res.ok) await forget(session);
     return res;
   }
 
-  return { inspect, merge, discard };
+  // Take the agent off the list and touch nothing on disk (its folder belongs to a running agent).
+  async function forgetOnly(session) {
+    await stopQuietly(session);
+    const r = await adapter.remove(session);
+    return r.removed ? { ok: true } : { ok: false, error: `Claude Code kept it on the list: ${String(r.message ?? '').trim().slice(0, 300) || 'no reason given'}` };
+  }
+
+  return { inspect, merge, discard, forgetOnly };
 }
