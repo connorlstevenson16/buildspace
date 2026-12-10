@@ -1,5 +1,5 @@
 // Little bits of fun drawn around the graph (all in screen space, all off with "reduce motion"):
-// shooting stars, a passing rocket, satellites, a spacewalking astronaut, a solar flare when you click a sun 5 times,
+// shooting stars, a passing rocket, satellites, a spacewalking astronaut, two made-up starfighters in a blaster dogfight, a solar flare when you click a sun 5 times,
 // and now and then Claude Code and Codex drifting past, playfully bopping each other in zero gravity.
 // Original drawings only: no real logos.
 
@@ -14,6 +14,9 @@ export function createExtras(ctx) {
   let drifters = []; // satellites and astronauts crossing the sky, edge to edge, in any direction
   let nextSatellite = 10;
   let nextAstronaut = 14;
+  let dogfight = null; // two made-up starfighters chasing each other, trading blaster fire
+  let nextDogfight = 30;
+
   let flare = null;
   let brawl = null;
   let mirrored = false; // while drawing a flipped fighter, so its face text isn't backwards
@@ -75,6 +78,12 @@ export function createExtras(ctx) {
       ctx.restore();
     }
 
+    if (!dogfight && !brawl && s >= nextDogfight) {
+      const p = crossing(w, h, 90);
+      dogfight = { born: s, dur: rand(15, 19), ...p, ang: Math.atan2(p.y1 - p.y0, p.x1 - p.x0), swapAt: rand(0.4, 0.5), bolts: [], sparks: [], lastShot: 0 };
+    }
+    if (dogfight) drawDogfight(s);
+
     if (!rocket && s >= nextRocket) {
       const ltr = Math.random() < 0.5;
       rocket = { born: s, dur: rand(8, 11), ltr, y: rand(0.2, 0.75) * h, puffs: [], lastPuff: 0 };
@@ -98,6 +107,169 @@ export function createExtras(ctx) {
     const to = (from + 1 + Math.floor(rand(0, 3))) % 4;
     const a = edge(from), b = edge(to);
     return { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
+  }
+
+  // ---------- dogfight: two made-up starfighters (our own designs), about the size of the scuffle ----------
+  // One chases and fires; halfway across they wheel round each other and the other one gets its turn.
+  // Shots that connect just spark off a shield: nobody gets blown up.
+  const DOGFIGHT_SIZE = 0.62;
+  function drawDogfight(s) {
+    const d = dogfight;
+    const age = s - d.born, f = age / d.dur;
+    if (f >= 1) {
+      dogfight = null;
+      nextDogfight = s + rand(80, 150);
+      return;
+    }
+    const hx = Math.cos(d.ang), hy = Math.sin(d.ang); // heading
+    const px = -hy, py = hx; // sideways
+    const cx = d.x0 + (d.x1 - d.x0) * f, cy = d.y0 + (d.y1 - d.y0) * f;
+    // the swap: half a turn around their shared centre
+    const u = clamp((f - d.swapAt) / 0.14, 0, 1);
+    const e = u * u * (3 - 2 * u);
+    const along = 30 * Math.cos(Math.PI * e), side = 30 * Math.sin(Math.PI * e);
+    const swapping = u > 0 && u < 1;
+    const ship = (sign, phase) => {
+      const weave = Math.sin(age * 2.3 + phase) * 9;
+      return {
+        x: cx + hx * along * sign + px * (side * sign + weave),
+        y: cy + hy * along * sign + py * (side * sign + weave),
+        rot: d.ang + Math.cos(age * 2.3 + phase) * 0.22 + (swapping ? Math.sin(Math.PI * u) * 0.9 * sign : 0),
+      };
+    };
+    const comet = ship(1, 0), wasp = ship(-1, 1.7); // comet leads first, then the wasp does
+    const chaser = e < 0.5 ? wasp : comet, target = e < 0.5 ? comet : wasp;
+    const color = chaser === wasp ? '217,70,239' : '45,212,191';
+
+    // fire in short bursts while lined up behind the other
+    const bursting = (age % 2.2) < 1.3;
+    if (!swapping && bursting && f > 0.07 && f < 0.93 && s - d.lastShot > 0.17) {
+      d.lastShot = s;
+      const a = Math.atan2(target.y - chaser.y, target.x - chaser.x) + rand(-0.16, 0.16);
+      const speed = Math.hypot(d.x1 - d.x0, d.y1 - d.y0) / d.dur + 190;
+      d.bolts.push({ x: chaser.x + Math.cos(a) * 12, y: chaser.y + Math.sin(a) * 12, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, born: s, last: s, color, target });
+    }
+    ctx.save();
+    ctx.lineCap = 'round';
+    d.bolts = d.bolts.filter((b) => {
+      b.x += b.vx * (s - b.last);
+      b.y += b.vy * (s - b.last);
+      b.last = s;
+      const t = b.target === comet ? comet : wasp;
+      if (Math.hypot(b.x - t.x, b.y - t.y) < 8) {
+        d.sparks.push({ x: b.x, y: b.y, born: s, color: b.color });
+        return false;
+      }
+      if (s - b.born > 0.7) return false;
+      const k = 9 / Math.hypot(b.vx, b.vy);
+      ctx.strokeStyle = `rgba(${b.color},0.35)`;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(b.x - b.vx * k, b.y - b.vy * k);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      return true;
+    });
+    d.sparks = d.sparks.filter((k) => s - k.born < 0.25);
+    for (const k of d.sparks) {
+      const a = (s - k.born) / 0.25;
+      ctx.strokeStyle = `rgba(${k.color},${0.8 * (1 - a)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(k.x, k.y, 3 + a * 9, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    for (const [pos, draw] of [[comet, drawCometFighter], [wasp, drawWaspFighter]]) {
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.rotate(pos.rot);
+      ctx.scale(DOGFIGHT_SIZE, DOGFIGHT_SIZE);
+      draw(s);
+      ctx.restore();
+    }
+  }
+
+  // Engine flame behind a fighter (nose points along +x).
+  function thruster(x, y, len, color, s) {
+    const fl = len + Math.sin(s * 38 + y) * 2.5;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 2.6);
+    ctx.lineTo(x - fl, y);
+    ctx.lineTo(x, y + 2.6);
+    ctx.fill();
+  }
+
+  // "Comet": a white and orange dart with swept-back wings and a teal canopy. Fires teal.
+  function drawCometFighter(s) {
+    thruster(-17, 0, 13, '#5eead4', s);
+    ctx.fillStyle = '#d97757';
+    ctx.beginPath(); // wings
+    ctx.moveTo(4, 0);
+    ctx.lineTo(-18, -19);
+    ctx.lineTo(-22, -17);
+    ctx.lineTo(-11, 0);
+    ctx.lineTo(-22, 17);
+    ctx.lineTo(-18, 19);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#f1f5f9';
+    ctx.beginPath(); // body
+    ctx.moveTo(24, 0);
+    ctx.quadraticCurveTo(4, -7.5, -17, -4.5);
+    ctx.lineTo(-17, 4.5);
+    ctx.quadraticCurveTo(4, 7.5, 24, 0);
+    ctx.fill();
+    ctx.fillStyle = '#2dd4bf';
+    ctx.beginPath(); // canopy
+    ctx.ellipse(5, 0, 6, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#d97757';
+    ctx.fillRect(-15, -1.2, 11, 2.4); // stripe
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-20, -19.5, 9, 2); // wingtip guns
+    ctx.fillRect(-20, 17.5, 9, 2);
+  }
+
+  // "Wasp": a dark crescent with forward-curving wings, a violet eye and twin engines. Fires violet.
+  function drawWaspFighter(s) {
+    thruster(-13, -6, 11, '#e879f9', s);
+    thruster(-13, 6, 11, '#e879f9', s);
+    ctx.fillStyle = '#475569';
+    ctx.beginPath(); // crescent wings, tips reaching forward
+    ctx.moveTo(17, -20);
+    ctx.quadraticCurveTo(-24, -21, -15, 0);
+    ctx.quadraticCurveTo(-24, 21, 17, 20);
+    ctx.quadraticCurveTo(-7, 13, -5, 0);
+    ctx.quadraticCurveTo(-7, -13, 17, -20);
+    ctx.fill();
+    ctx.fillStyle = '#334155';
+    ctx.beginPath(); // body
+    ctx.moveTo(19, 0);
+    ctx.lineTo(1, -6.5);
+    ctx.lineTo(-15, -4.5);
+    ctx.lineTo(-15, 4.5);
+    ctx.lineTo(1, 6.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#e879f9';
+    ctx.beginPath(); // eye
+    ctx.moveTo(13, 0);
+    ctx.lineTo(4, -3);
+    ctx.lineTo(4, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#c084fc';
+    ctx.fillRect(13, -20.8, 5, 1.8); // wingtip lights
+    ctx.fillRect(13, 19, 5, 1.8);
   }
 
   // A small made-up satellite: a body, two solar panels, a dish, and a blinking light.
