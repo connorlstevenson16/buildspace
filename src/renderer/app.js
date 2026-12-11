@@ -482,9 +482,16 @@ function agentRow(s) {
 }
 
 // A plain terminal you opened in this project: click to switch to it, ✎ to rename, ✕ to close.
+// When Claude Code runs inside it, that session is shown here (its dot, title and status) instead of
+// on a row of its own, since they are the same thing.
+const hostedSession = (t) => {
+  const key = shellClaude[t.id]?.key;
+  return key ? findSession(key)?.s ?? null : null;
+};
 function shellRow(t) {
   const key = `tab:${t.id}`;
   const editing = renaming === key;
+  const s = hostedSession(t);
   return h('div', {
     class: 'agent-row shell-row',
     'data-tab': String(t.id),
@@ -504,7 +511,7 @@ function shellRow(t) {
       }
     },
   },
-    mini('shell'),
+    s ? mini(s.appState) : mini('shell'),
     editing
       ? renameInput({
           name: t.name,
@@ -515,7 +522,8 @@ function shellRow(t) {
             if (clean) t.name = clean;
           },
         })
-      : h('span', { class: 'agent-name' }, t.name),
+      : h('span', { class: 'agent-name' }, t.name,
+          s?.name && s.name !== t.name && h('span', { class: 'agent-sub', title: 'What Claude Code calls this session' }, ` · ${s.name}`)),
     !editing && h('span', { class: 'agent-tools' },
       h('button', {
         class: 'agent-tool',
@@ -527,6 +535,16 @@ function shellRow(t) {
           render();
         },
       }, '✎'),
+      s && h('button', {
+        class: 'agent-tool',
+        title: 'Details',
+        'aria-label': `Details for ${s.name ?? t.name}`,
+        onclick: (e) => {
+          e.stopPropagation();
+          hideSheet();
+          select(s.key);
+        },
+      }, 'ⓘ'),
       h('button', {
         class: 'agent-tool',
         title: 'Close this terminal (asks first)',
@@ -536,7 +554,7 @@ function shellRow(t) {
           closeTab(t.id);
         },
       }, '✕')),
-    h('span', { class: 'agent-sum' }, shellClaude[t.id] ? 'Claude Code is running here' : 'Terminal · project folder'));
+    h('span', { class: 'agent-sum' }, s ? s.summary : shellClaude[t.id] ? 'Claude Code is running here' : 'Terminal · project folder'));
 }
 
 // The inline name box used by agent and terminal rows. Enter or clicking away saves, Esc cancels.
@@ -627,7 +645,7 @@ function renderSidebar(project, vis) {
         !active && p.sessions.length > 0 &&
           h('div', { class: 'card-dots' }, p.sessions.slice(0, 14).map((s) => mini(s.appState, `${s.name}: ${STATE_LABEL[s.appState]}`))),
         active && (p.sessions.length > 0 || shellsOf(p.id).length > 0) &&
-          h('div', { class: 'agents' }, shellsOf(p.id).map((t) => shellRow(t)), p.sessions.map((s) => agentRow(s))),
+          h('div', { class: 'agents' }, shellsOf(p.id).map((t) => shellRow(t)), p.sessions.filter((s) => !hostTab(s)).map((s) => agentRow(s))),
         active && h('button', {
           class: 'new-row',
           onclick: (e) => {

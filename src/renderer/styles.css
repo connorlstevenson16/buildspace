@@ -144,6 +144,7 @@ button.link:hover { background: #ff4d6d14; }
   background: #0c0e13; border: 1px solid var(--accent); border-radius: 6px; padding: 2px 6px; outline: none;
 }
 .agent-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-sub { font-weight: 400; color: var(--muted); }
 .agent-sum { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .sidebar-footer { padding-top: 12px; border-top: 1px solid var(--line-soft); display: flex; gap: 10px; }
