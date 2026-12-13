@@ -61,7 +61,17 @@ test('a running turn whose file went quiet is shown as stopped, not working fore
   const r = newRollout();
   for (const l of lines.slice(0, -1)) feedLine(r, l);
   assert.equal(toSession(r, { idleForMs: 60 * 1000 }).state, 'working');
-  assert.equal(toSession(r, { idleForMs: 11 * 60 * 1000 }).state, 'stopped');
+  assert.equal(toSession(r, { idleForMs: 11 * 60 * 1000 }).state, 'stopped'); // not known whether Codex runs
+});
+
+test('a quiet turn stays working while Codex is still running (its background server finishes it)', () => {
+  const r = newRollout();
+  for (const l of lines.slice(0, -1)) feedLine(r, l);
+  assert.equal(toSession(r, { idleForMs: 40 * 60 * 1000, codexRunning: true }).state, 'working');
+  assert.equal(toSession(r, { idleForMs: 11 * 60 * 1000, codexRunning: false }).state, 'stopped');
+  assert.equal(toSession(r, { idleForMs: 60 * 1000, codexRunning: false }).state, 'working'); // just a short pause
+  const s = toSession(r, { idleForMs: 5000, now: 1_000_000 });
+  assert.deepEqual([s.activeAt, s.resumeId], [995_000, ID]);
 });
 
 test('a session that never started a turn is idle; helper threads and bad files are not sessions', () => {
@@ -112,9 +122,26 @@ test('the adapter follows a session file as it grows, reading only what is new',
   assert.equal(s.state, 'failed');
   assert.equal((await adapter.readTranscript(s)).prompt, 'Create a file named hello.txt containing the word hi.');
   assert.deepEqual(await adapter.listSubagents(s), []);
-  assert.equal(await adapter.attachSpec(s), null);
+  // Reopening it is `codex resume <id>` in a fresh shell, in the session's folder. Nothing else.
+  const spec = await adapter.attachSpec(s);
+  assert.deepEqual([spec.args.at(-1), spec.cwd], [`codex resume ${ID}`, s.cwd]);
+  assert.equal(await adapter.attachSpec({ ...s, key: 'codex-other' }), null);
+  assert.equal(await adapter.attachSpec({ ...s, resumeId: null }), null);
   await assert.rejects(() => adapter.stop(s));
   await assert.rejects(() => adapter.remove(s));
+});
+
+test('the adapter only asks whether Codex is running for a turn that has gone quiet', async (t) => {
+  const { home, file } = scratchHome(t);
+  fs.writeFileSync(file, lines.slice(0, -1).join('\n') + '\n');
+  let asked = 0;
+  const codexRunning = () => (asked++, true);
+  assert.equal((await createCodexAdapter({ home, codexRunning }).list())[0].state, 'working');
+  assert.equal(asked, 0); // just written: no need to look
+  const later = Date.now() + 20 * 60 * 1000;
+  assert.equal((await createCodexAdapter({ home, codexRunning, now: () => later }).list())[0].state, 'working');
+  assert.equal(asked, 1);
+  assert.equal((await createCodexAdapter({ home, codexRunning: () => false, now: () => later }).list())[0].state, 'stopped');
 });
 
 test('sessions untouched for hours are not listed, and no Codex folder means no sessions', async (t) => {

@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('buddy', {
 
   openShell: (projectId) => ipcRenderer.invoke('shell:open', projectId),
   moveToBackground: (termId) => ipcRenderer.invoke('shell:to-background', termId),
-  onShellClaude: (cb) => subscribe('shell:claude', cb),
+  onShellSessions: (cb) => subscribe('shell:sessions', cb),
   onCloseRequested: (cb) => subscribe('app:close-requested', cb),
   confirmClose: () => ipcRenderer.invoke('app:confirm-close'),
   openTerminal: (sessionKey) => ipcRenderer.invoke('term:open', sessionKey),

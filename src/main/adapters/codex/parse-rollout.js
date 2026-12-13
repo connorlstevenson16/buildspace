@@ -79,14 +79,17 @@ export function parseRollout(text) {
 }
 
 // → a normalised Session (see ../adapter.js), or null if the file isn't a usable session.
-// idleForMs: how long since the file was last written. A turn that is "running" but hasn't written
-// anything for staleMs is shown as stopped: its terminal was probably closed.
-export function toSession(r, { name = null, idleForMs = 0, staleMs = 10 * 60 * 1000 } = {}) {
+// idleForMs: how long since the file was last written. A turn keeps running after its terminal
+// closes (Codex's background server does the work, SPIKE.md), so a quiet one is only shown as
+// stopped when no Codex is running any more. codexRunning: true/false, or null when not known yet,
+// which falls back to "quiet for staleMs means stopped".
+export function toSession(r, { name = null, idleForMs = 0, staleMs = 10 * 60 * 1000, codexRunning = null, now = Date.now() } = {}) {
   if (!r?.id || !r.cwd || r.subThread) return null;
   let state = null;
   let activity = 'idle';
   if (r.turnOpen) {
-    state = idleForMs > staleMs ? 'stopped' : 'working';
+    const gone = codexRunning === false || (codexRunning == null && idleForMs > staleMs);
+    state = idleForMs > staleMs && gone ? 'stopped' : 'working';
     activity = state === 'working' ? 'busy' : null;
   } else if (r.turns > 0) {
     state = r.error ? 'failed' : 'done';
@@ -94,11 +97,14 @@ export function toSession(r, { name = null, idleForMs = 0, staleMs = 10 * 60 * 1
   return {
     key: `codex-${r.id}`,
     tool: 'codex',
-    shortId: null, // nothing in the app attaches to, stops or merges a Codex session
+    shortId: null, // nothing in the app stops, merges or types into a Codex session
+    resumeId: r.id, // `codex resume <id>` reopens it in a terminal you see
     name: str(name),
     kind: 'interactive',
     cwd: r.cwd,
     startedAt: r.startedAt,
+    activeAt: now - idleForMs, // when its file last changed
+
     pid: null,
     state,
     activity,

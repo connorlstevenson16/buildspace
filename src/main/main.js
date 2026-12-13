@@ -16,6 +16,7 @@ import { createFinisher, resolveWorktree } from './finish.js';
 import { readSettings, writeSetting } from './settings.js';
 import { cleanDisplayName, matchProject } from './state.js';
 import { createShellClaudeWatch } from './shell-claude.js';
+import { createCodexProcs, matchCodexTabs } from './codex-procs.js';
 import * as files from './files.js';
 import * as preflight from './preflight.js';
 import { writeFile } from 'node:fs/promises';
@@ -82,23 +83,50 @@ let terminals = null;
 let finisher = null;
 let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
 let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
-// Claude Code sessions can be started, stopped and merged; Codex sessions are only watched.
-const adapter = combineAdapters(createClaudeCodeAdapter(), [createCodexAdapter({ log: (m) => log(m) })], { log: (m) => log(m) });
+// Claude Code sessions can be started, stopped and merged; Codex sessions are only watched (and
+// reopened with `codex resume` in a tab you see, when you click one whose terminal you closed).
+const codexProcs = createCodexProcs({ log: (m) => log(m) });
+const adapter = combineAdapters(createClaudeCodeAdapter(), [createCodexAdapter({
+  codexRunning: () => codexProcs.running(),
+  env: () => childEnv(),
+  log: (m) => log(m),
+})], { log: (m) => log(m) });
 const trustWatch = createTrustWatch();
 const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
 let shellClaudeNow = new Map(); // plain-terminal tab id -> the interactive claude session running in it
-let shellClaudeJson = '';
-async function refreshShellClaude(sessions) {
+let shellCodexNow = new Map(); // plain-terminal tab id -> the Codex session running in it
+let shellSessionsJson = '';
+async function refreshShellSessions(sessions) {
   if (!terminals) return;
-  const shells = terminals.list().filter((t) => t.kind === 'shell').map((t) => ({ id: t.id, pid: terminals.pidOf(t.id) }));
-  shellClaudeNow = await shellClaude.update(sessions, shells);
-  // The page only needs to know which tabs have one, and its name and activity.
-  const forPage = Object.fromEntries([...shellClaudeNow].map(([id, s]) => [id, { key: s.key, name: s.name, activity: s.activity }]));
-  const json = JSON.stringify(forPage);
-  if (json !== shellClaudeJson) {
-    shellClaudeJson = json;
-    send('shell:claude', forPage);
+  const shells = terminals.list().filter((t) => t.kind === 'shell').map((t) => ({ id: t.id, pid: terminals.pidOf(t.id), cwd: t.cwd }));
+  const [claude, codex] = await Promise.all([
+    shellClaude.update(sessions, shells),
+    shellCodex(sessions, shells).catch((err) => {
+      log(`shell codex check: ${errText(err)}`);
+      return shellCodexNow;
+    }),
+  ]);
+  shellClaudeNow = claude;
+  shellCodexNow = codex;
+  // The page only needs to know which tabs have one, which tool, and its name and activity.
+  const forPage = {};
+  for (const [tool, map] of [['claude', shellClaudeNow], ['codex', shellCodexNow]]) {
+    for (const [id, s] of map) forPage[id] ??= { key: s.key, name: s.name, activity: s.activity, tool };
   }
+  const json = JSON.stringify(forPage);
+  if (json !== shellSessionsJson) {
+    shellSessionsJson = json;
+    send('shell:sessions', forPage);
+  }
+}
+// Reading the process list starts PowerShell on Windows, so only do it when a Codex session is in the
+// same folder as an open terminal.
+async function shellCodex(sessions, shells) {
+  const codex = sessions.filter((s) => s.tool === 'codex');
+  const fold = (p) => path.resolve(String(p ?? '')).toLowerCase();
+  if (!shells.length || !codex.some((s) => shells.some((t) => t.cwd && fold(t.cwd) === fold(s.cwd)))) return new Map();
+  const procs = await codexProcs.get();
+  return procs ? matchCodexTabs({ shells, procs, sessions: codex }) : shellCodexNow;
 }
 const CTRL_C = '\x03';
 const processAlive = (pid) => {
@@ -190,7 +218,7 @@ function createWindow() {
     const shells = terminals?.shellCount() ?? 0;
     if (!closeConfirmed && (shells > 0 || unsavedFiles > 0)) {
       e.preventDefault();
-      send('app:close-requested', { shells, claudes: shellClaudeNow.size, unsaved: unsavedFiles });
+      send('app:close-requested', { shells, claudes: shellClaudeNow.size, codexes: shellCodexNow.size, unsaved: unsavedFiles });
       return;
     }
     db.putSetting('window.bounds', win.getNormalBounds());
@@ -479,6 +507,7 @@ function registerIpc() {
   ipcMain.handle('term:open', async (_e, key) => {
     const found = monitor.findSession(String(key));
     if (!found) return { ok: false, error: 'That session is no longer running here.' };
+    if (found.session.tool === 'codex') return openCodexTab(found.session);
     const spec = await adapter.attachSpec(found.session);
     if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
     const existing = terminals.findBySession(found.session.shortId); // already open in a tab: just switch to it
@@ -489,6 +518,21 @@ function registerIpc() {
       return { ok: false, error: errText(err) };
     }
   });
+  // A Codex session whose terminal you closed: `codex resume <id>` in a new tab. Only for sessions in
+  // one of your projects, in a folder that still exists. You use Codex there yourself; nothing is typed.
+  async function openCodexTab(session) {
+    const existing = terminals.findByKey(session.key);
+    if (existing) return { ok: true, termId: existing.id, existing: true };
+    if (!db.listProjects().some((p) => matchProject(session.cwd, [p]))) return { ok: false, error: 'That Codex session isn’t in one of your projects.' };
+    if (!existsSync(session.cwd)) return { ok: false, error: `Its folder is gone: ${session.cwd}` };
+    const spec = await adapter.attachSpec(session);
+    if (!spec) return { ok: false, error: 'This Codex session can’t be reopened from here.' };
+    try {
+      return { ok: true, termId: terminals.open(spec, { label: `codex resume ${session.resumeId}`, key: session.key }) };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  }
   ipcMain.on('term:input', (_e, id, data) => terminals.write(id, data));
   ipcMain.on('term:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
   ipcMain.handle('term:close', (_e, id) => {
@@ -631,7 +675,7 @@ app.whenReady().then(() => {
     },
     // A trust tab's `claude` showing up in the list means you accepted the prompt: end it.
     onSessions: (sessions) => {
-      refreshShellClaude(sessions).catch((err) => log(`shell claude check: ${errText(err)}`));
+      refreshShellSessions(sessions).catch((err) => log(`shell session check: ${errText(err)}`));
       for (const id of trustWatch.accepted(sessions)) {
         log(`trust accepted in terminal ${id}`);
         terminals.end(id);

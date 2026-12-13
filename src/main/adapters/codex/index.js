@@ -1,17 +1,29 @@
 // Codex CLI adapter: watch only. It reads the session files Codex writes under ~/.codex/sessions
 // (verified in SPIKE.md "Codex CLI") so a `codex` you run in a terminal shows up with a status. It never
-// starts, stops or changes a Codex session, never runs `codex`, and never opens Codex's login file
-// (auth.json). No Codex on this PC simply means no sessions.
+// starts, stops or changes a Codex session, and never opens Codex's login file (auth.json). The one
+// thing it hands out is `codex resume <id>`, which BuildSpace runs in a terminal tab you can see when
+// you click a Codex session whose terminal you closed: you then use Codex there yourself.
+// No Codex on this PC simply means no sessions.
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { shellCommandSpec } from '../../platform.js';
 import { newRollout, feedLine, toSession, toTranscript, parseSessionIndex } from './parse-rollout.js';
 
 const RECENT_MS = 8 * 60 * 60 * 1000; // sessions untouched for longer than this aren't listed
 const FULL_SCAN_MS = 60 * 1000; // older date folders are only re-walked this often
 const MAX_READ = 8 * 1024 * 1024; // most new bytes read from one file per poll
 
-export function createCodexAdapter({ home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), now = Date.now, log = () => {} } = {}) {
+// codexRunning(): true/false/null, is a Codex program still running (see codex-procs.js).
+// env(): the environment for a reconnect terminal.
+export function createCodexAdapter({
+  home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
+  now = Date.now,
+  codexRunning = () => null,
+  env = () => process.env,
+  platform = process.platform,
+  log = () => {},
+} = {}) {
   const sessionsDir = path.join(home, 'sessions');
   const files = new Map(); // path -> { offset, carry, rollout, mtimeMs }
   let known = new Set(); // rollout files worth checking each poll
@@ -28,7 +40,10 @@ export function createCodexAdapter({ home = process.env.CODEX_HOME || path.join(
       const f = await readNew(file);
       if (!f) continue;
       if (t - f.mtimeMs > RECENT_MS) continue;
-      const s = toSession(f.rollout, { name: names.get(f.rollout.id), idleForMs: t - f.mtimeMs });
+      const idleForMs = t - f.mtimeMs;
+      // Only ask about running programs when it matters: a turn still open but quiet for a while.
+      const running = f.rollout.turnOpen && idleForMs > 60_000 ? codexRunning() : null;
+      const s = toSession(f.rollout, { name: names.get(f.rollout.id), idleForMs, codexRunning: running, now: t });
       if (s) sessions.push(s);
     }
     return sessions;
@@ -131,7 +146,12 @@ export function createCodexAdapter({ home = process.env.CODEX_HOME || path.join(
       return r ? toTranscript(r) : null;
     },
     listSubagents: async () => [],
-    attachSpec: async () => null,
+    // Reopen it in a terminal tab: `codex resume <id>`, typed into a fresh shell as you would.
+    attachSpec: async (session) => {
+      const id = session?.resumeId;
+      if (!id || session.key !== `codex-${id}`) return null;
+      return { ...shellCommandSpec(['codex', 'resume', id], { platform, env: env() }), cwd: session.cwd };
+    },
     start: async () => watchOnly(),
     trustSpec: async () => watchOnly(),
     stop: async () => watchOnly(),
