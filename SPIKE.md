@@ -119,3 +119,15 @@ Fixture: `spike/fixtures/codex-rollout-failed-turn.jsonl` (real, with account id
 
 ## Leftovers
 Three spike sessions (spike-a/b/c) are still listed in `claude agents` because `rm` protected their committed throwaway branches. To clear them, open `claude agents`, select each, and press Ctrl+X twice. Then delete `%LOCALAPPDATA%\Temp\project-buddy-spike-1795930046`.
+
+## Codex parity, Phase 1 (2026-12-13, Windows)
+
+Run `node spike/codex-probe.mjs "<absolute path to native Codex executable>"` with Node 22+ and Git. The probe creates a temporary repo, CODEX_HOME and BUDDY_DATA_DIR and prints the scratch location. It leaves the generated bindings there for inspection. It uses stdio, never requests a model turn, and does not connect to the user's daemon or change their hooks.
+
+**Observed on CLI 0.177.4.** The hooks feature defaults to enabled. A fresh `codex app-server --stdio` answered newline-delimited JSON requests. Send initialize with clientInfo and null capabilities, await its response, then send the initialized notification. thread/list with cwd and useStateDbOnly returned an empty list as expected. This does not resolve the earlier proxy timeout or establish that a separate server sees the live state of another CLI.
+
+hooks/list reported zero warnings and errors for ten command hooks in scratch hooks.json. PermissionRequest, PreToolUse, PostToolUse, SessionStart, SessionEnd, UserPromptSubmit, SubagentStart, SubagentStop, Interrupt and Stop were all enabled and **untrusted**. Never infer that events are flowing from enabled alone. Keep hooks opt-in, leave trust to the user, return no approval decision and keep the existing file watcher usable without hooks. See [Codex hooks](https://learn.chatgpt.com/docs/hooks).
+
+**Declared in the generated v2 protocol.** An active thread can have waitingOnApproval or waitingOnUserInput flags. ThreadStatusChangedNotification includes threadId and status. An idle thread alone does not establish a successful turn. TurnStatus distinguishes completed, interrupted, failed and inProgress. Thread.parentThreadId identifies helpers. ThreadItem includes commandExecution, fileChange, collabAgentToolCall and subAgentActivity. These names are not evidence of matching rollout fields.
+
+**Before enabling live status.** In a throwaway repo with an explicitly authorized live CLI test, capture sanitized event sequences for a successful edit, a denied and an approved request, a question and answer, interruption, and helper start/stop. Verify the waiting indication clears on each path, including denial without a post-tool event. Test two simultaneous sessions and reconnect. Record only event kinds and anonymized relationships. Never log raw hook input, prompts, commands or account data. Keep approvals in the terminal. Do not launch a server from BuildSpace based on this probe.
