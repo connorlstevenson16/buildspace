@@ -1,3 +1,4 @@
+import { sessionLine } from '../shared/session-labels.js';
 // Space-themed canvas: projects are galaxies (home), and inside a project the project is a sun with
 // each agent as a planet and its helpers as moons. Hover focus, scroll-to-zoom and drag-to-pan. app.js owns the data; this file only draws and hit-tests.
 
@@ -15,7 +16,7 @@ export const STATE_COLORS = {
 const STATE_ALPHA = { done: 0.4, stopped: 0.55, idle: 0.85 };
 const FONT = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 
-export function createGraph(canvas, { onClickProject, onClickSession, onHover }) {
+export function createGraph(canvas, { onClickProject, onClickSession, onSessionMenu, onHover }) {
   const ctx = canvas.getContext('2d');
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let view = { mode: 'home', projects: [] };
@@ -72,6 +73,12 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
   canvas.addEventListener('mouseleave', () => {
     hover = null;
     onHover(null);
+  });
+  canvas.addEventListener('contextmenu', (e) => {
+    const p = toWorld(e.offsetX, e.offsetY);
+    const hit = hitAt(p.x, p.y);
+    if (hit?.kind === 'session') onSessionMenu(e, hit.data);
+    if (hit?.kind === 'subagent') onSessionMenu(e, hit.parent);
   });
   canvas.addEventListener('click', (e) => {
     if (drag?.moved) return;
@@ -333,15 +340,18 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
 
     const cx = w / 2, cy = h / 2;
     const ss = p.sessions;
-    const flat = 0.6;
-    const first = clamp(Math.min(w, h) * 0.2, 135, 175); // clear of the sun and its label
-    const last = clamp(Math.min(w, h) * 0.46, first + 40, 520);
+    // Leave room for the details panel and the two-line session captions.
+    const available = Math.max(0, w - inset);
+    const flat = clamp(h / Math.max(available, 1) * 0.7, 0.6, 1.1);
+    const first = clamp(Math.min(available, h) * 0.2, 115, 175);
+    const last = clamp(Math.min(available / 2 - 56, h * 0.42 / flat), first + 24, 520);
     const gap = ss.length > 1 ? Math.min(78, (last - first) / (ss.length - 1)) : 0;
 
     const looks = planetLooks(ss);
     const planets = ss.map((s, i) => {
       const rr = first + i * gap;
-      const speed = 0.9 / Math.pow(rr / 60, 1.5); // inner planets go round faster
+      // Keep angular speed independent of the panel width so opening it cannot jump the orbit.
+      const speed = 0.9 / Math.pow((145 + i * 58) / 60, 1.5);
       const a = i * 2.39996 - Math.PI / 2 + orbitClock * speed;
       return { s, i, rr, a, speed, look: looks.get(s.key), x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr * flat };
     });
@@ -434,7 +444,13 @@ export function createGraph(canvas, { onClickProject, onClickSession, onHover })
     else if (hover?.data === s) ring(x, y, r + 8, '#ffffff', 0.5, 1.5);
     hits.push({ x, y, r: r + 2, kind: 'session', data: s, project: p });
 
-    label(s.name, x, y + r + 22 + (subs.length ? 10 : 0), 12.5, '#dfe3ec', 600);
+    const nameY = y + r + 22 + (subs.length ? 10 : 0);
+    const margin = Math.max(0, (w - inset) / 2 - 106);
+    // Nudge captions away from the sun as a planet passes beside it.
+    const offset = Math.sign(x - cx) * Math.max(0, 145 - Math.abs(x - cx)) * Math.max(0, 1 - Math.abs(nameY - cy) / 85);
+    const labelX = clamp(x + offset, cx - margin, cx + margin);
+    label(s.name, labelX, nameY, 12.5, '#dfe3ec', 600);
+    label(sessionLine(s), labelX, nameY + 15, 11, '#adb7ce', 500);
     if (s.changedFiles > 0) badge(`+${s.changedFiles}`, x + r * 0.8, y - r * 0.9);
     ctx.restore();
   }

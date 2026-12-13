@@ -27,3 +27,10 @@ Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings
 - [ ] Confirm the actual question tool name and corresponding result in a sanitized live rollout. Check that a new turn clears the previous reply. Exercise interruptions with and without a later completion event.
 - [ ] Check active and finished helper moons, command outcomes, keyboard focus on Review in terminal, and a quiet turn with an unrelated daemon. Check large rollouts and a hook file over 64 KiB.
 - [ ] Validate monitoring without hooks, with a malformed event, and after disabling hooks. Check that event files contain no command, prompt, output or raw agent ID.
+
+## Phase 4 - Session UI
+
+- [ ] Compare live Claude Code and Codex side by side, including a plain shell, hosted sessions, a resumed tab and a background agent. Check titles, tab colors, provider/status text and session rename after leaving the shell.
+- [ ] Open actions from rows, planets and helper moons. Check keyboard navigation, Esc, permission review, review toggles and focusing an open tab without duplication.
+- [ ] Click a real desktop notification from another project with unsaved edits. Check cancel, save and discard behavior. Verify the correct session opens.
+- [ ] Check dense constellations, narrow and wide sidebar widths, long names and zoom with Details open, including on a real Mac.

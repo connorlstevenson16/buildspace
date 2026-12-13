@@ -131,6 +131,8 @@ button.link:hover { background: #ff4d6d14; }
 .agent-row.current { background: #ffffff12; box-shadow: inset 2px 0 0 var(--accent); }
 .agent-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .agent-row .mini { grid-row: span 2; }
+.agent-row:not(:hover):not(:focus-within) .agent-name { grid-column: 2 / 4; }
+.agent-row:not(:hover):not(:focus-within) .agent-tools { position: absolute; right: 8px; top: 7px; }
 .agent-row .agent-sum { grid-column: 2 / 4; }
 .agent-tools { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
 .agent-row:hover .agent-tools, .agent-row:focus-within .agent-tools { opacity: 1; }
@@ -144,7 +146,14 @@ button.link:hover { background: #ff4d6d14; }
   background: #0c0e13; border: 1px solid var(--accent); border-radius: 6px; padding: 2px 6px; outline: none;
 }
 .agent-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-sub { font-weight: 400; color: var(--muted); }
+.session-menu {
+  position: fixed; inset: auto; margin: 0; min-width: 196px; padding: 6px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--r-md); box-shadow: var(--shadow-2);
+}
+.menu-caption { padding: 6px 10px 9px; color: var(--text-2); font-size: 12px; }
+.session-menu button { display: block; width: 100%; padding: 8px 10px; text-align: left; border-radius: 7px; font-size: 13px; }
+.session-menu button:hover, .session-menu button:focus-visible { background: var(--surface-hover); }
 .agent-sum { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .sidebar-footer { padding-top: 12px; border-top: 1px solid var(--line-soft); display: flex; gap: 10px; }
@@ -473,6 +482,7 @@ button.link:hover { background: #ff4d6d14; }
 .term-tab:hover { background: #ffffff0d; color: var(--text); }
 .term-tab.active { background: #ffffff14; color: var(--text); box-shadow: inset 0 0 0 1px #ffffff1a; }
 .term-tab.ended .tt-name { text-decoration: line-through; opacity: .6; }
+.tt-provider { flex: none; font-size: 11px; font-weight: 500; color: var(--text-2); }
 .tt-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tt-close { width: 20px; height: 20px; border-radius: 6px; color: var(--muted); font-size: 11px; flex: none; }
 .tt-close:hover { background: #ffffff1a; color: var(--text); }

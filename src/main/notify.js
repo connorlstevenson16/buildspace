@@ -1,3 +1,4 @@
+import { sessionLine } from '../shared/session-labels.js';
 // Decides which desktop alerts to raise by comparing session states between snapshots.
 // Pure function so it can be tested; main.js turns the results into Electron notifications.
 
@@ -24,7 +25,7 @@ export function sessionStates(snapshot) {
   const m = new Map();
   for (const p of snapshot?.projects ?? []) {
     for (const s of p.sessions) {
-      m.set(s.key, { appState: s.appState, rawState: s.rawState, name: s.name, summary: s.summary, projectName: p.name });
+      m.set(s.key, { appState: s.appState, rawState: s.rawState, name: s.name, summary: s.tool ? sessionLine(s) : s.summary, projectName: p.name });
     }
   }
   return m;

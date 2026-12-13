@@ -53,7 +53,7 @@ export function summarizeCounts(appStates) {
   for (const s of appStates) if (s in c) c[s]++;
   const parts = [];
   if (c.working) parts.push(`${c.working} working`);
-  if (c['needs-you']) parts.push(`${c['needs-you']} needs you`);
+  if (c['needs-you']) parts.push(`${c['needs-you']} ${c['needs-you'] === 1 ? 'needs' : 'need'} you`);
   if (c.failed) parts.push(`${c.failed} failed`);
   if (c.idle) parts.push(`${c.idle} idle`);
   if (c.unknown) parts.push(c.unknown + ' unknown');

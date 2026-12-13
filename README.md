@@ -111,6 +111,12 @@ Safety rules for these features:
 - **Never auto-approves.** The app always uses Claude Code's manual permission mode and never answers permission prompts for you: you review those in the terminal.
 - **Your Claude login, not API billing.** Sessions started from the app never get `ANTHROPIC_API_KEY`, so they use your Claude Code login rather than pay-per-use API credit.
 
+## Finding a session
+
+Claude Code and Codex sessions show the task name above the provider and status. Select a sidebar row to go to its terminal when available. Select a planet for details. Right-click a row or planet for session actions, including rename and review. Renaming a session changes its BuildSpace label and leaves the original shell name intact.
+
+**Needs permission** means you should review a request in the terminal. **Ready for review** means the task has finished. Mark it reviewed to clear the amber indicator.
+
 ## Optional: Codex session tracking
 
 Run `codex` in a project terminal to see its star, current activity, latest reply and completion alerts. BuildSpace reads local session files. Clicking a session whose tab was closed opens `codex resume <id>` in a visible terminal. BuildSpace never reads your login file. Quick reply, stop and merge are unavailable for Codex.
