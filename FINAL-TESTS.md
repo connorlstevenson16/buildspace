@@ -34,3 +34,10 @@ Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings
 - [ ] Open actions from rows, planets and helper moons. Check keyboard navigation, Esc, permission review, review toggles and focusing an open tab without duplication.
 - [ ] Click a real desktop notification from another project with unsaved edits. Check cancel, save and discard behavior. Verify the correct session opens.
 - [ ] Check dense constellations, narrow and wide sidebar widths, long names and zoom with Details open, including on a real Mac.
+
+## Phase 5 - Session operations
+
+- [ ] Verify two rapid reconnect clicks, closing and reopening an ended view, and a missing project folder with each real provider. Repeat while a Codex update or trust prompt is visible.
+- [ ] With a disposable clipboard value, check Copy & open terminal on Windows and Mac. Verify manual paste, multiline normalization, keyboard shortcut, clipboard denial and no automatic submission. Confirm no draft control appears for a permission prompt.
+- [ ] Exercise Claude background Send with and without a visible tab. Check an intervening permission or exit, failed stop and background transfer at the tab limit.
+- [ ] Test Cancel, Hide instead, Close tab and app quit with only resumed Codex tabs, with mixed tabs and with unsaved files. Compare with and without the daemon. Verify manual interrupt guidance and that the CLI receives no automatic input.

@@ -1,3 +1,4 @@
+import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
 import { providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
 import { createGraph } from './graph.js';
 import { createTerminalView } from './terminal-view.js';
@@ -222,21 +223,22 @@ function hideSheet() {
 }
 async function closeTab(id) {
   const t = tabs.find((x) => x.id === id);
-  if (t?.kind === 'shell' && !t.ended) {
-    const codex = inShell[t.id]?.tool === 'codex';
+  if (!t) return;
+  if (['shell', 'codex'].includes(t.kind) && !t.ended) {
+    const hosted = inShell[t.id];
     const ok = await showModal({
       icon: '✕',
       color: '#f87171',
-      title: `Close “${hostedSession(t)?.name ?? t.name}”?`,
-      body: codex
-        ? 'Closing stops other programs in this terminal. Codex may continue in the background. Choose Hide to keep the terminal open.'
-        : 'This ends the terminal, and anything still running in it stops. Use Hide instead to tuck it away and keep it running.',
+      title: `Close “${tabSession(t)?.name ?? t.name}”?`,
+      body: closeWarning({ resumed: t.kind === 'codex', codex: hosted?.tool === 'codex', background: hosted?.background }),
       actions: [
         { label: 'Cancel', kind: 'btn', value: null },
-        { label: 'Close it', kind: 'danger', value: true },
+        ...(sheetOpen && activeTab === id ? [{ label: 'Hide instead', kind: 'btn', value: 'hide' }] : []),
+        { label: 'Close tab', kind: 'danger', value: 'close' },
       ],
     });
-    if (!ok) return;
+    if (ok === 'hide') return hideSheet();
+    if (ok !== 'close') return;
   }
   removeTab(id);
   await window.buddy.closeTerminal(id);
@@ -312,7 +314,8 @@ function renderTabs() {
     : 'Waiting for session details…';
   $('term-popout').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.attach;
   $('term-bg').hidden = !(t?.kind === 'shell' && !t.ended && inShell[t.id]?.background);
-  $('term-end').hidden = t?.kind !== 'session' || !s?.capabilities.stop;
+  $('term-reopen').hidden = !(t?.ended && s && reopens(s));
+  $('term-end').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.stop;
   $('term-chip').hidden = sheetOpen || !tabs.length;
   $('term-chip-count').textContent = String(tabs.length);
   markCurrentAgent();
@@ -320,10 +323,9 @@ function renderTabs() {
 // The claude running in this plain terminal becomes a background agent (same conversation),
 // so it keeps going after you close BuildSpace. Its tab takes the terminal's place, and the
 // terminal (by then an empty prompt) closes, so it reads as one tab carrying on.
-async function moveActiveToBackground() {
-  const t = activeTabInfo();
+async function moveToBackground(t, expectedKey) {
   const c = t && inShell[t.id];
-  if (!c?.background) return;
+  if (!c?.background || c.key !== expectedKey) return;
   const busy = c.activity === 'busy';
   const res = await showModal({
     icon: '↧',
@@ -335,7 +337,7 @@ async function moveActiveToBackground() {
     ].join(''),
     actions: [
       { label: 'Cancel', kind: 'btn', value: null },
-      { label: 'Keep it running', kind: 'primary-sm', busyLabel: 'Switching…', run: () => window.buddy.moveToBackground(t.id) },
+      { label: 'Keep it running', kind: 'primary-sm', busyLabel: 'Switching…', run: () => window.buddy.moveToBackground(t.id, c.key) },
     ],
   });
   if (!res?.ok) return;
@@ -350,7 +352,6 @@ async function moveActiveToBackground() {
     tabs = tabs.filter((x) => x.id !== t.id && x.id !== res.termId);
     if (agentTab) tabs.splice(Math.min(at, tabs.length), 0, agentTab);
     render();
-    await window.buddy.closeTerminal(t.id);
   }
 }
 async function popOutActive() {
@@ -358,7 +359,18 @@ async function popOutActive() {
   if (!s) return;
   await window.buddy.popOut(s.key); // main closes this tab; the exit event removes it here
 }
+const openingSessions = new Set();
 async function openTerminalFor(key) {
+  if (openingSessions.has(key)) return;
+  openingSessions.add(key);
+  try {
+    await openSessionView(key);
+  } finally {
+    openingSessions.delete(key);
+  }
+}
+
+async function openSessionView(key) {
   const found = findSession(key);
   if (!found) return;
   const res = await window.buddy.openTerminal(key);
@@ -366,7 +378,7 @@ async function openTerminalFor(key) {
     showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t open its terminal', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
     return;
   }
-  if (res.existing && tabs.some((t) => t.id === res.termId)) {
+  if (tabs.some((t) => t.id === res.termId)) {
     activateTab(res.termId);
     showSheet();
   } else if (found.s.capabilities.resume) {
@@ -428,7 +440,7 @@ function openAgent(s) {
     activateTab(tab.id);
     showSheet();
   } else if (reopens(s)) {
-    openTerminalFor(s.key);
+    return openTerminalFor(s.key);
   } else {
     hideSheet();
     select(s.key);
@@ -455,6 +467,9 @@ function sessionMenu(e, s) {
     h('div', { class: 'menu-caption' }, sessionLine(s)),
     (open || reopens(s)) && item(terminalAction(s, open), openAgent),
     item('Show details', current => { hideSheet(); select(current.key); }),
+    open?.kind === 'shell' && s.capabilities.background &&
+      item('Keep running after I close', current => moveToBackground(open, current.key)),
+    stopMode(s, open || reopens(s)) && item(s.capabilities.stop ? 'Stop…' : 'Stop in terminal…', requestStop),
     item('Rename session', current => { renaming = current.key; render(); }),
     s.capabilities.review && item(s.reviewed ? 'Mark unreviewed' : 'Mark reviewed',
       current => window.buddy.setReviewed(current.key, !s.reviewed)));
@@ -860,6 +875,8 @@ function renderPanel() {
   const permission = s.waitingFor === 'permission prompt';
   const open = openSessionTab(s);
   const canOpen = Boolean(open) || reopens(s);
+  const reply = replyMode(s, canOpen);
+  const stop = stopMode(s, canOpen);
 
   // Keep what you're typing (and the caret) across live re-renders.
   const active = document.activeElement;
@@ -897,10 +914,13 @@ function renderPanel() {
         h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed) },
           s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
       s.worktree && h('button', { class: 'btn', title: 'See the files in this agent’s own copy of the project', onclick: () => filesView.show(found.p.id, s.key) }, 'Browse its files'),
-      s.capabilities.stop && h('button', { class: 'btn', onclick: () => stopSession(s) }, 'Stop')),
+      open?.kind === 'shell' && s.capabilities.background && h('button', {
+        class: 'btn', onclick: () => moveToBackground(open, s.key),
+      }, 'Keep running after I close'),
+      stop && h('button', { class: 'btn', onclick: () => requestStop(s) }, stop === 'stop' ? 'Stop' : 'Stop in terminal…')),
 
     s.lastText && lastReply(s),
-    s.capabilities.reply && replyBox(s),
+    reply && replyBox(s, reply),
 
     s.prompt && h('div', { class: 'p-section' }, h('h3', {}, 'Task'), h('div', { class: 'p-task' }, s.prompt)),
 
@@ -933,38 +953,57 @@ function stepText(st, s) {
 const drafts = new Map(); // session key -> unsent text
 let replyStatus = null; // { key, text, error }
 
-function replyBox(s) {
+const sending = new Set();
+function replyBox(s, mode) {
+  const manual = mode === 'copy';
+  const busy = sending.has(s.key);
   const status = replyStatus?.key === s.key ? replyStatus : null;
   const send = async () => {
-    const ta = $('reply-text');
-    const text = ta.value.trim();
-    if (!text) return;
-    replyStatus = { key: s.key, text: 'Sending…' };
+    const text = draftLine($('reply-text').value);
+    if (!text || sending.has(s.key)) return;
+    sending.add(s.key);
+    replyStatus = { key: s.key, text: manual ? 'Copying…' : 'Sending…' };
     renderPanel();
-    const res = await window.buddy.reply(s.key, text);
-    if (res.ok) {
-      drafts.delete(s.key);
-      replyStatus = { key: s.key, text: 'Sent ✓' };
-    } else {
-      replyStatus = { key: s.key, text: res.error, error: true };
+    try {
+      if (manual) {
+        await navigator.clipboard.writeText(text);
+        replyStatus = { key: s.key, text: 'Copied. Paste at the message prompt.' };
+        const current = findSession(s.key)?.s;
+        if (selectedKey === s.key && current && replyMode(current, openSessionTab(current) || reopens(current)) === 'copy') await openAgent(current);
+      } else {
+        const res = await window.buddy.reply(s.key, text);
+        if (!res.ok) throw new Error(res.error);
+        drafts.delete(s.key);
+        replyStatus = { key: s.key, text: 'Sent ✓' };
+      }
+    } catch (err) {
+      replyStatus = { key: s.key, text: err.message, error: true };
+    } finally {
+      sending.delete(s.key);
+      if (selectedKey === s.key) renderPanel();
     }
-    renderPanel();
   };
   return h('div', { class: 'p-section reply' },
     h('h3', {}, s.rawState === 'done' ? 'Ask for more' : 'Reply'),
     h('textarea', {
-      id: 'reply-text',
+      id: 'reply-text', maxlength: '4000', disabled: busy,
       placeholder: s.rawState === 'done' ? 'e.g. Now add a test for it' : 'Type your answer…',
-      oninput: (e) => drafts.set(s.key, e.target.value),
+      oninput: (e) => {
+        drafts.set(s.key, e.target.value);
+        replyStatus = null;
+        const feedback = $('panel-body').querySelector('.reply-status');
+        if (feedback) feedback.textContent = '';
+      },
       onkeydown: (e) => {
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send();
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
       },
     }, drafts.get(s.key) ?? ''),
+    manual && h('span', { class: 'reply-hint' }, 'Copies one line. Check the terminal prompt, then paste and send it yourself.'),
     h('div', { class: 'reply-row' },
       status
         ? h('span', { class: `reply-status${status.error ? ' error' : ''}` }, status.text)
-        : h('span', { class: 'reply-hint' }, keyText('Ctrl+Enter to send')),
-      h('button', { class: 'btn primary-sm', onclick: send }, 'Send')));
+        : h('span', { class: 'reply-hint' }, keyText(manual ? 'Ctrl+Enter to copy' : 'Ctrl+Enter to send')),
+      h('button', { class: 'btn primary-sm', disabled: busy, onclick: send }, manual ? 'Copy & open terminal' : 'Send')));
 }
 
 // ---------- Merge: make finished agents obvious ----------
@@ -1018,12 +1057,25 @@ async function finishSession(s) {
   if (result) select(null); // it's gone from the list once Claude Code forgets it
 }
 
+async function requestStop(s) {
+  if (s.capabilities.stop) return stopSession(s);
+  const go = await showModal({
+    icon: '■', title: 'How to stop work in ' + providerName(s.tool),
+    body: 'Use the stop or interrupt control in the terminal. Opening the terminal does not send a command. Closing the tab may leave work running.',
+    actions: [{ label: 'Cancel', value: null }, { label: 'Go to terminal', value: true }],
+  });
+  const current = findSession(s.key)?.s;
+  if (go && current) openAgent(current);
+}
+
 async function stopSession(s) {
   return showModal({
     icon: '■',
     color: '#f87171',
     title: `Stop “${s.name}”?`,
-    body: 'It stops right away and its terminal closes. Nothing is lost: its conversation and its changes stay in its own copy of the project. Afterwards use “Review & merge” to keep its work or throw it away.',
+    body: s.worktree
+      ? 'This stops the background agent and closes its terminal. Its worktree stays available for review.'
+      : 'This stops the background agent and closes its terminal. Changes in the project folder stay on disk.',
     actions: [
       { label: 'Cancel', kind: 'btn', value: null },
       { label: 'Stop it', kind: 'danger', busyLabel: 'Stopping…', run: () => window.buddy.stop(s.key) },
@@ -1110,7 +1162,7 @@ window.buddy.onCloseRequested(async ({ shells = 0, claudes = 0, codexes = 0, uns
     body: [shells === 0 ? '' : claudes > 0
       ? `Claude Code is running in ${claudes === 1 ? 'one of your terminals' : `${claudes} of your terminals`}. Closing ends ${claudes === 1 ? 'it' : 'them'}. To keep ${claudes === 1 ? 'it' : 'them'} going, cancel and use “Keep running after I close” above the terminal first. Background agents keep running either way.`
       : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops${codexes > 0 ? ', unless it runs independently' : ''}. Background Claude agents keep running.`,
-    codexes > 0 ? 'Codex may continue in the background. Select its session in the sidebar to reconnect.' : '',
+    codexes > 0 ? 'Closing disconnects Codex. Work may stop unless its background service is running. Reopen a listed session from the sidebar.' : '',
     lost],
     actions: [
       { label: 'Cancel', kind: 'btn', value: null },
@@ -1157,7 +1209,14 @@ if (IS_MAC) {
   // The tooltips written into index.html name Ctrl keys.
   for (const el of document.querySelectorAll('[title*="Ctrl+"]')) el.title = keyText(el.title);
 }
-$('term-bg').addEventListener('click', moveActiveToBackground);
+$('term-bg').addEventListener('click', () => moveToBackground(activeTabInfo(), inShell[activeTab]?.key));
+$('term-reopen').addEventListener('click', async () => {
+  const old = activeTabInfo();
+  const s = tabSession(old);
+  if (!old?.ended || !s || !reopens(s)) return;
+  await openAgent(s);
+  if (openSessionTab(s)) removeTab(old.id);
+});
 window.buddy.onShellSessions((map) => {
   inShell = map ?? {};
   render();

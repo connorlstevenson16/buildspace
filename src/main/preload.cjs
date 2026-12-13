@@ -50,7 +50,7 @@ contextBridge.exposeInMainWorld('buddy', {
   setUnsavedCount: (n) => ipcRenderer.send('files:unsaved', n),
 
   openShell: (projectId) => ipcRenderer.invoke('shell:open', projectId),
-  moveToBackground: (termId) => ipcRenderer.invoke('shell:to-background', termId),
+  moveToBackground: (termId, key) => ipcRenderer.invoke('shell:to-background', termId, key),
   onShellSessions: (cb) => subscribe('shell:sessions', cb),
   onCloseRequested: (cb) => subscribe('app:close-requested', cb),
   confirmClose: () => ipcRenderer.invoke('app:confirm-close'),

@@ -1,3 +1,4 @@
+import { openSession } from './open-session.js';
 import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
 import { transitions, sessionStates, describe, shouldAlert } from './notify.js';
@@ -217,9 +218,10 @@ function createWindow() {
     // Plain terminals die with the window, and unsaved edits would be lost: ask in the page first
     // (never a native dialog).
     const shells = terminals?.shellCount() ?? 0;
-    if (!closeConfirmed && (shells > 0 || unsavedFiles > 0)) {
+    const resumed = terminals?.resumeCount() ?? 0;
+    if (!closeConfirmed && (shells > 0 || resumed > 0 || unsavedFiles > 0)) {
       e.preventDefault();
-      send('app:close-requested', { shells, claudes: shellClaudeNow.size, codexes: shellCodexNow.size, unsaved: unsavedFiles });
+      send('app:close-requested', { shells, claudes: shellClaudeNow.size, codexes: shellCodexNow.size + resumed, unsaved: unsavedFiles });
       return;
     }
     db.putSetting('window.bounds', win.getNormalBounds());
@@ -430,10 +432,10 @@ function registerIpc() {
   });
   // Move to background: the `claude` running in a plain terminal ends there and continues as a
   // background agent under the same id (SPIKE.md #11), so it outlives the app. Always manual mode.
-  ipcMain.handle('shell:to-background', async (_e, termId) => {
+  ipcMain.handle('shell:to-background', async (_e, termId, key) => {
     const id = Number(termId);
     const s = shellClaudeNow.get(id);
-    if (!s || !sessionCapabilities(s).background) return { ok: false, error: 'No Claude Code session is running in this terminal.' };
+    if (!s || s.key !== key || !sessionCapabilities(s).background || !terminals.pidOf(id)) return { ok: false, error: 'No Claude Code session is running in this terminal.' };
     if (!db.listProjects().some((p) => matchProject(s.cwd, [p]))) return { ok: false, error: 'That session isn’t in one of your projects.' };
     log(`moving ${s.key} (pid ${s.pid}) from terminal ${id} to the background`);
     // Ask it to quit the normal way first (Ctrl+C twice), then make sure.
@@ -447,18 +449,20 @@ function registerIpc() {
       for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
     }
     if (processAlive(s.pid)) return { ok: false, error: 'It didn’t stop, so nothing was changed. Try typing /exit in the terminal first.' };
+    let moved;
     try {
-      const moved = await adapter.resumeInBackground(s.key, s.cwd);
+      moved = await adapter.resumeInBackground(s.key, s.cwd);
       log(`moved to the background as ${moved.shortId}`);
       shellClaudeNow.delete(id);
       // `--bg --resume` names it by its id; keep the name it had (unless you already renamed it).
       if (s.name && !db.displayName(s.key)) db.setDisplayName(s.key, cleanDisplayName(s.name));
       monitor.poll().catch(() => {});
       const spec = await adapter.attachSpec({ shortId: moved.shortId, cwd: s.cwd });
-      const attachId = terminals.open(spec, { label: `attach ${moved.shortId}`, shortId: moved.shortId });
+      const attachId = terminals.open(spec, { label: `attach ${moved.shortId}`, shortId: moved.shortId, replaceShellId: id });
       return { ok: true, shortId: moved.shortId, name: db.displayName(s.key) ?? moved.shortId, termId: attachId };
     } catch (err) {
       log(`move to background failed: ${errText(err)}`);
+      if (moved) return { ok: false, error: 'The background session started but its tab could not open. Cancel and select the session in the sidebar.' };
       return { ok: false, error: `${errText(err)}\n\nThe conversation is saved: run \`claude --resume\` in the terminal to pick it up.` };
     }
   });
@@ -507,35 +511,12 @@ function registerIpc() {
   });
 
   ipcMain.handle('term:open', async (_e, key) => {
-    const found = monitor.findSession(String(key));
-    if (!found) return { ok: false, error: 'That session is no longer running here.' };
-    if (found.capabilities.resume) return openCodexTab(found.session);
-    if (!found.capabilities.attach) return { ok: false, error: 'This session cannot be attached here.' };
-    const spec = await adapter.attachSpec(found.session);
-    if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
-    const existing = terminals.findBySession(found.session.shortId); // already open in a tab: just switch to it
-    if (existing) return { ok: true, termId: existing.id, existing: true };
     try {
-      return { ok: true, termId: terminals.open(spec, { label: `attach ${found.session.shortId}`, shortId: found.session.shortId }) };
+      return await openSession(String(key), { monitor, terminals, adapter, folderExists: existsSync });
     } catch (err) {
       return { ok: false, error: errText(err) };
     }
   });
-  // A Codex session whose terminal you closed: `codex resume <id>` in a new tab. Only for sessions in
-  // one of your projects, in a folder that still exists. You use Codex there yourself; nothing is typed.
-  async function openCodexTab(session) {
-    const existing = terminals.findByKey(session.key);
-    if (existing) return { ok: true, termId: existing.id, existing: true };
-    if (!db.listProjects().some((p) => matchProject(session.cwd, [p]))) return { ok: false, error: 'That Codex session isn’t in one of your projects.' };
-    if (!existsSync(session.cwd)) return { ok: false, error: `Its folder is gone: ${session.cwd}` };
-    const spec = await adapter.attachSpec(session);
-    if (!spec) return { ok: false, error: 'This Codex session can’t be reopened from here.' };
-    try {
-      return { ok: true, termId: terminals.open(spec, { label: `codex resume ${session.resumeId}`, key: session.key }) };
-    } catch (err) {
-      return { ok: false, error: errText(err) };
-    }
-  }
   ipcMain.on('term:input', (_e, id, data) => terminals.write(id, data));
   ipcMain.on('term:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
   ipcMain.handle('term:close', (_e, id) => {
@@ -554,14 +535,18 @@ function registerIpc() {
       return { ok: false, error: 'It’s asking for permission. Review that in the terminal so you can see exactly what it wants to do.' };
     }
     if (!found.capabilities.reply) return { ok: false, error: 'Quick reply is unavailable. Use the terminal instead.' };
-    const spec = await adapter.attachSpec(found.session);
-    if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
+    const stillAllowed = () => {
+      const current = monitor.findSession(found.session.key);
+      return current?.capabilities.reply && current.session.shortId === found.session.shortId;
+    };
     try {
+      const spec = await adapter.attachSpec(found.session);
+      if (!spec || !stillAllowed()) return { ok: false, error: 'Open the terminal to reply.' };
       const tab = terminals.findBySession(found.session.shortId);
       if (tab) {
-        terminals.typeInto(tab.id, msg); // already open in a tab: type straight into it
+        await terminals.typeInto(tab.id, msg, stillAllowed); // already open in a tab: type straight into it
       } else {
-        await terminals.sendOnce(spec, msg);
+        await terminals.sendOnce(spec, msg, stillAllowed);
       }
       db.setReviewed(found.session.key, false);
       monitor.poll().catch(() => {});
@@ -576,8 +561,8 @@ function registerIpc() {
     if (!found) return { ok: false, error: 'That session is no longer running here.' };
     if (!found.capabilities.stop) return { ok: false, error: 'This session cannot be stopped here.' };
     try {
-      terminals.closeForSession(found.session.shortId);
       await adapter.stop(found.session);
+      terminals.closeForSession(found.session.shortId);
       monitor.poll().catch(() => {});
       return { ok: true };
     } catch (err) {

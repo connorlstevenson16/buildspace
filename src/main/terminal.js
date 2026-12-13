@@ -24,15 +24,18 @@ export function createTerminalHost({ send, log = () => {} }) {
   // Opens a new tab running `spec`. Returns its id. If there are too many, the oldest agent view
   // is closed (the agent keeps running). Plain terminals are never closed for room: if every tab
   // is one, this throws (code TOO_MANY).
-  function open(spec, { label, shortId = null, key = null, kind = 'attach', onExit } = {}) {
-    const { tab, evicted, full } = registry.add({ label, shortId, key, cwd: spec.cwd ?? null, kind });
+  function open(spec, { label, shortId = null, key = null, kind = 'attach', replaceShellId = null, onExit } = {}) {
+    let proc;
+    const { tab, evicted, full, replaced } = registry.add({ label, shortId, key, cwd: spec.cwd ?? null, kind, replaceShellId }, () => {
+      proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
+    });
     if (full) throw Object.assign(new Error('All terminal tabs are in use. Close one first.'), { code: 'TOO_MANY' });
+    if (replaced != null) close(replaced, { alreadyRemoved: true });
     if (evicted) {
       log(`terminal ${evicted.id} closed (tab limit)`);
       close(evicted.id, { alreadyRemoved: true });
       send('term:evicted', { id: evicted.id });
     }
-    const proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
     procs.set(tab.id, proc);
     proc.onData((data) => procs.get(tab.id) === proc && send('term:data', { id: tab.id, data }));
     proc.onExit(({ exitCode }) => {
@@ -95,38 +98,33 @@ export function createTerminalHost({ send, log = () => {} }) {
     }
   }
 
-  function typeInto(id, text) {
+  async function typeInto(id, text, stillAllowed) {
     const proc = procs.get(id);
-    if (!proc) return false;
+    if (!proc || !stillAllowed()) throw new Error('The session changed. Check the terminal.');
     proc.write(oneLine(text));
-    setTimeout(() => procs.get(id) === proc && proc.write('\r'), 300);
-    return true;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    if (procs.get(id) !== proc || !stillAllowed()) throw new Error('Check the terminal before submitting your message.');
+    proc.write('\r');
   }
 
   // Types a message into a session through a short-lived hidden attach, then detaches.
   // Used by the quick-reply box when no tab is open for that agent. Never for permission prompts.
-  function sendOnce(spec, text, { settleMs = 3500 } = {}) {
-    return new Promise((resolve, reject) => {
-      let proc;
-      try {
-        proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
-      } catch (err) {
-        return reject(err);
-      }
-      let exited = false;
-      proc.onExit(() => (exited = true));
-      setTimeout(() => {
-        if (exited) return reject(new Error('Could not open the session to send your reply.'));
-        proc.write(oneLine(text));
-        setTimeout(() => {
-          proc.write('\r');
-          setTimeout(() => {
-            kill(proc);
-            resolve();
-          }, 1200);
-        }, 400);
-      }, settleMs);
-    });
+  async function sendOnce(spec, text, stillAllowed) {
+    let exited = false;
+    const proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
+    proc.onExit(() => (exited = true));
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    try {
+      await wait(3500);
+      if (exited || !stillAllowed()) throw new Error('The session changed. Open the terminal to reply.');
+      proc.write(oneLine(text));
+      await wait(400);
+      if (exited || !stillAllowed()) throw new Error('Check the terminal before submitting your message.');
+      proc.write('\r');
+      await wait(1200);
+    } finally {
+      if (!exited) kill(proc);
+    }
   }
 
   return {
@@ -143,6 +141,7 @@ export function createTerminalHost({ send, log = () => {} }) {
     findBySession: (shortId) => registry.findBySession(shortId),
     findByKey: (key) => registry.findByKey(key),
     shellCount: () => registry.shellCount(),
+    resumeCount: () => registry.resumeCount(),
     list: () => registry.list(),
   };
 }

@@ -117,9 +117,16 @@ Claude Code and Codex sessions show the task name above the provider and status.
 
 **Needs permission** means you should review a request in the terminal. **Ready for review** means the task has finished. Mark it reviewed to clear the amber indicator.
 
+### Continuing work
+
+- **Hide** leaves tabs running while BuildSpace is open. **Hide instead** is also available when closing the active terminal. Closing a plain terminal ends the programs it hosts. A resumed Codex session may continue through its own background service. BuildSpace asks before closing these tabs or quitting with them open.
+- **Reopen session** reconnects an ended view when the session is still listed and supports reconnecting. BuildSpace reuses an existing tab when possible. Plain and resumed terminals are protected from automatic eviction.
+- **Copy & open terminal** puts a one-line draft on your clipboard for interactive Claude Code and Codex sessions. Check the prompt before pasting and submitting. Drafts are in memory until you quit. A managed Claude background session can instead offer **Send**. Permission requests must be handled in the terminal.
+- **Stop in terminal** takes you to the CLI to interrupt the work yourself. For a managed Claude background agent, **Stop** asks for confirmation and then stops the agent. **Keep running after I close** transfers an eligible Claude session to the background after confirmation.
+
 ## Optional: Codex session tracking
 
-Run `codex` in a project terminal to see its star, current activity, latest reply and completion alerts. BuildSpace reads local session files. Clicking a session whose tab was closed opens `codex resume <id>` in a visible terminal. BuildSpace never reads your login file. Quick reply, stop and merge are unavailable for Codex.
+Run `codex` in a project terminal to see its star, current activity, latest reply and completion alerts. BuildSpace reads local session files. Clicking a session whose tab was closed opens `codex resume <id>` in a visible terminal. BuildSpace never reads your login file. BuildSpace cannot send messages directly to Codex, stop it or merge its work.
 
 ### Optional Codex hooks (experimental)
 
