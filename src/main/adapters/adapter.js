@@ -1,5 +1,5 @@
-// The contract every coding-agent adapter implements. Claude Code is the full one; Codex is
-// watch-only (it lists sessions and reads them, nothing else). combined.js puts them behind one.
+// combined.js tags listed sessions with their provider. session-capabilities.js
+// derives the allowed actions for each snapshot and main-process operation.
 // The rest of the app (monitor, UI) only ever talks to this shape, never to a CLI directly.
 //
 // interface Adapter {

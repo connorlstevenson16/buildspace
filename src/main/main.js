@@ -1,3 +1,4 @@
+import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
 import { transitions, sessionStates, describe, shouldAlert } from './notify.js';
 import { removeStrayShortcuts } from './stray-shortcut.js';
@@ -111,7 +112,7 @@ async function refreshShellSessions(sessions) {
   // The page only needs to know which tabs have one, which tool, and its name and activity.
   const forPage = {};
   for (const [tool, map] of [['claude', shellClaudeNow], ['codex', shellCodexNow]]) {
-    for (const [id, s] of map) forPage[id] ??= { key: s.key, name: s.name, activity: s.activity, tool };
+    for (const [id, s] of map) forPage[id] ??= { key: s.key, name: s.name, activity: s.activity, tool, background: sessionCapabilities(s).background };
   }
   const json = JSON.stringify(forPage);
   if (json !== shellSessionsJson) {
@@ -325,6 +326,7 @@ function registerIpc() {
     await monitor.refresh();
   });
   ipcMain.handle('session:reviewed', async (_e, key, reviewed) => {
+    if (!monitor.findSession(String(key))?.capabilities.review) return;
     db.setReviewed(String(key), Boolean(reviewed));
     await monitor.refresh();
   });
@@ -431,7 +433,7 @@ function registerIpc() {
   ipcMain.handle('shell:to-background', async (_e, termId) => {
     const id = Number(termId);
     const s = shellClaudeNow.get(id);
-    if (!s) return { ok: false, error: 'No Claude Code session is running in this terminal.' };
+    if (!s || !sessionCapabilities(s).background) return { ok: false, error: 'No Claude Code session is running in this terminal.' };
     if (!db.listProjects().some((p) => matchProject(s.cwd, [p]))) return { ok: false, error: 'That session isn’t in one of your projects.' };
     log(`moving ${s.key} (pid ${s.pid}) from terminal ${id} to the background`);
     // Ask it to quit the normal way first (Ctrl+C twice), then make sure.
@@ -507,7 +509,8 @@ function registerIpc() {
   ipcMain.handle('term:open', async (_e, key) => {
     const found = monitor.findSession(String(key));
     if (!found) return { ok: false, error: 'That session is no longer running here.' };
-    if (found.session.tool === 'codex') return openCodexTab(found.session);
+    if (found.capabilities.resume) return openCodexTab(found.session);
+    if (!found.capabilities.attach) return { ok: false, error: 'This session cannot be attached here.' };
     const spec = await adapter.attachSpec(found.session);
     if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
     const existing = terminals.findBySession(found.session.shortId); // already open in a tab: just switch to it
@@ -550,6 +553,7 @@ function registerIpc() {
     if (found.session.waitingFor === 'permission prompt') {
       return { ok: false, error: 'It’s asking for permission. Review that in the terminal so you can see exactly what it wants to do.' };
     }
+    if (!found.capabilities.reply) return { ok: false, error: 'Quick reply is unavailable. Use the terminal instead.' };
     const spec = await adapter.attachSpec(found.session);
     if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
     try {
@@ -570,6 +574,7 @@ function registerIpc() {
   ipcMain.handle('session:stop', async (_e, key) => {
     const found = monitor.findSession(String(key));
     if (!found) return { ok: false, error: 'That session is no longer running here.' };
+    if (!found.capabilities.stop) return { ok: false, error: 'This session cannot be stopped here.' };
     try {
       terminals.closeForSession(found.session.shortId);
       await adapter.stop(found.session);
@@ -583,7 +588,7 @@ function registerIpc() {
   // ---- Finish a completed agent: review → merge / discard (each confirmed in the app first) ----
   async function finishTarget(key) {
     const found = monitor.findSession(String(key));
-    if (!found) return null;
+    if (!found?.capabilities.inspectChanges) return null;
     const wt = resolveWorktree(found.session, found.project, found.rememberedWorktree);
     return { ...found, wt };
   }
@@ -614,7 +619,7 @@ function registerIpc() {
   // Pop out: the same attach, in a real Windows Terminal window (Terminal.app on a Mac).
   ipcMain.handle('term:popout', async (_e, key) => {
     const found = monitor.findSession(String(key));
-    if (!found) return { ok: false, error: 'That session is no longer running here.' };
+    if (!found?.capabilities.attach) return { ok: false, error: 'That session is no longer running here.' };
     const spec = await adapter.attachSpec(found.session);
     if (!spec) return { ok: false, error: 'This session lives in its own terminal window.' };
     terminals.closeForSession(found.session.shortId); // it moves to the other window

@@ -13,7 +13,7 @@ export function createShellClaudeWatch({ lookupParents = processParents, log = (
   // sessions: adapter.list() output. shells: [{ id, pid }] for open plain-terminal tabs.
   // → Map<tabId, session> for tabs that have a Claude Code session running in them.
   async function update(sessions, shells) {
-    const interactive = sessions.filter((s) => s.kind === 'interactive' && s.pid != null);
+    const interactive = sessions.filter((s) => (s.tool ?? 'claude-code') === 'claude-code' && s.kind === 'interactive' && s.pid != null);
     const unknown = interactive.map((s) => s.pid).filter((pid) => !parentOf.has(pid));
     if (unknown.length && !busy) {
       busy = true;

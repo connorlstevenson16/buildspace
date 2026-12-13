@@ -113,5 +113,5 @@ test('other Claude Code failures are still reported', async () => {
     onSnapshot: (s) => snaps.push(s),
   });
   await mon.poll();
-  assert.match(snaps.at(-1).error, /Could not read Claude Code sessions/);
+  assert.match(snaps.at(-1).error, /Could not read sessions/);
 });

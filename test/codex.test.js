@@ -168,8 +168,13 @@ test('combined: Codex sessions still show when Claude Code is not installed', as
   assert.equal(await all.stop({ key: 'c1' }), 'stopped');
   await assert.rejects(() => all.stop({ key: 'codex-1', tool: 'codex' }));
 
-  // A broken watcher never hides Claude Code's sessions; a real Claude Code error is still reported.
+  // The monitor can show partial results. Worktree operations need complete results.
   const broken = { id: 'codex', list: async () => { throw new Error('boom'); } };
-  assert.deepEqual((await combineAdapters(present, [broken]).list()).map((s) => s.key), ['c1']);
-  await assert.rejects(() => combineAdapters({ ...missing, list: async () => { throw new Error('bad json'); } }, [codex]).list(), /bad json/);
+  const partial = combineAdapters(present, [broken]);
+  assert.deepEqual((await partial.pollProviders()).sessions.map((s) => s.key), ['c1']);
+  await assert.rejects(() => partial.list(), /Codex sessions/);
+  const failed = combineAdapters({ ...missing, list: () => { throw new Error('bad json'); } }, [codex]);
+  assert.deepEqual((await failed.pollProviders()).sessions.map((s) => s.key), ['codex-1']);
+  await assert.rejects(() => failed.list(), /Claude Code sessions/);
+  await assert.rejects(() => all.stop({ tool: 'unknown' }), /Unknown session provider/);
 });

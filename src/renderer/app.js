@@ -14,6 +14,7 @@ const STATE_LABEL = {
   working: 'Working',
   'needs-you': 'Needs you',
   idle: 'Idle',
+  unknown: 'Status unknown',
   done: 'Done',
   failed: 'Failed',
   stopped: 'Stopped',
@@ -283,7 +284,7 @@ function renderTabs() {
   $('files-terms').hidden = !tabs.length;
   const tabEl = (t) => {
     const s = tabSession(t);
-    const state = t.ended ? 'stopped' : t.kind === 'shell' ? 'shell' : s?.appState ?? (t.kind === 'trust' ? 'needs-you' : 'working');
+    const state = t.ended ? 'stopped' : t.kind === 'shell' ? 'shell' : s?.appState ?? (t.kind === 'trust' ? 'needs-you' : 'unknown');
     return h('div', {
       class: `term-tab${t.id === activeTab ? ' active' : ''}${t.ended ? ' ended' : ''}`,
       title: t.ended ? 'This view has closed' : s?.summary ?? t.name,
@@ -315,9 +316,9 @@ function renderTabs() {
     : t.ended ? 'This view has closed — close the tab or reopen it from the agent'
     : t.kind === 'codex' ? 'Codex · reopened with codex resume · closing this tab doesn’t stop it'
     : s?.worktree ? `worktree ${s.worktree}` : s ? 'Background agent · project folder' : 'starting…';
-  $('term-popout').hidden = t?.kind !== 'session' || t.ended;
-  $('term-bg').hidden = !(t?.kind === 'shell' && !t.ended && inShell[t.id]?.tool === 'claude');
-  $('term-end').hidden = t?.kind !== 'session' || !s?.alive;
+  $('term-popout').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.attach;
+  $('term-bg').hidden = !(t?.kind === 'shell' && !t.ended && inShell[t.id]?.background);
+  $('term-end').hidden = t?.kind !== 'session' || !s?.capabilities.stop;
   $('term-chip').hidden = sheetOpen || !tabs.length;
   $('term-chip-count').textContent = String(tabs.length);
   markCurrentAgent();
@@ -374,7 +375,7 @@ async function openTerminalFor(key) {
   if (res.existing && tabs.some((t) => t.id === res.termId)) {
     activateTab(res.termId);
     showSheet();
-  } else if (found.s.tool === 'codex') {
+  } else if (found.s.capabilities.resume) {
     openTab({ kind: 'codex', key: found.s.key, name: found.s.name, projectId: found.p.id }, res.termId);
   } else {
     openTab({ kind: 'session', shortId: found.s.shortId, name: found.s.name, projectId: found.p.id }, res.termId);
@@ -426,7 +427,7 @@ let renaming = null; // session key whose name is being edited in the sidebar
 // Clicking an agent jumps to its terminal, like the tabs above the terminal. A Codex session whose
 // terminal was closed opens again in a new tab (`codex resume`). Agents without one (started in their
 // own window) and stopped ones (attaching would wake them up) show details instead.
-const reopens = (s) => s.tool === 'codex' || (s.shortId && s.rawState !== 'stopped');
+const reopens = (s) => s.capabilities.resume || s.capabilities.attach;
 function openAgent(s) {
   const host = hostTab(s);
   if (host) {
@@ -825,9 +826,7 @@ function renderPanel() {
   const steps = s.steps.slice(-15);
   const waitingLive = s.appState === 'needs-you' && s.rawState !== 'done';
   const permission = s.waitingFor === 'permission prompt';
-  // Stoppable whenever its process is still alive — working, waiting, idle, or finished-but-open.
-  const running = s.alive && s.rawState !== 'stopped';
-  const canReply = Boolean(s.shortId) && !permission && (s.rawState === 'done' || s.appState === 'idle' || waitingLive);
+  const canOpen = Boolean(hostTab(s)) || reopens(s);
 
   // Keep what you're typing (and the caret) across live re-renders.
   const active = document.activeElement;
@@ -850,23 +849,23 @@ function renderPanel() {
 
     canMerge(s) && mergeCallout(s),
 
-    permission && s.shortId && h('div', { class: 'p-note' },
+    permission && canOpen && h('div', { class: 'p-note' },
       'It’s asking permission to do something. Review it in the terminal so you can see exactly what it wants — nothing is approved automatically.'),
-    waitingLive && !s.shortId && h('div', { class: 'p-note' }, 'It’s waiting on you in its own terminal window.'),
+    waitingLive && !canOpen && h('div', { class: 'p-note' }, 'It’s waiting on you in its own terminal window.'),
 
     h('div', { class: 'p-actions' },
-      permission && s.shortId && h('button', { class: 'btn warn', onclick: () => openTerminalFor(s.key) }, 'Review in terminal'),
-      s.rawState === 'done' &&
+      permission && canOpen && h('button', { class: 'btn warn', onclick: () => openAgent(s) }, 'Review in terminal'),
+      s.capabilities.review &&
         h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed) },
           s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
-      !permission && (s.shortId || hostTab(s) || s.tool === 'codex'
-        ? h('button', { class: 'btn', title: s.tool === 'codex' && !hostTab(s) ? 'Opens it in a new tab with codex resume' : null, onclick: () => (hostTab(s) ? openAgent(s) : openTerminalFor(s.key)) }, 'Open terminal')
+      !permission && (canOpen
+        ? h('button', { class: 'btn', title: s.capabilities.resume && !hostTab(s) ? 'Opens it in a new tab with codex resume' : null, onclick: () => openAgent(s) }, 'Open terminal')
         : h('button', { class: 'btn', disabled: true, title: 'You started this session in its own terminal window — switch to that window to use it.' }, 'Open terminal')),
       s.worktree && h('button', { class: 'btn', title: 'See the files in this agent’s own copy of the project', onclick: () => filesView.show(found.p.id, s.key) }, 'Browse its files'),
-      running && s.shortId && h('button', { class: 'btn', onclick: () => stopSession(s) }, 'Stop')),
+      s.capabilities.stop && h('button', { class: 'btn', onclick: () => stopSession(s) }, 'Stop')),
 
     s.lastText && lastReply(s),
-    canReply && replyBox(s),
+    s.capabilities.reply && replyBox(s),
 
     s.prompt && h('div', { class: 'p-section' }, h('h3', {}, 'Task'), h('div', { class: 'p-task' }, s.prompt)),
 
@@ -942,7 +941,7 @@ function mergeChipText(s) {
 
 // Background agents that finished and still have a working copy (worktree) to merge or clean up.
 const canMerge = (s) => {
-  if (!['done', 'stopped'].includes(s.rawState) || !s.shortId) {
+  if (!s.capabilities.inspectChanges) {
     mergeInfo.delete(s.key); // it's working again: re-check its changes next time it finishes
     return false;
   }

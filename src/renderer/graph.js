@@ -7,6 +7,7 @@ export const STATE_COLORS = {
   working: '#4ade80',
   'needs-you': '#fbbf24',
   idle: '#6b7280',
+  unknown: '#94a3b8',
   done: '#4ade80',
   failed: '#f87171',
   stopped: '#4b5563',

@@ -1,3 +1,4 @@
+import { sessionCapabilities } from './session-capabilities.js';
 // Polls the adapter, matches sessions to projects, derives app states,
 // and hands a complete snapshot to the window whenever anything visible changes.
 import { matchProject, deriveState, summarizeCounts, worktreeName } from './state.js';
@@ -12,24 +13,25 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
   let stopped = false;
   let lastError = null;
   let latestSessions = [];
-  let noClaudeLogged = false;
+  let missingLogged = false;
 
   async function tick() {
     try {
-      latestSessions = await adapter.list();
-      lastError = null;
+      const result = adapter.pollProviders
+        ? await adapter.pollProviders()
+        : { sessions: await adapter.list(), errors: [] };
+      latestSessions = result.sessions;
+      lastError = result.errors.join(' ') || null;
       onSessions?.(latestSessions);
       if (ignore) latestSessions = latestSessions.filter((s) => !ignore(s));
     } catch (err) {
-      // No Claude Code on this PC is normal: BuildSpace works as a terminal workspace without it.
-      // It just has no sessions to show, and nothing is reported as an error.
       if (/ENOENT|not recognized/i.test(String(err?.message))) {
-        if (!noClaudeLogged) log('Claude Code not found; showing no sessions (that’s fine)');
-        noClaudeLogged = true;
+        if (!missingLogged) log('Optional session provider not found');
+        missingLogged = true;
         latestSessions = [];
         lastError = null;
       } else {
-        lastError = `Could not read Claude Code sessions: ${err?.message ?? err}`;
+        lastError = `Could not read sessions: ${err?.message ?? err}`;
         log(lastError);
       }
     }
@@ -51,21 +53,29 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
       m.prevRaw = s.state;
       if (worktreeName(s.cwd)) m.worktree = s.cwd; // remembered: a stopped session reports the repo root instead
 
+      const capabilities = sessionCapabilities(s);
       const { appState, reason } = deriveState(s, { reviewed: db.isReviewed(s.key) });
       let transcript = null;
       let subagents = [];
       try {
         transcript = await adapter.readTranscript(s);
-        subagents = await adapter.listSubagents(s);
       } catch (err) {
         log(`transcript read failed for ${s.key}: ${err?.message ?? err}`);
       }
 
-      const files = fileCount(s, project, m);
+      if (capabilities.helpers) {
+        try {
+          subagents = await adapter.listSubagents(s);
+        } catch (err) {
+          log(`helper read failed for ${s.key}: ${err?.message ?? err}`);
+        }
+      }
+      const files = fileCount(s, project, m, capabilities);
       const ownName = s.name ?? worktreeName(s.cwd) ?? clip(transcript?.prompt, 40) ?? s.shortId ?? 'Session';
 
       byProject.get(project.id).push({
         key: s.key,
+        capabilities,
         shortId: s.shortId,
         kind: s.kind,
         tool: s.tool ?? 'claude-code', // which CLI it belongs to
@@ -104,9 +114,8 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
     }
   }
 
-  function fileCount(s, project, m) {
-    const finished = s.state === 'done' || s.state === 'stopped';
-    if (!finished || !changedFiles || !s.shortId) {
+  function fileCount(s, project, m, capabilities) {
+    if (!capabilities.inspectChanges || !changedFiles) {
       m.filesFor = null; // working again: recount next time it finishes
       return null;
     }
@@ -150,7 +159,7 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
       const s = latestSessions.find((x) => x.key === key);
       if (!s) return null;
       const project = matchProject(s.cwd, db.listProjects());
-      return project ? { session: s, project, rememberedWorktree: mem.get(key)?.worktree ?? null } : null;
+      return project ? { session: s, capabilities: sessionCapabilities(s), project, rememberedWorktree: mem.get(key)?.worktree ?? null } : null;
     },
   };
 }

@@ -212,6 +212,7 @@ button.link:hover { background: #ff4d6d14; }
 /* State colours shared by mini dots, pills, legend */
 .working { --c: var(--working); }
 .needs-you { --c: var(--needs); }
+.unknown { --c: #94a3b8; }
 .idle { --c: var(--idle); }
 .done { --c: #4ade8066; }
 .failed { --c: var(--failed); }

@@ -29,7 +29,7 @@ export function worktreeName(cwd) {
   return m ? m[1] : null;
 }
 
-// App states: 'working' | 'needs-you' | 'idle' | 'done' | 'failed' | 'stopped'
+// App states: 'working' | 'needs-you' | 'idle' | 'done' | 'failed' | 'stopped' | 'unknown'
 // Returns { appState, reason } where reason is a short raw-status fallback text.
 export function deriveState(s, { reviewed = false } = {}) {
   if (s.state === 'failed') return { appState: 'failed', reason: 'Failed' };
@@ -44,17 +44,19 @@ export function deriveState(s, { reviewed = false } = {}) {
   }
   // state 'working' (background) or no state at all (interactive session)
   if (s.activity === 'idle') return { appState: 'idle', reason: 'Idle' };
+  if (s.state !== 'working' && s.activity !== 'busy') return { appState: 'unknown', reason: 'Status unknown' };
   return { appState: 'working', reason: 'Working' };
 }
 
 export function summarizeCounts(appStates) {
-  const c = { working: 0, 'needs-you': 0, idle: 0, done: 0, failed: 0, stopped: 0 };
+  const c = { working: 0, 'needs-you': 0, idle: 0, done: 0, failed: 0, stopped: 0, unknown: 0 };
   for (const s of appStates) if (s in c) c[s]++;
   const parts = [];
   if (c.working) parts.push(`${c.working} working`);
   if (c['needs-you']) parts.push(`${c['needs-you']} needs you`);
   if (c.failed) parts.push(`${c.failed} failed`);
   if (c.idle) parts.push(`${c.idle} idle`);
+  if (c.unknown) parts.push(c.unknown + ' unknown');
   if (c.done) parts.push(`${c.done} done`);
   return { counts: c, line: parts.length ? parts.join(', ') : 'No agents' };
 }

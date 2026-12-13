@@ -1,24 +1,44 @@
-// One adapter in front of several tools. The primary (Claude Code) keeps every ability it has;
-// watch-only adapters (Codex) just add their sessions to the list. Each session carries `tool`,
-// and calls about a session go to the adapter that listed it.
-export function combineAdapters(primary, watchers = [], { log = () => {} } = {}) {
-  const byId = new Map(watchers.map((w) => [w.id, w]));
-  const ownerOf = (session) => byId.get(session?.tool) ?? primary;
-  const route = (method) => (session, ...rest) => ownerOf(session)[method](session, ...rest);
+// Session operations route to the provider that listed the session. Legacy
+// launch/trust methods still belong to the default CLI.
+export function combineAdapters(primary, others = [], { log = () => {} } = {}) {
+  const providers = [primary, ...others];
+  const byId = new Map(providers.map((provider) => [provider.id, provider]));
+  const route = (method) => async (session, ...rest) => {
+    const owner = byId.get(session?.tool ?? primary.id);
+    if (!owner) throw new Error('Unknown session provider.');
+    return owner[method](session, ...rest);
+  };
+
+  async function pollProviders() {
+    const results = await Promise.allSettled(providers.map(async (provider) => {
+      const rows = await provider.list();
+      return rows.map((s) => ({ ...s, tool: provider.id }));
+    }));
+    const sessions = [];
+    const errors = [];
+    results.forEach((result, i) => {
+      if (result.status === 'fulfilled') {
+        sessions.push(...result.value);
+        return;
+      }
+      const reason = result.reason;
+      const message = String(reason?.message ?? reason);
+      if (reason?.code === 'ENOENT' || /ENOENT|not recognized/i.test(message)) return;
+      const id = providers[i].id;
+      log(id + ' sessions unreadable: ' + message);
+      errors.push('Could not read ' + (id === 'claude-code' ? 'Claude Code' : id === 'codex' ? 'Codex' : id) + ' sessions.');
+    });
+    return { sessions, errors };
+  }
 
   return {
     ...primary,
+    pollProviders,
     async list() {
-      const [main, ...extra] = await Promise.allSettled([primary.list(), ...watchers.map((w) => w.list())]);
-      const sessions = [];
-      extra.forEach((r, i) => {
-        if (r.status === 'fulfilled') sessions.push(...r.value);
-        else log(`${watchers[i].id} sessions unreadable: ${r.reason?.message ?? r.reason}`);
-      });
-      if (main.status === 'fulfilled') return [...main.value, ...sessions];
-      // The primary tool isn't installed: fine, as long as the others still show.
-      if (/ENOENT|not recognized/i.test(String(main.reason?.message))) return sessions;
-      throw main.reason;
+      // Worktree safety checks must never treat a failed poll as an empty folder.
+      const { sessions, errors } = await pollProviders();
+      if (errors.length) throw new Error(errors.join(' '));
+      return sessions;
     },
     readTranscript: route('readTranscript'),
     listSubagents: route('listSubagents'),

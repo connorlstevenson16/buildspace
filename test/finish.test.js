@@ -30,6 +30,10 @@ test('otherAgentIn: only a different, running agent inside the folder counts', (
   const wt = path.join(os.tmpdir(), 'pb-proj', '.claude', 'worktrees', 'fix-login');
   const me = { key: 'a', name: 'fix-login', cwd: path.dirname(wt), pid: null };
   const live = { key: 'b', name: 'helper', cwd: wt, pid: 4268 };
+  for (const state of ['working', 'blocked']) {
+    const remote = { key: 'codex-b', cwd: wt, pid: null, state };
+    assert.equal(otherAgentIn([me, remote], me, wt), remote);
+  }
   assert.equal(otherAgentIn([me, live], me, wt), live);
   assert.equal(otherAgentIn([me, { ...live, cwd: path.join(wt, 'src') }], me, wt).key, 'b');
   assert.equal(otherAgentIn([me, { ...live, pid: null }], me, wt), null); // stopped
