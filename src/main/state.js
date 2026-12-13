@@ -63,7 +63,7 @@ export function summarizeCounts(appStates) {
   if (c.idle) parts.push(`${c.idle} idle`);
   if (c.unknown) parts.push(c.unknown + ' unknown');
   if (c.done) parts.push(`${c.done} done`);
-  return { counts: c, line: parts.length ? parts.join(', ') : 'No agents' };
+  return { counts: c, line: parts.length ? parts.join(', ') : 'No sessions' };
 }
 
 // A name you typed for an agent: one line, no control characters, at most 60 characters.

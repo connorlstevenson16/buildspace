@@ -15,7 +15,7 @@ Your projects show up as galaxies on one screen, so you can see all of them at a
 - **Git setup for new folders.** If a folder isn't a git repo yet, the app offers to set one up, asking at each step.
 - **Works offline and stays private.** BuildSpace makes no internet connections of its own. Your terminals have normal internet access.
 
-There is also optional [session tracking for Claude Code](#optional-claude-code-session-tracking), if you use that tool.
+BuildSpace also offers optional session tracking for [Claude Code](#optional-claude-code-session-tracking) and [Codex](#optional-codex-session-tracking).
 
 ## What you need
 
@@ -129,6 +129,14 @@ Claude Code and Codex sessions show the task name above the provider and status.
 
 **Needs permission** means you should review a request in the terminal. **Ready for review** means the task has finished. Mark it reviewed to clear the amber indicator.
 
+### Session history
+
+Open **Session history** in the sidebar to search by name, project, workspace, status or session ID. Filter by project or tool. Current sessions include reviewed and stopped sessions hidden from the graph. **Details** opens the session panel. If the terminal is already open, you can go straight to its tab.
+
+BuildSpace keeps the latest 250 session records it has seen per project on this computer. Records include the session ID, provider, provider title or short ID, project, working copy name and activity time. The history table omits prompts, replies and terminal output. A provider title may itself contain task text. Removing a project clears its history records. Provider files and your existing BuildSpace renames and review preferences stay intact.
+
+Older entries appear as **History** and do not generate alerts. Opening history also checks the headers of up to 250 recently modified Codex session files outside the eight-hour monitoring window. **Resume session** rechecks the local file and project before opening Codex. If a provider no longer offers a connection, **Open project** takes you back to the project without starting a CLI.
+
 ### Continuing work
 
 - **Hide** leaves tabs running while BuildSpace is open. **Hide instead** is also available when closing the active terminal. Closing a plain terminal ends the programs it hosts. A resumed Codex session may continue through its own background service. BuildSpace asks before closing these tabs or quitting with them open.
@@ -138,7 +146,7 @@ Claude Code and Codex sessions show the task name above the provider and status.
 
 ## Optional: Codex session tracking
 
-Run `codex` in a project terminal to see its star, current activity, latest reply and completion alerts. BuildSpace reads local session files. Clicking a session whose tab was closed opens `codex resume <id>` in a visible terminal. BuildSpace never reads your login file. BuildSpace cannot send messages directly to Codex, stop it or merge its work.
+Run `codex` in a project terminal to see its star, current activity, latest reply and completion alerts. BuildSpace reads local session files. Clicking a session whose tab was closed opens `codex resume <id>` in a visible terminal. BuildSpace never reads your login file. BuildSpace cannot send messages directly to Codex or stop it. Use a [BuildSpace workspace](#working-in-isolation) to review and merge changes from either tool.
 
 ### Optional Codex hooks (experimental)
 

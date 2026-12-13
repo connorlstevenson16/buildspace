@@ -97,9 +97,9 @@ export async function openSettings({ onChange = () => {} } = {}) {
   seg.append(...segButtons);
 
   const kindToggles = [
-    toggle('alerts.needsYou', 'When an agent needs me', 'Waiting on a question or permission'),
-    toggle('alerts.finished', 'When an agent finishes'),
-    toggle('alerts.failed', 'When an agent fails'),
+    toggle('alerts.needsYou', 'When a session needs me', 'Waiting on a question or permission'),
+    toggle('alerts.finished', 'When a session finishes'),
+    toggle('alerts.failed', 'When a session fails'),
     toggle('alerts.sound', 'Play a sound'),
   ];
   function syncDisabled() {
@@ -122,7 +122,7 @@ export async function openSettings({ onChange = () => {} } = {}) {
       loginToggle()),
     el('section', {},
       el('h3', {}, 'Lists'),
-      toggle('lists.showFinished', 'Show finished agents by default', 'Stopped agents, and finished ones you’ve reviewed')),
+      toggle('lists.showFinished', 'Show finished sessions by default', 'Stopped sessions, and finished ones you’ve reviewed')),
     el('section', {},
       el('h3', {}, 'Your data'),
       el('div', { class: 'set-row static' },

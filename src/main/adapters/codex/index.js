@@ -138,6 +138,48 @@ export function createCodexAdapter({
     }
   }
 
+  // Older sessions stay out of the polling and notification path. Only read a
+  // bounded prefix on demand, and re-read identity before a user asks to resume.
+  const historical = new Map();
+  async function header(file) {
+    let handle;
+    try {
+      if (!(await fsp.lstat(file)).isFile()) return null;
+      handle = await fsp.open(file, 'r');
+      const st = await handle.stat();
+      const buf = Buffer.alloc(Math.min(256 * 1024, st.size));
+      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+      const r = newRollout();
+      for (const line of buf.toString('utf8', 0, bytesRead).split('\n')) {
+        feedLine(r, line);
+        if (r.id) break;
+      }
+      return toSession(r, { name: names.get(r.id), now: st.mtimeMs });
+    } catch { return null; }
+    finally { await handle?.close().catch(() => {}); }
+  }
+
+  async function history() {
+    const older = [...files].filter(([, f]) => now() - f.mtimeMs > RECENT_MS)
+      .sort((a, b) => b[1].mtimeMs - a[1].mtimeMs).slice(0, 250);
+    const rows = [];
+    historical.clear();
+    for (const [file] of older) {
+      const s = await header(file);
+      if (!s || historical.has(s.key)) continue;
+      historical.set(s.key, { file, cwd: s.cwd });
+      rows.push(s);
+    }
+    return rows;
+  }
+
+  async function historicalSession(key) {
+    const entry = historical.get(key);
+    if (!entry || !known.has(entry.file)) return null;
+    const s = await header(entry.file);
+    return s?.key === key && s.cwd === entry.cwd ? s : null;
+  }
+
   const rolloutFor = (session) => [...files.values()].find((f) => f.rollout.id && `codex-${f.rollout.id}` === session?.key)?.rollout ?? null;
   const watchOnly = () => {
     throw new Error('Codex sessions are only watched. Use Codex in its own terminal for this.');
@@ -145,7 +187,7 @@ export function createCodexAdapter({
 
   return {
     id: 'codex',
-    list,
+    list, history, historicalSession,
     async readTranscript(session) {
       const r = rolloutFor(session);
       return r ? toTranscript(r) : null;

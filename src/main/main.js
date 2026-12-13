@@ -1,4 +1,5 @@
 import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace } from './workspaces.js';
+import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
 import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
@@ -89,11 +90,12 @@ let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by
 // Claude Code sessions can be started, stopped and merged; Codex sessions are only watched (and
 // reopened with `codex resume` in a tab you see, when you click one whose terminal you closed).
 const codexProcs = createCodexProcs({ log: (m) => log(m) });
-const adapter = combineAdapters(createClaudeCodeAdapter(), [createCodexAdapter({
+const codexAdapter = createCodexAdapter({
   codexRunning: () => codexProcs.running(),
   env: () => childEnv(),
   log: (m) => log(m),
-})], { log: (m) => log(m) });
+});
+const adapter = combineAdapters(createClaudeCodeAdapter(), [codexAdapter], { log: (m) => log(m) });
 const trustWatch = createTrustWatch();
 const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
 let shellClaudeNow = new Map(); // plain-terminal tab id -> the interactive claude session running in it
@@ -560,15 +562,27 @@ function registerIpc() {
     return { ok: true, termId };
   });
 
-  ipcMain.handle('term:open', async (_e, key) => {
+  ipcMain.handle('session:history', async () => pastSessions(db, await codexAdapter.history()));
+  ipcMain.handle('term:open', async (_e, key, historyProject) => {
     try {
-      const found = monitor.findSession(String(key));
-      if (found) {
-        const w = workspaceFor(found.session.cwd, found.project);
-        if (w) await verifyWorkspace(found.project, w);
+      key = String(key);
+      const historical = historyProject != null && !monitor.findSession(key)
+        ? await codexAdapter.historicalSession(key) : null;
+      const lookup = { findSession(id) {
+        const current = monitor.findSession(id);
+        if (current || !historical || id !== historical.key) return current;
+        const project = matchProject(historical.cwd, db.listProjects());
+        if (project?.id !== historyProject) return null;
+        return { session: historical, project, capabilities: sessionCapabilities(historical) };
+      } };
+      const found = lookup.findSession(key);
+      if (!found || (historyProject != null && historyProject !== found.project.id)) {
+        return { ok: false, error: 'This session is no longer available in that project.' };
       }
-      return await openSession(String(key), { monitor, terminals, adapter,
-        folderExists: dir => !working.has(found?.project.id) && existsSync(dir) });
+      const w = workspaceFor(found.session.cwd, found.project);
+      if (w) await verifyWorkspace(found.project, w);
+      return await openSession(key, { monitor: lookup, terminals, adapter,
+        folderExists: dir => !working.has(found.project.id) && existsSync(dir) });
     } catch (err) {
       return { ok: false, error: errText(err) };
     }

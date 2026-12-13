@@ -1,3 +1,4 @@
+import { showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
 import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
 import { providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
@@ -9,7 +10,7 @@ import { finishFlow } from './finish.js';
 import { matchShortcut, SHORTCUTS, IS_MAC, keyText } from './shortcuts.js';
 import { createFilesView } from './files-view.js';
 import { makeResizable } from './resizer.js';
-import { visibleProjects } from '../shared/visibility.js';
+import { isTuckedAway, visibleProjects } from '../shared/visibility.js';
 import { openSettings } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
@@ -363,20 +364,22 @@ async function popOutActive() {
   await window.buddy.popOut(s.key); // main closes this tab; the exit event removes it here
 }
 const openingSessions = new Set();
-async function openTerminalFor(key) {
+async function openTerminalFor(key, history = null) {
   if (openingSessions.has(key)) return;
   openingSessions.add(key);
   try {
-    await openSessionView(key);
+    await openSessionView(key, history);
   } finally {
     openingSessions.delete(key);
   }
 }
 
-async function openSessionView(key) {
-  const found = findSession(key);
+async function openSessionView(key, history) {
+  const found = findSession(key) ?? (history && {
+    s: { ...history, capabilities: { resume: true } }, p: { id: history.projectId },
+  });
   if (!found) return;
-  const res = await window.buddy.openTerminal(key);
+  const res = history ? await window.buddy.resumeHistory(key, history.projectId) : await window.buddy.openTerminal(key);
   if (!res.ok) {
     showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t open its terminal', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
     return;
@@ -843,14 +846,14 @@ function renderEmpty(project, vproject) {
     card = h('div', { class: 'empty-card' },
       emptyArt(),
       h('h2', {}, 'All caught up'),
-      h('p', {}, `Its ${vproject.hiddenCount} finished agent${vproject.hiddenCount === 1 ? ' is' : 's are'} tucked away.`),
+      h('p', {}, `Its ${vproject.hiddenCount} finished session${vproject.hiddenCount === 1 ? ' is' : 's are'} tucked away.`),
       h('div', { class: 'empty-actions' },
         h('button', { class: 'btn', onclick: () => { showFinished = true; render(); } }, 'Show finished'),
         h('button', { class: 'primary', onclick: () => newTerminalFor(vproject.id) }, '＋ New terminal')));
   } else if (project && !project.sessions.length) {
     card = h('div', { class: 'empty-card' },
       emptyArt(),
-      h('h2', {}, 'No agents here yet'),
+      h('h2', {}, 'No sessions here yet'),
       h('p', {}, 'Run any CLI in a terminal. Claude Code and Codex sessions appear here as planets.'),
       h('button', { class: 'primary', onclick: () => newTerminalFor(project.id) }, '＋ New terminal'));
   }
@@ -917,7 +920,7 @@ function renderPanel() {
       s.capabilities.review &&
         h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed) },
           s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
-      s.worktree && h('button', { class: 'btn', title: 'See the files in this agent’s own copy of the project', onclick: () => filesView.show(found.p.id, s.workspaceId ?? s.key) }, 'Browse its files'),
+      s.worktree && h('button', { class: 'btn', title: 'See files in this working copy', onclick: () => filesView.show(found.p.id, s.workspaceId ?? s.key) }, 'Browse its files'),
       open?.kind === 'shell' && s.capabilities.background && h('button', {
         class: 'btn', onclick: () => moveToBackground(open, s.key),
       }, 'Keep running after I close'),
@@ -1156,6 +1159,40 @@ async function addProject() {
 }
 
 // ---------- wiring ----------
+function historyTab(row) {
+  const current = findSession(row.key);
+  return current ? openSessionTab(current.s) : tabs.find(t => t.kind === 'codex' && t.key === row.key && !t.ended);
+}
+function visitHistory(row, kind) {
+  const found = findSession(row.key);
+  if (!snapshot.projects.some(p => p.id === row.projectId) || (found && found.p.id !== row.projectId) ||
+      (kind === 'open' && !found && !historyTab(row) && !row.resumable) || (!found && kind === 'details')) {
+    return showModal({ title: 'Session no longer listed', body: 'Open history again to refresh the list.', actions: [{ label: 'OK' }] });
+  }
+  if (view.projectId !== row.projectId && leavingWithUnsaved(() => visitHistory(row, kind))) return;
+  if (view.projectId !== row.projectId) openProject(row.projectId);
+  if (kind === 'details' || kind === 'project') {
+    hideSheet();
+    filesView.hide();
+    if (kind === 'project') return select(null);
+    if (isTuckedAway(found.s)) showFinished = true;
+    select(row.key);
+  } else if (found) openAgent(found.s);
+  else if (historyTab(row)) {
+    activateTab(historyTab(row).id);
+    showSheet();
+  } else openTerminalFor(row.key, row);
+}
+$('nav-history').addEventListener('click', async () => {
+  const choice = await showHistory(h, snapshot.projects, row => {
+    const s = findSession(row.key)?.s;
+    if (historyTab(row)) return 'Go to terminal';
+    if (s && reopens(s)) return terminalAction(s, false);
+    return row.resumable ? 'Resume session' : null;
+  });
+  if (choice) visitHistory(choice.row, choice.kind);
+  else $('nav-history').focus();
+});
 $('nav-overview').addEventListener('click', goHome);
 $('add-project').addEventListener('click', addProject);
 $('panel-close').addEventListener('click', () => select(null));

@@ -28,6 +28,15 @@ export function openDb(file) {
       reviewed INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS session_history (
+      session_key TEXT PRIMARY KEY,
+      project_path TEXT NOT NULL COLLATE NOCASE,
+      tool TEXT NOT NULL,
+      title TEXT,
+      workspace TEXT,
+      activity INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS history_project ON session_history(project_path, activity DESC);
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -46,6 +55,14 @@ export function openDb(file) {
     addProject: db.prepare('INSERT INTO projects (name, path, color, created_at) VALUES (?, ?, ?, ?)'),
     projectByPath: db.prepare('SELECT id, name, path, color FROM projects WHERE path = ?'),
     removeProject: db.prepare('DELETE FROM projects WHERE id = ?'),
+    remember: db.prepare(`INSERT OR REPLACE INTO session_history
+      (session_key, project_path, tool, title, workspace, activity)
+      SELECT ?, path, ?, ?, ?, ? FROM projects WHERE path = ?`),
+    prune: db.prepare(`DELETE FROM session_history WHERE project_path = ? AND rowid IN
+      (SELECT rowid FROM session_history WHERE project_path = ? ORDER BY activity DESC, rowid DESC LIMIT -1 OFFSET 250)`),
+    history: db.prepare(`SELECT session_key AS key, tool, title AS name, workspace AS worktree, activity AS activeAt
+      FROM session_history WHERE project_path = ? ORDER BY activity DESC`),
+    clearHistory: db.prepare('DELETE FROM session_history WHERE project_path = (SELECT path FROM projects WHERE id = ?)'),
     getReviewed: db.prepare('SELECT reviewed FROM session_meta WHERE session_key = ?'),
     setReviewed: db.prepare(`INSERT INTO session_meta (session_key, reviewed, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(session_key) DO UPDATE SET reviewed = excluded.reviewed, updated_at = excluded.updated_at`),
@@ -68,7 +85,16 @@ export function openDb(file) {
       q.addProject.run(name, path, color, Date.now());
       return { ...q.projectByPath.get(path) };
     },
-    removeProject: (id) => q.removeProject.run(id),
+    removeProject(id) {
+      q.clearHistory.run(id);
+      return q.removeProject.run(id);
+    },
+    // Never persist the fallback session name derived from a prompt.
+    rememberSession(path, s, row) {
+      q.remember.run(s.key, row.tool, s.name?.slice(0, 120) || s.shortId || null, row.worktree, row.activeAt, path);
+      q.prune.run(path, path);
+    },
+    history: path => q.history.all(path),
     isReviewed: (key) => q.getReviewed.get(key)?.reviewed === 1,
     setReviewed: (key, reviewed) => q.setReviewed.run(key, reviewed ? 1 : 0, Date.now()),
     displayName: (key) => q.getDisplayName.get(key)?.display_name ?? null,

@@ -49,3 +49,10 @@ Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings
 - [ ] Review and merge committed and local edits. Try changing a file during review, a dirty target, a failing Git hook and a conflict. Verify the project stays intact on conflict and the workspace remains recoverable.
 - [ ] Check ignored files survive merge. Cancel discard, try the wrong name, then confirm the exact name on a disposable copy. Verify the other workspace and original folder are untouched.
 - [ ] Repeat on a real Mac, including sibling folder permissions, paths with spaces, login shell and terminal shutdown.
+
+## Phase 7 - History and final polish
+
+- [ ] In scratch projects on Windows and a real Mac, use Claude Code and Codex, rename and review sessions, restart and search by ID, title and workspace. Check that hidden sessions open in Details and old records produce no alerts.
+- [ ] Resume a real Codex session idle over eight hours. Check a second click focuses its tab, a new turn returns to monitoring and a missing file or retired workspace prevents resume. Verify an unavailable Claude session opens only its project.
+- [ ] Switch projects through history with unsaved edits. Check Cancel, Save and Discard, keyboard navigation, narrow windows, large text and lists over 50 entries. Remove a throwaway project and check its saved history is cleared.
+- [ ] Run the outstanding checks above before updating the installed app. Record the CLI versions, platform and any discrepancies.

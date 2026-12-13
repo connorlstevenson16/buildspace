@@ -54,7 +54,7 @@ test('state mapping from SPIKE.md', () => {
 test('count line', () => {
   assert.equal(summarizeCounts(['needs-you', 'needs-you']).line, '2 need you');
   assert.equal(summarizeCounts(['working', 'needs-you', 'done']).line, '1 working, 1 needs you, 1 done');
-  assert.equal(summarizeCounts([]).line, 'No agents');
+  assert.equal(summarizeCounts([]).line, 'No sessions');
 });
 
 test('cleanDisplayName: one tidy line, capped, empty means reset', () => {

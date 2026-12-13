@@ -35,9 +35,13 @@
             <span id="overview-line" class="nav-sub"></span>
           </span>
         </button>
+        <button id="nav-history" class="nav-item">
+          <span class="nav-icon history-icon" aria-hidden="true">↶</span>
+          <span class="nav-title">Session history</span>
+        </button>
       </nav>
 
-      <div class="section-label"><span>Projects</span><button id="toggle-finished" class="link" title="Stopped agents and finished ones you've reviewed"></button></div>
+      <div class="section-label"><span>Projects</span><button id="toggle-finished" class="link" title="Stopped sessions and finished ones you've reviewed"></button></div>
       <div id="project-cards" class="cards"></div>
 
       <div class="sidebar-footer">
@@ -49,7 +53,7 @@
     </aside>
 
     <main class="stage">
-      <canvas id="graph" aria-label="Projects and agents graph"></canvas>
+      <canvas id="graph" aria-label="Projects and sessions graph"></canvas>
 
       <div id="crumbs" class="overlay top-left" hidden>
         <div class="chip crumbs">
@@ -83,8 +87,8 @@
             <button id="term-bg" class="btn" hidden title="Keep this Claude Code session running after you close BuildSpace">↧ Keep running after I close</button>
             <button id="term-popout" class="btn" title="Open this session in Windows Terminal">Pop out ↗</button>
             <button id="term-reopen" class="btn" hidden>Reopen session</button>
-            <button id="term-end" class="btn end" title="Stop this agent (asks first)">■ End session</button>
-            <button id="term-close" class="btn" title="Hide the terminals. Tabs stay open and agents keep working.">Hide</button>
+            <button id="term-end" class="btn end" title="Stop this session (asks first)">■ End session</button>
+            <button id="term-close" class="btn" title="Hide the terminals. Tabs stay open and sessions keep working.">Hide</button>
           </div>
         </header>
         <div class="term-subbar"><span id="term-sub" class="term-sub"></span></div>
@@ -95,7 +99,7 @@
         <header class="term-head">
           <div class="files-title">
             <span class="files-label">Viewing</span>
-            <select id="files-source" class="files-source" title="The project folder, or an agent’s own copy of it"></select>
+            <select id="files-source" class="files-source" title="Project folder or working copy"></select>
           </div>
           <div id="files-tabs" class="term-tabs files-tabs" role="tablist"></div>
           <div class="term-actions">

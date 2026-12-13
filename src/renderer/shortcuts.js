@@ -21,7 +21,7 @@ const LIST = [
   { keys: 'Ctrl+Shift+E', what: 'Show / hide the open project’s files' },
   { keys: 'Ctrl+S', what: 'Save the file you’re editing' },
   { keys: 'Ctrl+Tab', what: 'Next terminal tab (Ctrl+Shift+Tab: previous)' },
-  { keys: 'Esc', what: 'Close popover or panel, then go back (inside a terminal, Esc goes to Claude Code)' },
+  { keys: 'Esc', what: 'Close popover or panel, then go back (inside a terminal, Esc goes to the running program)' },
   { keys: 'Scroll / drag', what: 'Zoom / move the graph (double-click empty space to reset)' },
 ];
 export const shortcutList = (mac = IS_MAC) => LIST.map((sc) => ({ keys: keyText(sc.keys, mac), what: sc.what }));

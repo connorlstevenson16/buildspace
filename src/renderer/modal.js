@@ -10,7 +10,7 @@
 
 const $ = (id) => document.getElementById(id);
 
-export function showModal({ icon = '?', color, title, body, typeToConfirm, typeLabel, actions, wide = false }) {
+export function showModal({ icon = '?', color, title, body, typeToConfirm, typeLabel, actions, wide = false, onReady }) {
   return new Promise((resolve) => {
     const backdrop = $('modal');
     backdrop.querySelector('.modal').classList.toggle('wide', wide);
@@ -89,6 +89,7 @@ export function showModal({ icon = '?', color, title, body, typeToConfirm, typeL
     const safe = buttons.find((b, i) => actions[i].initialFocus && actions[i].kind !== 'danger')
       ?? buttons.filter((b, i) => actions[i].kind !== 'danger').at(-1);
     (typeToConfirm ? input : safe ?? buttons[0])?.focus();
+    onReady?.(finish);
   });
 }
 

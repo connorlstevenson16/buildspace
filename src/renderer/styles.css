@@ -74,6 +74,16 @@ button:focus-visible, .card:focus-visible { outline: 2px solid var(--accent); ou
   background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-size: 14px;
   box-shadow: 0 4px 14px #ff4d6d40;
 }
+.nav-icon.history-icon { background: var(--surface-2); color: var(--text-2); box-shadow: none; font-size: 19px; }
+.history-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-top: 16px; }
+.history-fields > * { min-width: 0; background: #10121a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px; font: inherit; }
+.history-count { margin: 14px 0 6px; font-size: 12px; }
+.history-list { height: min(420px, 48vh); overflow-y: auto; }
+.history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 12px 4px; }
+.history-info { flex: 1 1 200px; min-width: 0; display: grid; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.history-info strong { color: var(--text); font-size: 14px; }
+.history-list small { color: var(--text-2); font-size: 12px; }
+.history-row .btn { font-size: 12px; padding: 7px 10px; }
 .nav-text { display: flex; flex-direction: column; min-width: 0; }
 .nav-title { font-weight: 600; }
 .nav-sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

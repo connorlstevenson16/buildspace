@@ -40,6 +40,9 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
 
   async function publish() {
     const projects = db.listProjects();
+    for (const m of mem.values()) {
+      if (m.historyProject && !projects.some(p => p.id === m.historyProject)) m.historyStamp = null;
+    }
     const byProject = new Map(projects.map((p) => [p.id, []]));
 
     for (const s of latestSessions) {
@@ -74,7 +77,7 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
       const files = fileCount(s, project, m, capabilities);
       const ownName = s.name ?? worktreeName(s.cwd) ?? clip(transcript?.prompt, 40) ?? s.shortId ?? 'Session';
 
-      byProject.get(project.id).push({
+      const row = {
         key: s.key,
         capabilities,
         shortId: s.shortId,
@@ -85,6 +88,7 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         workspaceId: workspace?.id ?? null,
         worktree: workspace?.name ?? worktreeName(s.cwd) ?? worktreeName(m.worktree),
         startedAt: s.startedAt,
+        activeAt: Math.max(s.activeAt || 0, Date.parse(transcript?.lastActivityAt ?? transcript?.lastTextAt) || 0, s.startedAt || 0),
         appState,
         rawState: s.state,
         interrupted: s.interrupted === true,
@@ -99,7 +103,18 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         lastText: transcript?.lastText ?? null,
         lastTextAt: transcript?.lastTextAt ?? null,
         subagents,
-      });
+      };
+      byProject.get(project.id).push(row);
+      const stamp = JSON.stringify([project.id, project.path, row.activeAt, row.worktree, s.name, s.shortId]);
+      if (stamp !== m.historyStamp) {
+        try {
+          db.rememberSession?.(project.path, s, row);
+          m.historyProject = project.id;
+          m.historyStamp = stamp;
+        } catch (err) {
+          log('Could not save session history: ' + err.message);
+        }
+      }
     }
 
     const snapshot = {
