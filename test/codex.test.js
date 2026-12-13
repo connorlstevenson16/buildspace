@@ -1,3 +1,8 @@
+import { isTuckedAway } from '../src/shared/visibility.js';
+import { execFileSync } from 'node:child_process';
+import { recordEvent } from '../src/main/adapters/codex/hook-events.js';
+import { sessionCapabilities } from '../src/main/session-capabilities.js';
+import { transitions } from '../src/main/notify.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -57,17 +62,17 @@ test('a turn that ended cleanly is done (amber until reviewed), and a new turn i
   assert.equal(toSession(r).state, 'working');
 });
 
-test('a running turn whose file went quiet is shown as stopped, not working forever', () => {
+test('a quiet turn with no process information has unknown status', () => {
   const r = newRollout();
   for (const l of lines.slice(0, -1)) feedLine(r, l);
   assert.equal(toSession(r, { idleForMs: 60 * 1000 }).state, 'working');
-  assert.equal(toSession(r, { idleForMs: 11 * 60 * 1000 }).state, 'stopped'); // not known whether Codex runs
+  assert.equal(deriveState(toSession(r, { idleForMs: 11 * 60 * 1000 })).appState, 'unknown');
 });
 
-test('a quiet turn stays working while Codex is still running (its background server finishes it)', () => {
+test('a shared daemon cannot establish the status of one quiet turn', () => {
   const r = newRollout();
   for (const l of lines.slice(0, -1)) feedLine(r, l);
-  assert.equal(toSession(r, { idleForMs: 40 * 60 * 1000, codexRunning: true }).state, 'working');
+  assert.equal(deriveState(toSession(r, { idleForMs: 40 * 60 * 1000, codexRunning: true })).appState, 'unknown');
   assert.equal(toSession(r, { idleForMs: 11 * 60 * 1000, codexRunning: false }).state, 'stopped');
   assert.equal(toSession(r, { idleForMs: 60 * 1000, codexRunning: false }).state, 'working'); // just a short pause
   const s = toSession(r, { idleForMs: 5000, now: 1_000_000 });
@@ -139,7 +144,7 @@ test('the adapter only asks whether Codex is running for a turn that has gone qu
   assert.equal((await createCodexAdapter({ home, codexRunning }).list())[0].state, 'working');
   assert.equal(asked, 0); // just written: no need to look
   const later = Date.now() + 20 * 60 * 1000;
-  assert.equal((await createCodexAdapter({ home, codexRunning, now: () => later }).list())[0].state, 'working');
+  assert.equal(deriveState((await createCodexAdapter({ home, codexRunning, now: () => later }).list())[0]).appState, 'unknown');
   assert.equal(asked, 1);
   assert.equal((await createCodexAdapter({ home, codexRunning: () => false, now: () => later }).list())[0].state, 'stopped');
 });
@@ -177,4 +182,91 @@ test('combined: Codex sessions still show when Claude Code is not installed', as
   assert.deepEqual((await failed.pollProviders()).sessions.map((s) => s.key), ['codex-1']);
   await assert.rejects(() => failed.list(), /Claude Code sessions/);
   await assert.rejects(() => all.stop({ tool: 'unknown' }), /Unknown session provider/);
+});
+
+const commandSample = fs.readFileSync(new URL('../spike/fixtures/codex-rollout-command.jsonl', import.meta.url), 'utf8').trim().split('\n');
+const hook = (event, extra = {}) => ({ session_id: 'example-session', turn_id: 'example-turn', hook_event_name: event, ...extra });
+
+test('real command rollout tracks a launched process and its later result without exposing input', () => {
+  const r = parseRollout(commandSample.slice(0, 3).join('\n'));
+  assert.equal(toTranscript(r).steps[0].pending, true);
+  for (const line of commandSample.slice(3)) feedLine(r, line);
+  const t = toTranscript(r);
+  assert.deepEqual(t.steps.map(x => [x.text, x.pending, x.failed]), [['Start command', false, false], ['Check command', false, false]]);
+  assert.equal(t.lastText, 'FINISHED');
+  assert(!JSON.stringify(t.steps).includes('exec_command'));
+  assert.equal(toSession(r).state, 'done');
+  feedLine(r, commandSample[1]);
+  assert.equal(toTranscript(r).lastText, null);
+  assert.deepEqual(toTranscript(r).steps, []);
+});
+
+test('question results, failed commands and interrupts have distinct outcomes', () => {
+  const r = parseRollout(commandSample.slice(0, 2).join('\n'));
+  const item = payload => feedLine(r, JSON.stringify({ type: 'response_item', payload }));
+  item({ type: 'function_call', call_id: 'q', name: 'request_user_input' });
+  assert.equal(toSession(r).waitingFor, 'your answer');
+  item({ type: 'function_call_output', call_id: 'q', output: 'answered' });
+  assert.equal(toSession(r).state, 'working');
+  item({ type: 'function_call', call_id: 'x', name: 'exec_command' });
+  item({ type: 'function_call_output', call_id: 'x', output: '{"exit_code":1}' });
+  assert(toTranscript(r).steps.at(-1).failed);
+  feedLine(r, '{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"older"}}');
+  assert.equal(toSession(r).state, 'working');
+  feedLine(r, '{"type":"event_msg","payload":{"type":"turn_aborted"}}');
+  assert.equal(deriveState(toSession(r)).reason, 'Interrupted');
+  assert(!isTuckedAway({ rawState: 'stopped', interrupted: toSession(r).interrupted }));
+  assert.equal(toSession(r).state, 'stopped');
+});
+
+test('optional hook emits no decision, redacts input, isolates turns and triggers one alert', async (t) => {
+  const { home, file } = scratchHome(t);
+  fs.writeFileSync(file, commandSample.slice(0, 3).join('\n') + '\n');
+  const adapter = createCodexAdapter({ home });
+  const poll = async () => (await adapter.list())[0];
+  const before = await poll();
+  assert(!sessionCapabilities(before).detectPermissions);
+  await recordEvent(home, hook('PermissionRequest', { turn_id: 'earlier' }));
+  assert.equal((await poll()).state, 'working');
+  const script = path.resolve(import.meta.dirname, '../scripts/codex-hook.mjs');
+  const output = execFileSync(process.execPath, [script], {
+    cwd: home, env: { ...process.env, CODEX_HOME: home },
+    input: JSON.stringify(hook('PermissionRequest', { tool_input: { command: 'private' } })),
+  });
+  assert.equal(output.length, 0);
+  const dir = path.join(home, 'buildspace-events');
+  for (const f of fs.readdirSync(dir)) assert(!fs.readFileSync(path.join(dir, f), 'utf8').includes('private'));
+  const blocked = await poll();
+  assert.equal(blocked.waitingFor, 'permission prompt');
+  assert(!sessionCapabilities(blocked).reply);
+  const map = s => new Map([[s.key, { ...deriveState(s), rawState: s.state }]]);
+  assert.equal(transitions(map(before), map(blocked))[0].kind, 'needs-you');
+  assert.deepEqual(transitions(map(blocked), map(await poll())), []);
+  for (const event of ['PostToolUse', 'PreModelRequest', 'Stop']) {
+    await recordEvent(home, hook(event));
+    assert.equal((await poll()).state, 'working');
+    await recordEvent(home, hook('PermissionRequest'));
+  }
+  fs.appendFileSync(file, commandSample.at(-1) + '\n');
+  assert.equal((await poll()).state, 'done');
+});
+
+test('helpers belong to their parent and interrupts end pending activity', async (t) => {
+  const { home, file } = scratchHome(t);
+  fs.writeFileSync(file, commandSample.slice(0, 3).join('\n') + '\n');
+  const adapter = createCodexAdapter({ home });
+  const event = (name, agent_id) => recordEvent(home, hook(name, { agent_id }));
+  await event('SubagentStart', 'helper');
+  await event('SubagentStart', 'helper');
+  await event('SubagentStart', 'second');
+  await event('SubagentStop', 'helper');
+  const sessions = await adapter.list();
+  assert.equal(sessions.length, 1);
+  assert(sessionCapabilities(sessions[0]).helpers);
+  assert.deepEqual((await adapter.listSubagents(sessions[0])).map(a => a.finished), [true, false]);
+  await event('Interrupt');
+  const [s] = await adapter.list();
+  assert.equal(s.state, 'stopped');
+  assert((await adapter.listSubagents(s)).every(a => a.finished));
+  assert.equal((await adapter.readTranscript(s)).steps[0].pending, false);
 });

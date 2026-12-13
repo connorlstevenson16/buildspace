@@ -17,8 +17,8 @@ export function sessionCapabilities(s) {
     stop: attach && s.pid != null,
     inspectChanges: managed && (s.state === 'done' || s.state === 'stopped'),
     review: s.state === 'done',
-    detectPermissions: claude,
-    steps: claude,
-    helpers: claude,
+    detectPermissions: claude || (resume && s.hookEvents === true),
+    steps: claude || resume,
+    helpers: claude || (resume && s.hookEvents === true),
   };
 }

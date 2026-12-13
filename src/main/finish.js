@@ -29,7 +29,7 @@ export function otherAgentIn(sessions, session, wt) {
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   };
   // A provider can report live work without exposing a local process id.
-  const live = (s) => s.pid != null || s.state === 'working' || s.state === 'blocked' || s.activity === 'waiting';
+  const live = (s) => s.pid != null || s.turnOpen || s.state === 'working' || s.state === 'blocked' || s.activity === 'waiting';
   return (sessions ?? []).find((s) => s.key !== session.key && live(s) && inside(s.cwd)) ?? null;
 }
 const label = (s) => s.name ?? s.shortId ?? 'another agent';

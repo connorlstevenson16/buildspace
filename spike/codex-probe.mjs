@@ -39,6 +39,9 @@ for (const [type, fields] of Object.entries({
 const events = ['PermissionRequest', 'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop',
   'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Interrupt', 'Stop'];
 const hooks = Object.fromEntries(events.map(name => [name, [{ hooks: [{ type: 'command', command: 'echo {}' }] }]]));
+const script = path.resolve(import.meta.dirname, '../scripts/codex-hook.mjs');
+const config = JSON.parse(execFileSync(process.execPath, [script, '--config'], opts));
+Object.assign(hooks, config.hooks);
 writeFileSync(path.join(home, 'hooks.json'), JSON.stringify({ hooks }));
 const proc = spawn(bin, ['app-server', '--stdio'], { ...opts, stdio: ['pipe', 'pipe', 'ignore'] });
 const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
@@ -68,7 +71,7 @@ try {
   for (const h of entry.hooks) console.log(h.eventName, h.trustStatus, 'enabled:', h.enabled);
   assert(entry.hooks.every(h => h.trustStatus === 'untrusted'), 'Fresh hook trust behavior changed');
   assert.equal(entry.errors.length, 0);
-  assert.deepEqual(entry.hooks.map(h => h.eventName.toLowerCase()).sort(), events.map(e => e.toLowerCase()).sort());
+  assert.deepEqual(entry.hooks.map(h => h.eventName.toLowerCase()).sort(), Object.keys(hooks).map(e => e.toLowerCase()).sort());
 } finally {
   clearTimeout(timer);
   proc.stdin.end();

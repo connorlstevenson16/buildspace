@@ -85,6 +85,7 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         startedAt: s.startedAt,
         appState,
         rawState: s.state,
+        interrupted: s.interrupted === true,
         waitingFor: s.waitingFor,
         alive: s.pid != null, // its process is still running (even if idle or finished)
         changedFiles: files, // number for finished/stopped agents once known, else null

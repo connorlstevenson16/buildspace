@@ -19,3 +19,11 @@ Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings
 - [ ] Compare Claude interactive, Claude background and Codex sessions in the same project. Check action availability as each starts, waits, finishes and stops.
 - [ ] Test each CLI alone, both installed and neither installed. Interrupt one provider's monitoring, then restore it. Confirm the other stays usable and no stale controls remain.
 - [ ] Verify that missing status data is neutral in the sidebar, tabs and constellation. Verify existing manual confirmation cards and review reset behavior.
+
+## Phase 3 - Codex monitoring
+
+- [ ] In an isolated Codex home merge the printed hook entries with an existing configuration. Check trust, command launch with spaces in paths, and removal on Windows and Mac. Check overhead on a tool-heavy turn.
+- [ ] Compare actual session_id, turn_id and agent_id relationships across parent and helper events. Verify parallel approvals, denied requests, retries and stop hooks. Check alerts clear without duplicates or stale amber stars.
+- [ ] Confirm the actual question tool name and corresponding result in a sanitized live rollout. Check that a new turn clears the previous reply. Exercise interruptions with and without a later completion event.
+- [ ] Check active and finished helper moons, command outcomes, keyboard focus on Review in terminal, and a quiet turn with an unrelated daemon. Check large rollouts and a hook file over 64 KiB.
+- [ ] Validate monitoring without hooks, with a malformed event, and after disabling hooks. Check that event files contain no command, prompt, output or raw agent ID.

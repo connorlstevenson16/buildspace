@@ -33,7 +33,7 @@ export function worktreeName(cwd) {
 // Returns { appState, reason } where reason is a short raw-status fallback text.
 export function deriveState(s, { reviewed = false } = {}) {
   if (s.state === 'failed') return { appState: 'failed', reason: 'Failed' };
-  if (s.state === 'stopped') return { appState: 'stopped', reason: 'Stopped' };
+  if (s.state === 'stopped') return { appState: 'stopped', reason: s.interrupted ? 'Interrupted' : 'Stopped' };
   if (s.state === 'blocked' || s.activity === 'waiting') {
     return { appState: 'needs-you', reason: s.waitingFor ? `Waiting: ${s.waitingFor}` : 'Waiting for you' };
   }

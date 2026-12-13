@@ -113,9 +113,15 @@ Safety rules for these features:
 
 ## Optional: Codex session tracking
 
-If you use the [Codex CLI](https://developers.openai.com/codex/cli), a `codex` you run in a project you've added shows up as a star too, with **working**, **finished** and **failed** states and the same desktop alerts. BuildSpace only reads the session files Codex already writes on your PC. It never runs Codex, never touches your Codex login, and without Codex nothing appears.
+Run `codex` in a project terminal to see its star, current activity, latest reply and completion alerts. BuildSpace reads local session files. Clicking a session whose tab was closed opens `codex resume <id>` in a visible terminal. BuildSpace never reads your login file. Quick reply, stop and merge are unavailable for Codex.
 
-Not there yet for Codex: "needs you" when it asks permission, the step-by-step timeline, quick reply, "Keep running after I close", and review & merge.
+### Optional Codex hooks (experimental)
+
+For permission alerts and helper indicators, run `node scripts/codex-hook.mjs --config` from this checkout to **print** a [Codex hook configuration](https://learn.chatgpt.com/docs/hooks). Review the commands and merge the entries into your own Codex home `hooks.json` if you want them. Preserve existing hooks. Review trust in Codex before using them. The commands reference this checkout and Node by absolute path, so regenerate them if either moves.
+
+The hook writes event names and hashed helper IDs in `buildspace-events` under Codex home, one file per turn with hashed session and turn IDs. It applies to all sessions using that configuration. Files remain until removed. It sends no approval decision. Keep answering requests in the terminal. Remove the added entries to disable the integration. Without hooks, the activity timeline still works where the session format is recognized.
+
+Hook delivery and question detection depend on the Codex version. Live approval, interruption and helper sequences still need verification. After ten minutes without activity, a running Codex process alone cannot establish which turn is active, so a quiet turn can show **Status unknown**.
 
 ## Troubleshooting
 

@@ -1,0 +1,7 @@
+{"timestamp":"2026-12-12T23:54:16.900Z","type":"session_meta","payload":{"id":"example-session","cwd":"C:\\Temp\\example","thread_source":"user","cli_version":"0.177.3"}}
+{"timestamp":"2026-12-12T23:54:16.970Z","type":"event_msg","payload":{"type":"task_started","turn_id":"example-turn"}}
+{"timestamp":"2026-12-12T23:54:19.644Z","type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"call_1","name":"exec","input":"text(await tools.exec_command({cmd:\"example\"}))"}}
+{"timestamp":"2026-12-12T23:54:32.471Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":[{"type":"input_text","text":"Script completed\nWall time 11.4 seconds\nOutput:\n"},{"type":"input_text","text":"{\"session_id\":123,\"output\":\"\"}"}]}}
+{"timestamp":"2026-12-12T23:54:34.197Z","type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"call_2","name":"exec","input":"text(await tools.write_stdin({session_id:123,chars:\"\"}))"}}
+{"timestamp":"2026-12-12T23:55:22.672Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_2","output":[{"type":"input_text","text":"Script completed\nWall time 48.5 seconds\nOutput:\n"},{"type":"input_text","text":"{\"exit_code\":0,\"output\":\"\"}"}]}}
+{"timestamp":"2026-12-12T23:55:24.150Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"example-turn","last_agent_message":"FINISHED"}}

@@ -4,7 +4,8 @@
 // Hidden: stopped agents, and finished agents you've already marked reviewed.
 // Never hidden: anything working, waiting on you, failed, or finished-but-not-reviewed.
 export function isTuckedAway(s) {
-  if (s.rawState === 'stopped') return true;
+  // An interrupted turn is still available for the user to resume.
+  if (s.rawState === 'stopped') return !s.interrupted;
   if (s.rawState === 'done' && s.reviewed) return true;
   return false;
 }

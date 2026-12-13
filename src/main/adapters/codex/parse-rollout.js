@@ -1,3 +1,4 @@
+import { trackTool, endTurn } from './activity.js';
 // Reads a Codex CLI session file ("rollout", JSONL under ~/.codex/sessions) into the little the app
 // needs: which folder it's in, and whether its current turn is running, finished or failed.
 // The format is not a documented API (see SPIKE.md "Codex CLI"), so everything is defensive: unknown line
@@ -14,6 +15,10 @@ export function newRollout() {
     subThread: false, // a helper thread spawned by another session, not one you started
     turnOpen: false,
     turns: 0,
+    turnId: null,
+    interrupted: false,
+    hooks: null,
+    steps: [],
     error: null, // message of the last turn, if it failed
     prompt: null, // your first message
     lastText: null, // Codex's closing message of the last finished turn
@@ -47,10 +52,17 @@ export function feedLine(r, line) {
   } else if (e.type === 'event_msg') {
     if (p.type === 'task_started') {
       r.turnOpen = true;
+      r.turnId = safeId(p.turn_id);
+      r.interrupted = false;
+      r.hooks = null;
+      r.steps = [];
+      r.lastText = null;
+      r.lastTextAt = null;
       r.turns++;
       r.error = null;
     } else if (p.type === 'task_complete') {
-      r.turnOpen = false;
+      if (r.turnId && p.turn_id && r.turnId !== p.turn_id) return r;
+      endTurn(r);
       r.error = p.error ? clip(str(p.error.message) ?? 'It stopped with an error.') : null;
       const said = str(p.last_agent_message);
       if (said) {
@@ -58,8 +70,10 @@ export function feedLine(r, line) {
         r.lastTextAt = at;
       }
     } else if (p.type === 'turn_aborted') {
-      // You interrupted it. (Named in Codex's protocol; not yet seen in a sample.)
-      r.turnOpen = false;
+      // An interrupt is not a completed task.
+      if (r.turnId && p.turn_id && r.turnId !== p.turn_id) return r;
+      endTurn(r);
+      r.interrupted = true;
       r.error = null;
     }
   } else if (e.type === 'response_item' && p.type === 'message' && p.role === 'user' && !r.prompt) {
@@ -68,6 +82,8 @@ export function feedLine(r, line) {
     const text = Array.isArray(p.content) ? p.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('').trim() : '';
     const yours = Array.isArray(kinds) ? kinds.includes('user.text') : text && !text.startsWith('<');
     if (yours && text) r.prompt = clip(text);
+  } else if (e.type === 'response_item') {
+    trackTool(r, p, at);
   }
   return r;
 }
@@ -79,18 +95,31 @@ export function parseRollout(text) {
 }
 
 // → a normalised Session (see ../adapter.js), or null if the file isn't a usable session.
-// idleForMs: how long since the file was last written. A turn keeps running after its terminal
-// closes (Codex's background server does the work, SPIKE.md), so a quiet one is only shown as
-// stopped when no Codex is running any more. codexRunning: true/false, or null when not known yet,
-// which falls back to "quiet for staleMs means stopped".
+// A running daemon alone cannot prove a specific quiet turn is still active.
 export function toSession(r, { name = null, idleForMs = 0, staleMs = 10 * 60 * 1000, codexRunning = null, now = Date.now() } = {}) {
   if (!r?.id || !r.cwd || r.subThread) return null;
   let state = null;
   let activity = 'idle';
-  if (r.turnOpen) {
-    const gone = codexRunning === false || (codexRunning == null && idleForMs > staleMs);
-    state = idleForMs > staleMs && gone ? 'stopped' : 'working';
-    activity = state === 'working' ? 'busy' : null;
+  let waitingFor = null;
+  const interrupted = r.interrupted || r.hooks?.interrupted === true;
+  if (interrupted) {
+    state = 'stopped';
+    activity = null;
+  } else if (r.turnOpen) {
+    const quiet = idleForMs > staleMs;
+    if (quiet && codexRunning === false) {
+      state = 'stopped';
+      activity = null;
+    } else if (r.hooks?.permission || r.steps.some(step => step.question && step.pending)) {
+      state = 'blocked';
+      activity = 'waiting';
+      waitingFor = r.hooks?.permission ? 'permission prompt' : 'your answer';
+    } else if (quiet) {
+      activity = null;
+    } else {
+      state = 'working';
+      activity = 'busy';
+    }
   } else if (r.turns > 0) {
     state = r.error ? 'failed' : 'done';
   }
@@ -108,14 +137,17 @@ export function toSession(r, { name = null, idleForMs = 0, staleMs = 10 * 60 * 1
     pid: null,
     state,
     activity,
-    waitingFor: null,
+    waitingFor,
+    interrupted,
+    turnOpen: r.turnOpen && state !== 'stopped',
+    hookEvents: Boolean(r.hooks),
   };
 }
 
 export function toTranscript(r) {
   return {
     prompt: r.prompt,
-    steps: [],
+    steps: r.steps.map(({ at, text, pending, failed }) => ({ at, text, pending: pending && !r.hooks?.interrupted, failed })),
     lastText: r.error ? `It stopped with an error: ${r.error}` : r.lastText,
     lastTextAt: r.lastTextAt,
     lastActivityAt: r.lastActivityAt,

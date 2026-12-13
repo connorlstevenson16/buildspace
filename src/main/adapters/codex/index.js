@@ -1,3 +1,4 @@
+import { readEvents } from './hook-events.js';
 // Codex CLI adapter: watch only. It reads the session files Codex writes under ~/.codex/sessions
 // (verified in SPIKE.md "Codex CLI") so a `codex` you run in a terminal shows up with a status. It never
 // starts, stops or changes a Codex session, and never opens Codex's login file (auth.json). The one
@@ -38,8 +39,11 @@ export function createCodexAdapter({
     const sessions = [];
     for (const file of known) {
       const f = await readNew(file);
-      if (!f) continue;
+      // Never announce a historical wait or finish while catching up on a large file.
+      if (!f || f.catchingUp) continue;
       if (t - f.mtimeMs > RECENT_MS) continue;
+      if (f.rollout.subThread) continue;
+      f.rollout.hooks = await readEvents(home, f.rollout.id, f.rollout.turnId);
       const idleForMs = t - f.mtimeMs;
       // Only ask about running programs when it matters: a turn still open but quiet for a while.
       const running = f.rollout.turnOpen && idleForMs > 60_000 ? codexRunning() : null;
@@ -107,6 +111,7 @@ export function createCodexAdapter({
         const buf = Buffer.alloc(length);
         const { bytesRead } = await handle.read(buf, 0, length, f.offset);
         f.offset += bytesRead;
+        f.catchingUp = f.offset < st.size;
         const lines = (f.carry + buf.toString('utf8', 0, bytesRead)).split('\n');
         f.carry = lines.pop() ?? ''; // a half-written last line waits for its ending
         for (const line of lines) feedLine(f.rollout, line);
@@ -145,7 +150,12 @@ export function createCodexAdapter({
       const r = rolloutFor(session);
       return r ? toTranscript(r) : null;
     },
-    listSubagents: async () => [],
+    async listSubagents(session) {
+      const r = rolloutFor(session);
+      return (r?.hooks?.helpers ?? []).map(({ id, description, finished }) => ({
+        id, description, finished: finished || !session.turnOpen,
+      }));
+    },
     // Reopen it in a terminal tab: `codex resume <id>`, typed into a fresh shell as you would.
     attachSpec: async (session) => {
       const id = session?.resumeId;
