@@ -118,8 +118,14 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
   // ---------- open / close ----------
   async function show(pid, wantSource = null) {
     if (pid == null) return;
-    if (pid !== projectId) reset(pid);
-    if (wantSource && wantSource !== sourceId && (await confirmLeave())) await switchSource(wantSource, { keepFile: false });
+    if (pid !== projectId) {
+      if (!(await confirmLeave())) return;
+      reset(pid);
+    }
+    if (wantSource && wantSource !== sourceId) {
+      if (!(await confirmLeave())) return;
+      await switchSource(wantSource, { keepFile: false });
+    }
     open = true;
     sheet.classList.add('open');
     onOpen();
@@ -167,7 +173,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     if (JSON.stringify(sources) !== before) renderTree(); // the "Agents' copies" list is in the tree
     if (!sources.some((s) => s.id === sourceId)) {
       // The agent we were looking at is gone (merged or discarded): back to the project.
-      if (sourceId !== 'project') await switchSource('project', { keepFile: true });
+      if (sourceId !== 'project' && !unsavedTabs().length) await switchSource('project', { keepFile: true });
     }
     renderSources();
   }
@@ -424,7 +430,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     placeholder.replaceChildren(
       h('div', { class: 'files-ph-card' },
         !t ? [h('b', {}, 'Pick a file on the left to view or edit it.'),
-          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to see an agent’s own copy of the project.' : keyText('Changed files are marked, and open files update by themselves. Ctrl+S saves your edits.'))]
+          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to browse a different working copy.' : keyText('Changed files are marked, and open files update by themselves. Ctrl+S saves your edits.'))]
           : t.kind === 'binary' ? [h('b', {}, 'This isn’t a text file.'), h('span', {}, 'Images and other binary files can’t be shown here.')]
           : t.kind === 'too-big' ? [h('b', {}, 'This file is too large to preview.'), h('span', {}, `It’s ${sizeText(t.size)}; the limit is 2 MB.`)]
           : t.kind === 'error' ? [h('b', {}, 'Can’t show this file.'), h('span', {}, t.error)]
@@ -555,10 +561,10 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
 
   function renderSources() {
     const current = [...sourceEl.options].map((o) => `${o.value}\u0000${o.textContent}`).join('\u0001');
-    const wanted = sources.map((s) => `${s.id}\u0000${s.worktree ? `Agent: ${s.label}` : `${s.label} (project folder)`}`).join('\u0001');
+    const wanted = sources.map((s) => `${s.id}\u0000${s.worktree ? `Copy · ${s.label}` : `${s.label} (project folder)`}`).join('\u0001');
     if (current !== wanted) {
       sourceEl.replaceChildren(...sources.map((s) =>
-        h('option', { value: s.id }, s.worktree ? `Agent: ${s.label}` : `${s.label} (project folder)`)));
+        h('option', { value: s.id }, s.worktree ? `Copy · ${s.label}` : `${s.label} (project folder)`)));
     }
     sourceEl.value = sourceId;
     sourceEl.disabled = sources.length < 2;
@@ -608,9 +614,9 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       const projectSrc = sources.find((s) => !s.worktree);
       rows.push(h('button', { class: 'ft-row ft-switch', title: 'Back to the project folder itself', onclick: () => userSwitchSource('project') },
         h('span', { class: 'ft-caret' }, '←'), h('span', { class: 'ft-name' }, `Back to ${projectSrc?.label ?? 'the project'} (project folder)`)));
-      rows.push(h('div', { class: 'ft-section static' }, `Agent ${sources.find((s) => s.id === sourceId)?.label ?? ''}’s copy`));
+      rows.push(h('div', { class: 'ft-section static' }, `Working copy · ${sources.find((s) => s.id === sourceId)?.label ?? ''}`));
     } else if (agents.length) {
-      rows.push(h('div', { class: 'ft-section static first' }, `Agents’ copies (${agents.length})`));
+      rows.push(h('div', { class: 'ft-section static first' }, `Working copies (${agents.length})`));
       for (const a of agents) {
         rows.push(h('button', { class: 'ft-row ft-switch', title: `See the files in ${a.label}’s own copy of the project`, onclick: () => userSwitchSource(a.id) },
           h('span', { class: 'ft-caret' }, '◆'), h('span', { class: 'ft-name' }, a.label), h('span', { class: 'ft-go' }, 'Open ›')));
@@ -621,7 +627,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     if (changedList.length) {
       rows.push(h('button', { class: 'ft-section', onclick: () => { changesOpen = !changesOpen; renderTree(); } },
         h('span', { class: 'ft-caret' }, changesOpen ? '▾' : '▸'),
-        viewingAgent ? `Changed by this agent (${changedList.length})` : `Changed (${changedList.length})`));
+        viewingAgent ? `Changed in this copy (${changedList.length})` : `Changed (${changedList.length})`));
       if (changesOpen) {
         for (const [p, kind] of changedList) {
           const deleted = kind === 'deleted';
@@ -675,7 +681,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     // replaceChildren() would print `undefined`/`false` as text, so drop the empty parts first.
     pathEl.replaceChildren(...[
       h('span', { class: 'fp-crumbs' }, active.path.split('/').join('  ›  ')),
-      kind && h('span', { class: `fp-kind ${kind}` }, `${KIND_LABEL[kind] ?? kind}${viewingAgent ? ' by this agent' : ''}`),
+      kind && h('span', { class: `fp-kind ${kind}` }, `${KIND_LABEL[kind] ?? kind}${viewingAgent ? ' in this copy' : ''}`),
       active.gone && h('span', { class: 'fp-kind deleted' }, 'Deleted since you opened it'),
       ...saveState(active),
     ].filter(Boolean));

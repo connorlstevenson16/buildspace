@@ -23,7 +23,7 @@ export function git(cwd, args, { timeout = 60000 } = {}) {
   });
 }
 
-async function gitOk(cwd, args, what) {
+export async function gitOk(cwd, args, what) {
   const r = await git(cwd, args);
   if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
   return r.stdout;

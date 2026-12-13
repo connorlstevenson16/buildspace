@@ -1,3 +1,4 @@
+import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace } from './workspaces.js';
 import { openSession } from './open-session.js';
 import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
@@ -16,7 +17,7 @@ import { createTrustWatch } from './trust-watch.js';
 import * as git from './git.js';
 import { createFinisher, resolveWorktree } from './finish.js';
 import { readSettings, writeSetting } from './settings.js';
-import { cleanDisplayName, matchProject } from './state.js';
+import { cleanDisplayName, matchProject, workspaceFor } from './state.js';
 import { createShellClaudeWatch } from './shell-claude.js';
 import { createCodexProcs, matchCodexTabs } from './codex-procs.js';
 import * as files from './files.js';
@@ -342,15 +343,58 @@ function registerIpc() {
     return { ok: true };
   });
 
-  // ---- Files view (read-only). The page names a project and a source: 'project', or an agent's
+  const working = new Set();
+  const busyError = 'Another workspace operation is in progress. Try again in a moment.';
+  function workspaceHandler(channel, fn) {
+    ipcMain.handle(channel, async (_event, projectId, ...args) => {
+      const p = projectById(projectId);
+      if (!p) return { ok: false, error: 'Unknown project.' };
+      if (working.has(p.id)) return { ok: false, error: busyError };
+      working.add(p.id);
+      try {
+        return { ok: true, ...await fn(p, ...args) };
+      } catch (err) {
+        return { ok: false, error: errText(err) };
+      } finally {
+        working.delete(p.id);
+        await monitor.refresh();
+      }
+    });
+  }
+  function owned(p, id) {
+    const w = p.workspaces.find(w => w.id === id);
+    if (!w) throw new Error('This workspace is no longer listed.');
+    return w;
+  }
+  workspaceHandler('workspace:create', async (p, name) => ({ workspace: await createWorkspace(db, p, name) }));
+  workspaceHandler('workspace:review', async (p, id) => {
+    const w = owned(p, id);
+    const report = await reviewWorkspace(p, w);
+    return { ...report, busy: workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles) };
+  });
+  workspaceHandler('workspace:finish', async (p, id, options) => {
+    const w = owned(p, id);
+    return finishWorkspace(db, p, w, options, async () => {
+      const sessions = await adapter.list();
+      if (projectById(p.id)?.path !== p.path) throw new Error('Project changed.');
+      const busy = workspaceBusy(p, w, terminals.list(), sessions, unsavedFiles);
+      if (busy) throw new Error(busy);
+    });
+  });
+
+  // ---- Files view. The page names a project and a source: 'project', or an agent's
   // session key for its worktree. The folder is always worked out here, never taken from the page.
   function fileSources(projectId) {
     const project = projectById(projectId);
     if (!project) return null;
     const list = [{ id: 'project', label: project.name, root: project.path, worktree: false }];
     const seen = new Set([path.resolve(project.path).toLowerCase()]);
+    for (const w of project.workspaces) {
+      if (workspacePresent(project, w)) list.push({ id: w.id, label: w.name, root: w.root, worktree: true, workspace: w });
+    }
     const sessions = monitor.current()?.projects.find((p) => p.id === project.id)?.sessions ?? [];
     for (const s of sessions) {
+      if (s.workspaceId) continue;
       const found = monitor.findSession(s.key);
       if (!found) continue;
       const wt = resolveWorktree(found.session, found.project, found.rememberedWorktree);
@@ -388,6 +432,7 @@ function registerIpc() {
   ipcMain.handle('files:write', async (_e, projectId, sourceId, rel, text, expected, force) => {
     const src = fileRoot(projectId, sourceId);
     if (!src) return { ok: false, error: 'That copy of the project is gone.' };
+    if (working.has(Number(projectId))) return { ok: false, error: busyError };
     const seen = expected && Number.isFinite(expected.size) && Number.isFinite(expected.mtimeMs) ? { size: expected.size, mtimeMs: expected.mtimeMs } : null;
     return files.writeFile(src.root, String(rel ?? ''), text, seen, { force: force === true });
   });
@@ -402,7 +447,9 @@ function registerIpc() {
     if (!src) return [];
     try {
       let changed;
-      if (src.worktree) {
+      if (src.workspace) {
+        changed = (await workspaceChanges(found.project, src.workspace)).files;
+      } else if (src.worktree) {
         const rep = await git.worktreeReport(found.project.path, src.root);
         changed = [...rep.committed, ...rep.uncommitted];
       } else {
@@ -419,12 +466,15 @@ function registerIpc() {
 
   // ---- New terminal: a plain shell (PowerShell; your login shell on a Mac) in the project folder. You type claude, codex… yourself.
   // The API key is still kept out, so a `claude` typed here uses your Claude Code login.
-  ipcMain.handle('shell:open', async (_e, projectId) => {
+  ipcMain.handle('shell:open', async (_e, projectId, workspaceId) => {
     const project = projectById(projectId);
     if (!project) return { ok: false, error: 'Unknown project.' };
     const sh = platform.shellSpec({ env: childEnv() });
-    const spec = { file: sh.file, args: sh.args, cwd: project.path, env: sh.env };
     try {
+      const w = workspaceId == null ? null : owned(project, workspaceId);
+      if (w) await verifyWorkspace(project, w);
+      if (working.has(project.id)) return { ok: false, error: busyError };
+      const spec = { file: sh.file, args: sh.args, cwd: w?.root ?? project.path, env: sh.env };
       return { ok: true, termId: terminals.open(spec, { label: `shell ${project.name}`, kind: 'shell' }) };
     } catch (err) {
       return { ok: false, error: errText(err) };
@@ -512,7 +562,13 @@ function registerIpc() {
 
   ipcMain.handle('term:open', async (_e, key) => {
     try {
-      return await openSession(String(key), { monitor, terminals, adapter, folderExists: existsSync });
+      const found = monitor.findSession(String(key));
+      if (found) {
+        const w = workspaceFor(found.session.cwd, found.project);
+        if (w) await verifyWorkspace(found.project, w);
+      }
+      return await openSession(String(key), { monitor, terminals, adapter,
+        folderExists: dir => !working.has(found?.project.id) && existsSync(dir) });
     } catch (err) {
       return { ok: false, error: errText(err) };
     }

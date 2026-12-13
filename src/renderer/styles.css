@@ -667,3 +667,20 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .ft-row.ft-switch .ft-caret { color: var(--accent); }
 .ft-go { flex: none; font-size: 11.5px; color: var(--muted); }
 .ft-row.ft-switch:hover .ft-go { color: var(--accent); }
+
+/* Project workspaces */
+.workspaces { margin-top: 14px; padding: 10px 0 2px; border-top: 1px solid var(--line); cursor: default; }
+.workspace-head, .workspace-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.workspace-head { justify-content: space-between; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.workspace-row { margin-top: 9px; padding: 9px; border-radius: 10px; background: #ffffff08; }
+.workspace-title, .workspace-base { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-title { font-size: 13px; font-weight: 600; }
+.workspace-base { color: var(--text-2); font-size: 12px; margin: 3px 0 7px; }
+.workspace-tools button { color: var(--text); padding: 5px 7px; font-size: 12px; background: #ffffff0a; border-radius: 6px; }
+.workspace-tools button:hover { background: #ffffff1c; }
+.workspace-field { display: grid; gap: 6px; margin: 16px 0; }
+.workspace-input { padding: 10px; border-radius: 9px; color: var(--text); background: var(--bg); border: 1px solid var(--line); }
+.workspace-branch { font-family: monospace; overflow-wrap: anywhere; }
+.workspace-diff { max-height: 30vh; overflow: auto; padding: 12px; border-radius: 10px; background: var(--bg); font: 12px/1.55 Consolas, monospace; }
+.workspace-diff .added { color: #86efac; }
+.workspace-diff .removed { color: #fda4af; }

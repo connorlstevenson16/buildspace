@@ -14,6 +14,15 @@ export function openDb(file) {
       color TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS workspaces (
+      id TEXT PRIMARY KEY,
+      project_path TEXT NOT NULL COLLATE NOCASE,
+      name TEXT NOT NULL COLLATE NOCASE,
+      root TEXT NOT NULL UNIQUE,
+      branch TEXT NOT NULL,
+      base TEXT NOT NULL,
+      UNIQUE(project_path, name)
+    );
     CREATE TABLE IF NOT EXISTS session_meta (
       session_key TEXT PRIMARY KEY,
       reviewed INTEGER NOT NULL DEFAULT 0,
@@ -30,6 +39,9 @@ export function openDb(file) {
   if (!metaCols.includes('display_name')) db.exec('ALTER TABLE session_meta ADD COLUMN display_name TEXT');
 
   const q = {
+    workspaces: db.prepare('SELECT id, name, root, branch, base FROM workspaces WHERE project_path = ? ORDER BY rowid'),
+    saveWorkspace: db.prepare('INSERT INTO workspaces(id,project_path,name,root,branch,base) VALUES (?,?,?,?,?,?)'),
+    forgetWorkspace: db.prepare('DELETE FROM workspaces WHERE id = ? AND project_path = ?'),
     listProjects: db.prepare('SELECT id, name, path, color FROM projects ORDER BY created_at'),
     addProject: db.prepare('INSERT INTO projects (name, path, color, created_at) VALUES (?, ?, ?, ?)'),
     projectByPath: db.prepare('SELECT id, name, path, color FROM projects WHERE path = ?'),
@@ -45,7 +57,9 @@ export function openDb(file) {
   };
 
   return {
-    listProjects: () => q.listProjects.all().map((r) => ({ ...r })),
+    listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(w => ({ ...w })) })),
+    saveWorkspace: (projectPath, w) => q.saveWorkspace.run(w.id, projectPath, w.name, w.root, w.branch, w.base),
+    forgetWorkspace: (projectPath, id) => q.forgetWorkspace.run(id, projectPath),
     addProject(name, path) {
       const existing = q.projectByPath.get(path);
       if (existing) return { ...existing };

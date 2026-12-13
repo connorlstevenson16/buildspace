@@ -49,7 +49,10 @@ contextBridge.exposeInMainWorld('buddy', {
   writeFile: (projectId, sourceId, rel, text, expected, force) => ipcRenderer.invoke('files:write', projectId, sourceId, rel, text, expected, force),
   setUnsavedCount: (n) => ipcRenderer.send('files:unsaved', n),
 
-  openShell: (projectId) => ipcRenderer.invoke('shell:open', projectId),
+  createWorkspace: (projectId, name) => ipcRenderer.invoke('workspace:create', projectId, name),
+  reviewWorkspace: (projectId, id) => ipcRenderer.invoke('workspace:review', projectId, id),
+  finishWorkspace: (projectId, id, options) => ipcRenderer.invoke('workspace:finish', projectId, id, options),
+  openShell: (projectId, workspaceId) => ipcRenderer.invoke('shell:open', projectId, workspaceId),
   moveToBackground: (termId, key) => ipcRenderer.invoke('shell:to-background', termId, key),
   onShellSessions: (cb) => subscribe('shell:sessions', cb),
   onCloseRequested: (cb) => subscribe('app:close-requested', cb),

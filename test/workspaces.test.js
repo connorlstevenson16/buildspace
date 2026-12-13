@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { openDb } from '../src/main/db.js';
+import { git, gitOk } from '../src/main/git.js';
+import { matchProject } from '../src/main/state.js';
+import { createMonitor } from '../src/main/monitor.js';
+import { createWorkspace, workspaceBusy, verifyWorkspace, workspacePresent, reviewWorkspace, finishWorkspace } from '../src/main/workspaces.js';
+
+async function setup(t) {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'buildspace-wt-'));
+  const root = path.join(tmp, 'demo project');
+  const db = openDb(path.join(tmp, 'test.db'));
+  t.after(async () => {
+    db.close();
+    await fs.rm(tmp, { recursive: true, force: true, maxRetries: 4 });
+  });
+  await fs.mkdir(root);
+  const run = (...args) => gitOk(root, args, 'setup');
+  await run('init', '-b', 'main');
+  await run('config', 'user.name', 'Test');
+  await run('config', 'user.email', 'test@example.invalid');
+  await fs.writeFile(path.join(root, 'app.txt'), 'original\n');
+  await fs.writeFile(path.join(root, '.gitignore'), 'ignored.txt\n');
+  await run('add', '.');
+  await run('commit', '-m', 'base');
+  db.addProject('demo', root);
+  const w = await createWorkspace(db, db.listProjects()[0], 'Theme');
+  const p = db.listProjects()[0];
+  const review = () => reviewWorkspace(p, w);
+  const finish = (rep, action = 'merge', typed = '') =>
+    finishWorkspace(db, p, w, { action, typed, version: rep.version }, async () => {});
+  return { db, p, w, review, finish, run };
+}
+
+test('isolated work is owned across project removal and mapped for both providers', async t => {
+  const { db, p, w } = await setup(t);
+  db.removeProject(p.id);
+  db.addProject('demo', p.path);
+  assert.deepEqual(db.listProjects()[0].workspaces, [w]);
+  assert.equal(matchProject(path.join(w.root, 'src'), [p]), p);
+  assert.equal(matchProject(w.root + '-other', [p]), null);
+  const sessions = ['claude-code', 'codex'].map(tool => ({ key: tool, tool, cwd: w.root, state: 'working', kind: 'interactive' }));
+  const mon = createMonitor({ adapter: { list: async () => sessions, readTranscript: async () => null, listSubagents: async () => [] }, db, onSnapshot() {} });
+  await mon.poll();
+  assert.deepEqual(mon.current().projects[0].sessions.map(s => s.workspaceId), [w.id, w.id]);
+  assert(workspaceBusy(p, w, [{ cwd: w.root }], [], 0));
+  assert(workspaceBusy(p, w, [], sessions, 0));
+  assert(workspaceBusy(p, w, [], [], 1));
+  assert.equal(workspaceBusy(p, w, [], [], 0), null);
+  assert(!workspacePresent(p, { ...w, root: p.path }));
+  await assert.rejects(createWorkspace(db, p, 'theme'), /already/);
+  await gitOk(w.root, ['switch', '-c', 'another'], 'switch');
+  await assert.rejects(verifyWorkspace(p, w), /branch/);
+});
+
+test('review includes local and committed edits, merge removes only the owned copy', async t => {
+  const { db, p, w, run, review, finish } = await setup(t);
+  await fs.writeFile(path.join(w.root, 'app.txt'), 'changed\n');
+  await gitOk(w.root, ['commit', '-am', 'update'], 'commit');
+  await fs.writeFile(path.join(w.root, 'new file.txt'), 'extra\n');
+  const report = await review();
+  assert.equal(report.files.length, 2);
+  assert.match(report.preview, /changed/);
+  assert.match(report.preview, /extra/);
+  assert.equal(await run('status', '--porcelain'), '');
+  assert.deepEqual(await finish(report), {});
+  assert.equal((await fs.readFile(path.join(p.path, 'new file.txt'), 'utf8')).trim(), 'extra');
+  assert.equal(db.listProjects()[0].workspaces.length, 0);
+  assert.equal((await git(p.path, ['rev-parse', '--verify', w.branch])).code !== 0, true);
+});
+
+test('stale reviews, sensitive files and incorrect discard names cannot finish', async t => {
+  const { p, w, review, finish } = await setup(t);
+  await fs.writeFile(path.join(w.root, 'app.txt'), 'a\n');
+  const old = await review();
+  await fs.writeFile(path.join(w.root, 'app.txt'), 'b\n');
+  await assert.rejects(finish(old), /changed/);
+  await fs.writeFile(path.join(w.root, '.env'), 'example');
+  const rep = await review();
+  assert.equal(rep.preview, '');
+  await assert.rejects(finish(rep), /sensitive/);
+  await assert.rejects(finish(rep, 'discard', 'wrong'), /name/);
+  assert(workspacePresent(p, w));
+  await finish(rep, 'discard', w.name);
+  assert(!workspacePresent(p, w));
+});
+
+test('conflict abort restores project and preserves workspace commit', async t => {
+  const { p, w, run, review, finish } = await setup(t);
+  await fs.writeFile(path.join(p.path, 'app.txt'), 'main\n');
+  await fs.writeFile(path.join(w.root, 'app.txt'), 'other\n');
+  await run('commit', '-am', 'mine');
+  const before = await run('rev-parse', 'HEAD');
+  await assert.rejects(finish(await review()), /Merge aborted/);
+  assert.equal(await run('status', '--porcelain'), '');
+  assert.equal(await run('rev-parse', 'HEAD'), before);
+  assert.equal(await fs.readFile(path.join(w.root, 'app.txt'), 'utf8'), 'other\n');
+  assert.notEqual((await git(p.path, ['rev-parse', '--verify', 'MERGE_HEAD'])).code, 0);
+});
+
+test('an unrelated dirty project, active session or changed base prevents merge', async t => {
+  const { db, p, w, run, review, finish } = await setup(t);
+  await fs.writeFile(path.join(w.root, 'app.txt'), 'workspace\n');
+  await fs.writeFile(path.join(p.path, 'pending.txt'), 'keep me');
+  const dirty = await review();
+  assert.match(dirty.blocked, /stash/);
+  await assert.rejects(finish(dirty), /stash/);
+  assert.equal(await fs.readFile(path.join(p.path, 'pending.txt'), 'utf8'), 'keep me');
+  await run('add', 'pending.txt');
+  await run('commit', '-m', 'mine');
+  const report = await review();
+  await assert.rejects(finishWorkspace(db, p, w, { action: 'discard', typed: w.name, version: report.version },
+    async () => { throw new Error('active session'); }), /active session/);
+  await run('switch', '-c', 'another-target');
+  assert.match((await review()).blocked, /Switch the project back/);
+  assert.equal(await fs.readFile(path.join(w.root, 'app.txt'), 'utf8'), 'workspace\n');
+});
+
+test('merge preserves ignored files and other isolated workspaces', async t => {
+  const { db, p, w, review, finish } = await setup(t);
+  const second = await createWorkspace(db, p, 'Other');
+  await fs.writeFile(path.join(w.root, 'ignored.txt'), 'local only');
+  await fs.writeFile(path.join(w.root, 'app.txt'), 'updated\n');
+  const result = await finish(await review());
+  assert.match(result.cleanupError, /Ignored files/);
+  assert.equal(await fs.readFile(path.join(w.root, 'ignored.txt'), 'utf8'), 'local only');
+  assert.equal((await fs.readFile(path.join(p.path, 'app.txt'), 'utf8')).trim(), 'updated');
+  assert.equal((await fs.readFile(path.join(second.root, 'app.txt'), 'utf8')).trim(), 'original');
+  assert.equal(db.listProjects()[0].workspaces.length, 2);
+});
+
+test('a replacement directory cannot be discarded even with a previously valid review', async t => {
+  const { p, w, review, finish } = await setup(t);
+  const rep = await review();
+  await fs.rename(w.root, w.root + '-moved');
+  await fs.mkdir(w.root);
+  await fs.writeFile(path.join(w.root, 'keep.txt'), 'unrelated');
+  assert(!workspacePresent(p, w));
+  await assert.rejects(finish(rep, 'discard', w.name), /missing or replaced/);
+  assert.equal(await fs.readFile(path.join(w.root, 'keep.txt'), 'utf8'), 'unrelated');
+});

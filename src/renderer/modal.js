@@ -40,7 +40,7 @@ export function showModal({ icon = '?', color, title, body, typeToConfirm, typeL
         b.textContent = a.busyLabel ?? 'Working…';
         let res;
         try {
-          res = await a.run();
+          res = await a.run(input.value.trim());
         } catch (err) {
           res = { ok: false, error: String(err?.message ?? err) };
         }
@@ -86,7 +86,8 @@ export function showModal({ icon = '?', color, title, body, typeToConfirm, typeL
     backdrop.addEventListener('mousedown', onBackdrop);
     backdrop.hidden = false;
     // Never start focus on a destructive button: a stray Enter must be harmless.
-    const safe = buttons.filter((b, i) => actions[i].kind !== 'danger').at(-1);
+    const safe = buttons.find((b, i) => actions[i].initialFocus && actions[i].kind !== 'danger')
+      ?? buttons.filter((b, i) => actions[i].kind !== 'danger').at(-1);
     (typeToConfirm ? input : safe ?? buttons[0])?.focus();
   });
 }

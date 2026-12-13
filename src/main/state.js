@@ -9,8 +9,13 @@ function norm(p) {
   return caseInsensitive ? r.toLowerCase() : r;
 }
 
-// A session belongs to a project if its cwd is the project folder or one of the project's
-// Claude worktrees (<project>/.claude/worktrees/<name>). The deepest matching project wins.
+export function workspaceFor(cwd, project) {
+  if (!cwd) return null;
+  const c = norm(cwd);
+  return project.workspaces?.find(w => c === norm(w.root) || c.startsWith(norm(w.root) + path.sep)) ?? null;
+}
+
+// Match the main folder, a registered workspace or a legacy Claude worktree.
 export function matchProject(cwd, projects) {
   if (!cwd) return null;
   const c = norm(cwd);
@@ -18,7 +23,7 @@ export function matchProject(cwd, projects) {
   for (const p of projects) {
     const root = norm(p.path);
     const wt = norm(path.join(p.path, '.claude', 'worktrees')) + path.sep;
-    const hit = c === root || c.startsWith(caseInsensitive ? wt.toLowerCase() : wt);
+    const hit = workspaceFor(cwd, p) || c === root || c.startsWith(caseInsensitive ? wt.toLowerCase() : wt);
     if (hit && (!best || root.length > norm(best.path).length)) best = p;
   }
   return best;

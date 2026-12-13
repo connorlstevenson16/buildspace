@@ -1,7 +1,7 @@
 import { sessionCapabilities } from './session-capabilities.js';
 // Polls the adapter, matches sessions to projects, derives app states,
 // and hands a complete snapshot to the window whenever anything visible changes.
-import { matchProject, deriveState, summarizeCounts, worktreeName } from './state.js';
+import { workspaceFor, matchProject, deriveState, summarizeCounts, worktreeName } from './state.js';
 
 // changedFiles(session, project, rememberedWorktree) → Promise<number|null>: how many files a
 // finished agent changed. Only called when an agent becomes done/stopped, then cached until its
@@ -53,7 +53,8 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
       m.prevRaw = s.state;
       if (worktreeName(s.cwd)) m.worktree = s.cwd; // remembered: a stopped session reports the repo root instead
 
-      const capabilities = sessionCapabilities(s);
+      const workspace = workspaceFor(s.cwd, project);
+      const capabilities = sessionCapabilities(s, workspace);
       const { appState, reason } = deriveState(s, { reviewed: db.isReviewed(s.key) });
       let transcript = null;
       let subagents = [];
@@ -81,7 +82,8 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         tool: s.tool ?? 'claude-code', // which CLI it belongs to
         name: db.displayName(s.key) ?? ownName,
         ownName, // its name in Claude Code, shown when you rename it
-        worktree: worktreeName(s.cwd) ?? worktreeName(m.worktree),
+        workspaceId: workspace?.id ?? null,
+        worktree: workspace?.name ?? worktreeName(s.cwd) ?? worktreeName(m.worktree),
         startedAt: s.startedAt,
         appState,
         rawState: s.state,
@@ -160,7 +162,7 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
       const s = latestSessions.find((x) => x.key === key);
       if (!s) return null;
       const project = matchProject(s.cwd, db.listProjects());
-      return project ? { session: s, capabilities: sessionCapabilities(s), project, rememberedWorktree: mem.get(key)?.worktree ?? null } : null;
+      return project ? { session: s, capabilities: sessionCapabilities(s, workspaceFor(s.cwd, project)), project, rememberedWorktree: mem.get(key)?.worktree ?? null } : null;
     },
   };
 }

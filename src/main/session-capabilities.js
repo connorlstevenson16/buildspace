@@ -2,7 +2,7 @@
 // be focused by the renderer, even when there is no way to reconnect to a session.
 import { deriveState } from './state.js';
 
-export function sessionCapabilities(s) {
+export function sessionCapabilities(s, workspace = null) {
   const claude = (s.tool ?? 'claude-code') === 'claude-code';
   const managed = claude && s.kind === 'background' && Boolean(s.shortId);
   const resume = s.tool === 'codex' && Boolean(s.resumeId) && s.key === `codex-${s.resumeId}`;
@@ -15,7 +15,7 @@ export function sessionCapabilities(s) {
     background: claude && s.kind === 'interactive' && s.pid != null,
     reply: attach && !permission && (appState === 'idle' || appState === 'needs-you'),
     stop: attach && s.pid != null,
-    inspectChanges: managed && (s.state === 'done' || s.state === 'stopped'),
+    inspectChanges: !workspace && managed && (s.state === 'done' || s.state === 'stopped'),
     review: s.state === 'done',
     detectPermissions: claude || (resume && s.hookEvents === true),
     steps: claude || resume,

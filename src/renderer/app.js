@@ -1,3 +1,4 @@
+import { createWorkspaceView } from './workspace-view.js';
 import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
 import { providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
 import { createGraph } from './graph.js';
@@ -147,21 +148,22 @@ function render() {
 // You type claude, codex, or anything else yourself. It lives only as long as its tab (or the app).
 let opening = false;
 const shellCounter = new Map(); // project id -> how many terminals it has had (for "Terminal 3")
-async function newTerminalFor(projectId) {
+const workspaceView = createWorkspaceView({ h, openTerminal: newTerminalFor, showFiles: (pid, id) => filesView.show(pid, id) });
+async function newTerminalFor(projectId, workspace = null) {
   if (opening) return; // a double-click opens one, not two
   if (currentProject()?.id !== projectId) openProject(projectId);
   if (selectedKey) select(null);
   opening = true;
   $('new-term').disabled = true;
   try {
-    const res = await window.buddy.openShell(projectId);
+    const res = await window.buddy.openShell(projectId, workspace?.id);
     if (!res.ok) {
       showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t open a terminal', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
       return;
     }
     const n = (shellCounter.get(projectId) ?? 0) + 1;
     shellCounter.set(projectId, n);
-    openTab({ kind: 'shell', name: `Terminal ${n}`, projectId }, res.termId, {
+    openTab({ kind: 'shell', name: workspace ? workspace.name + ' · ' + n : `Terminal ${n}`, projectId, workspace }, res.termId, {
       onExit: () => removeTab(res.termId), // you typed `exit`: the tab goes away
     });
   } finally {
@@ -310,6 +312,7 @@ function renderTabs() {
   $('term-sub').textContent = !t ? '' : t.kind === 'trust' ? 'Just choose “Yes, I trust this folder”. Your agent starts by itself after'
     : t.ended ? 'This view has closed. Close the tab or reopen the session.'
     : s ? [sessionLine(s), s.worktree ? 'Worktree ' + s.worktree : t.kind === 'shell' ? t.name : s.kind === 'background' ? 'Background session' : 'Resumed session'].join(' · ')
+    : t.workspace ? 'Workspace · ' + t.workspace.name + ' · ' + t.workspace.root
     : t.kind === 'shell' ? [IS_MAC ? 'Terminal' : 'PowerShell', snapshot.projects.find((p) => p.id === t.projectId)?.path].join(' · ')
     : 'Waiting for session details…';
   $('term-popout').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.attach;
@@ -617,7 +620,7 @@ function shellRow(t) {
         },
       }, '✎'),
       closeShellButton(t, t.name)),
-    h('span', { class: 'agent-sum' }, inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : 'Terminal · project folder'));
+    h('span', { class: 'agent-sum' }, inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : t.workspace ? 'Terminal · ' + t.workspace.name : 'Terminal · project folder'));
 }
 
 // The inline name box used by agent and terminal rows. Enter or clicking away saves, Esc cancels.
@@ -717,6 +720,7 @@ function renderSidebar(project, vis) {
             newTerminalFor(p.id);
           },
         }, '＋ New terminal'),
+        active && workspaceView.section(p),
         !active && h('button', {
           class: 'card-add',
           title: `New terminal in ${p.name}`,
@@ -885,7 +889,7 @@ function renderPanel() {
   const meta = [
     providerName(s.tool),
     s.kind === 'background' ? 'Background session' : 'Terminal session',
-    s.worktree && `worktree ${s.worktree}`,
+    s.worktree && (s.workspaceId ? 'Workspace ' : 'Worktree ') + s.worktree,
     s.startedAt && `started ${timeAgo(s.startedAt)}`,
   ].filter(Boolean).join(' · ');
 
@@ -913,10 +917,14 @@ function renderPanel() {
       s.capabilities.review &&
         h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed) },
           s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
-      s.worktree && h('button', { class: 'btn', title: 'See the files in this agent’s own copy of the project', onclick: () => filesView.show(found.p.id, s.key) }, 'Browse its files'),
+      s.worktree && h('button', { class: 'btn', title: 'See the files in this agent’s own copy of the project', onclick: () => filesView.show(found.p.id, s.workspaceId ?? s.key) }, 'Browse its files'),
       open?.kind === 'shell' && s.capabilities.background && h('button', {
         class: 'btn', onclick: () => moveToBackground(open, s.key),
       }, 'Keep running after I close'),
+      s.workspaceId && h('button', { class: 'btn', onclick: e => {
+        const w = found.p.workspaces.find(w => w.id === s.workspaceId);
+        if (w) workspaceView.review(found.p, w, e.currentTarget);
+      } }, 'Review workspace'),
       stop && h('button', { class: 'btn', onclick: () => requestStop(s) }, stop === 'stop' ? 'Stop' : 'Stop in terminal…')),
 
     s.lastText && lastReply(s),
@@ -1200,7 +1208,12 @@ addEventListener('keydown', (e) => {
   runShortcut(action);
 }, true);
 $('term-chip').addEventListener('click', showSheet);
-$('term-files').addEventListener('click', () => currentProject() && filesView.show(currentProject().id));
+$('term-files').addEventListener('click', () => {
+  const t = activeTabInfo();
+  if (currentProject() && t?.projectId === currentProject().id) {
+    filesView.show(t.projectId, t.workspace?.id ?? tabSession(t)?.workspaceId ?? 'project');
+  }
+});
 $('files-terms').addEventListener('click', showSheet);
 $('files-btn').addEventListener('click', () => currentProject() && filesView.toggle(currentProject().id));
 $('term-popout').addEventListener('click', popOutActive);

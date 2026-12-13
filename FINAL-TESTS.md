@@ -41,3 +41,11 @@ Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings
 - [ ] With a disposable clipboard value, check Copy & open terminal on Windows and Mac. Verify manual paste, multiline normalization, keyboard shortcut, clipboard denial and no automatic submission. Confirm no draft control appears for a permission prompt.
 - [ ] Exercise Claude background Send with and without a visible tab. Check an intervening permission or exit, failed stop and background transfer at the tab limit.
 - [ ] Test Cancel, Hide instead, Close tab and app quit with only resumed Codex tabs, with mixed tabs and with unsaved files. Compare with and without the daemon. Verify manual interrupt guidance and that the CLI receives no automatic input.
+
+## Phase 6 - Independent Git workspaces
+
+- [ ] In a disposable repo create two workspaces. Run Claude Code in one and Codex in the other, then switch tools. Verify session grouping, reopen, Files, changes and persistence across restart. Repeat with neither CLI installed.
+- [ ] Check that open terminals, live sessions and unsaved edits prevent finishing. On Windows check for orphaned PowerShell processes after tab close and app quit. The scratch preview logged an AttachConsole error on tab close.
+- [ ] Review and merge committed and local edits. Try changing a file during review, a dirty target, a failing Git hook and a conflict. Verify the project stays intact on conflict and the workspace remains recoverable.
+- [ ] Check ignored files survive merge. Cancel discard, try the wrong name, then confirm the exact name on a disposable copy. Verify the other workspace and original folder are untouched.
+- [ ] Repeat on a real Mac, including sibling folder permissions, paths with spaces, login shell and terminal shutdown.

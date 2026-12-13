@@ -111,6 +111,18 @@ Safety rules for these features:
 - **Never auto-approves.** The app always uses Claude Code's manual permission mode and never answers permission prompts for you: you review those in the terminal.
 - **Your Claude login, not API billing.** Sessions started from the app never get `ANTHROPIC_API_KEY`, so they use your Claude Code login rather than pay-per-use API credit.
 
+## Working in isolation
+
+Choose **New workspace** under **Workspaces** in a Git project. Give it a name and BuildSpace opens a terminal in a separate Git worktree beside the project folder. The copy starts at the current branch’s last commit. Uncommitted changes in the project stay there. Type `claude`, `codex` or any shell command yourself.
+
+- **Terminal** opens a shell in that copy. Closing a tab leaves the workspace available for later.
+- **Files** opens the copy for editing and shows changes from the workspace branch and local edits.
+- **Review** shows changed paths, a limited preview and the original target branch. Finish active sessions, close workspace terminals and save editor changes first. Keep the project folder clean and on the original branch.
+
+Confirming a merge commits listed local edits on the workspace branch before merging. If Git reports conflicts, BuildSpace aborts the merge and keeps the workspace for you to resolve them. After a successful merge it removes the worktree and its generated `buildspace/…` branch when safe. Ignored files stay out of the commit and keep the workspace on disk.
+
+**Discard** requires typing the workspace name. It removes the copy, including ignored files and uncommitted edits, and deletes its branch. Use **Keep workspace** to leave everything in place.
+
 ## Finding a session
 
 Claude Code and Codex sessions show the task name above the provider and status. Select a sidebar row to go to its terminal when available. Select a planet for details. Right-click a row or planet for session actions, including rename and review. Renaming a session changes its BuildSpace label and leaves the original shell name intact.
