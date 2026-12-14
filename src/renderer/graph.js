@@ -1,3 +1,4 @@
+import { placeCaptions } from './captions.js';
 import { sessionLine } from '../shared/session-labels.js';
 // Space-themed canvas: projects are galaxies (home), and inside a project the project is a sun with
 // each agent as a planet and its helpers as moons. Hover focus, scroll-to-zoom and drag-to-pan. app.js owns the data; this file only draws and hit-tests.
@@ -145,7 +146,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     hits = [];
     if (w > 0 && h > 0) {
       if (view.mode === 'home') drawHome(t);
-      else drawProject(t);
+      else drawProject(t, k);
     }
     ctx.globalAlpha = 1;
     requestAnimationFrame(frame);
@@ -330,7 +331,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
 
   // ---------- Project: the project is a sun; each agent is a planet on its own orbit ----------
   let orbitClock = 0, lastT = 0;
-  function drawProject(t) {
+  function drawProject(t, k) {
     const p = view.project;
     if (!p) return;
     // orbits pause while you're pointing at something, so planets are easy to click
@@ -351,8 +352,10 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     const planets = ss.map((s, i) => {
       const rr = first + i * gap;
       // Keep angular speed independent of the panel width so opening it cannot jump the orbit.
-      const speed = 0.9 / Math.pow((145 + i * 58) / 60, 1.5);
-      const a = i * 2.39996 - Math.PI / 2 + orbitClock * speed;
+      // In a crowded view, keep angular separation as the orbits turn.
+      const dense = ss.length > 6;
+      const speed = dense ? 0.065 : 0.9 / Math.pow((145 + i * 58) / 60, 1.5);
+      const a = i * (dense ? 2 * Math.PI / ss.length : 2.39996) - Math.PI / 2 + orbitClock * speed;
       return { s, i, rr, a, speed, look: looks.get(s.key), x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr * flat };
     });
 
@@ -374,6 +377,17 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     drawSun(p, cx, cy, t);
     extras.drawFlare(nowS, cx, cy, 34, p.color);
     front.forEach((pl) => drawPlanet(pl, p, t, cx, cy, flat));
+    const bounds = {
+      cx, cy, left: cx - (available / 2 + cam.x) / k, right: cx + (available / 2 - cam.x) / k,
+      top: cy - (cy + cam.y) / k, bottom: cy + (cy - cam.y) / k,
+    };
+    for (const { s, x, y, width } of placeCaptions(planets, hits, bounds, selectedKey, hover?.parent ?? hover?.data)) {
+      ctx.save();
+      ctx.globalAlpha *= focusOf('session', s, p);
+      label(s.name, x, y - 3, 12.5, '#dfe3ec', 600, width);
+      label(sessionLine(s), x, y + 12, 11, '#adb7ce', 500, width);
+      ctx.restore();
+    }
     label(p.name, cx, cy + 34 + 26, 15, '#eef0f5', 600); // on top, so passing planets never hide it
     label(p.countLine, cx, cy + 34 + 44, 12, p.counts['needs-you'] ? '#fbbf24' : '#7d8496', 500);
   }
@@ -444,13 +458,6 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     else if (hover?.data === s) ring(x, y, r + 8, '#ffffff', 0.5, 1.5);
     hits.push({ x, y, r: r + 2, kind: 'session', data: s, project: p });
 
-    const nameY = y + r + 22 + (subs.length ? 10 : 0);
-    const margin = Math.max(0, (w - inset) / 2 - 106);
-    // Nudge captions away from the sun as a planet passes beside it.
-    const offset = Math.sign(x - cx) * Math.max(0, 145 - Math.abs(x - cx)) * Math.max(0, 1 - Math.abs(nameY - cy) / 85);
-    const labelX = clamp(x + offset, cx - margin, cx + margin);
-    label(s.name, labelX, nameY, 12.5, '#dfe3ec', 600);
-    label(sessionLine(s), labelX, nameY + 15, 11, '#adb7ce', 500);
     if (s.changedFiles > 0) badge(`+${s.changedFiles}`, x + r * 0.8, y - r * 0.9);
     ctx.restore();
   }
@@ -587,13 +594,13 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     ctx.fillText(text, x + 3, y + 0.5);
   }
 
-  function label(text, x, y, size, color, weight) {
+  function label(text, x, y, size, color, weight, width = 200) {
     if (!text) return;
     ctx.font = `${weight} ${size}px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     let s = text;
-    while (s.length > 3 && ctx.measureText(s).width > 200) s = s.slice(0, -2);
+    while (s.length > 3 && ctx.measureText(s).width > width) s = s.slice(0, -2);
     if (s !== text) s = s.slice(0, -1) + '…';
     // dark outline keeps labels readable over links
     ctx.lineWidth = 4;

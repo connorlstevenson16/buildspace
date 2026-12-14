@@ -20,20 +20,21 @@ export async function recordEvent(home, input) {
   await fs.appendFile(file, JSON.stringify(row) + '\n', { mode: 0o600 });
 }
 
-export async function readEvents(home, session, turn) {
+export async function readEvents(home, session, turn, cache = {}) {
   if (!valid(session) || !valid(turn)) return null;
   const waiting = new Set();
   const helpers = new Map();
   let interrupted = false;
   let file;
   try {
-    file = await fs.open(fileFor(home, session, turn), 'r');
-    const { size } = await file.stat();
-    const buffer = Buffer.alloc(Math.min(size, 65536));
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, size - buffer.length);
-    const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
-    lines.pop();
-    for (const line of lines) {
+    const name = fileFor(home, session, turn);
+    file = await fs.open(name, 'r');
+    const { size, mtimeMs, ino } = await file.stat();
+    const stamp = JSON.stringify([name, ino, size, mtimeMs]);
+    if (cache.stamp === stamp) return cache.result;
+    // A pending request can predate the last block. Replay changed logs in
+    // chunks and ignore incomplete records until their newline is present.
+    for await (const line of completeLines(file, size)) {
       let row;
       try { row = JSON.parse(line); } catch { continue; }
       if (!events.includes(row?.event) || (row.agent !== null && !valid(row.agent))) continue;
@@ -46,10 +47,28 @@ export async function readEvents(home, session, turn) {
         helpers.set(agent, { id: agent, description, finished: event === 'SubagentStop' });
       }
     }
-    return { permission: waiting.size > 0, interrupted, helpers: [...helpers.values()].slice(-32) };
+    cache.result = { permission: waiting.size > 0, interrupted, helpers: [...helpers.values()].slice(-32) };
+    cache.stamp = stamp;
+    return cache.result;
   } catch {
+    cache.stamp = null;
     return null;
   } finally {
     await file?.close().catch(() => {});
+  }
+}
+
+async function* completeLines(file, size) {
+  const buffer = Buffer.alloc(Math.min(size, 65536));
+  let carry = '';
+  for (let offset = 0; offset < size;) {
+    const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+    if (!bytesRead) throw new Error('Hook log changed while reading');
+    offset += bytesRead;
+    // Event names and hashed IDs are ASCII. Bound partial malformed records.
+    const lines = (carry + buffer.toString('utf8', 0, bytesRead)).split('\n');
+    carry = lines.pop();
+    if (carry.length > 1024) carry = '!';
+    yield* lines;
   }
 }

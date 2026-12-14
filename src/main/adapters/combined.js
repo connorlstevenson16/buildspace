@@ -9,9 +9,9 @@ export function combineAdapters(primary, others = [], { log = () => {} } = {}) {
     return owner[method](session, ...rest);
   };
 
-  async function pollProviders() {
+  async function pollProviders({ strict = false } = {}) {
     const results = await Promise.allSettled(providers.map(async (provider) => {
-      const rows = await provider.list();
+      const rows = await provider.list({ strict });
       return rows.map((s) => ({ ...s, tool: provider.id }));
     }));
     const sessions = [];
@@ -36,7 +36,7 @@ export function combineAdapters(primary, others = [], { log = () => {} } = {}) {
     pollProviders,
     async list() {
       // Worktree safety checks must never treat a failed poll as an empty folder.
-      const { sessions, errors } = await pollProviders();
+      const { sessions, errors } = await pollProviders({ strict: true });
       if (errors.length) throw new Error(errors.join(' '));
       return sessions;
     },

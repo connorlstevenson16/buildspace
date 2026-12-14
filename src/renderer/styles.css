@@ -289,6 +289,7 @@ button.link:hover { background: #ff4d6d14; }
 .empty .setup-card { pointer-events: auto; width: 460px; max-width: calc(100% - 48px); }
 
 .legend { display: flex; gap: 14px; padding: 8px 14px; font-size: 12px; color: var(--text-2); }
+.stage:has(.panel.open) .legend { max-width: calc(100% - 428px); flex-wrap: wrap; gap: 6px 12px; }
 .legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .lg { width: 8px; height: 8px; border-radius: 50%; background: var(--c); display: inline-block; }
 .lg.working, .lg.needs-you { box-shadow: 0 0 8px var(--c); }

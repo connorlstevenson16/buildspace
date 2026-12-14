@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { readEvents } from './hook-events.js';
 // Codex CLI adapter: watch only. It reads the session files Codex writes under ~/.codex/sessions
 // (verified in SPIKE.md "Codex CLI") so a `codex` you run in a terminal shows up with a status. It never
@@ -32,7 +33,15 @@ export function createCodexAdapter({
   let names = new Map();
   let namesStamp = '';
 
-  async function list() {
+  // Polling and worktree safety checks can overlap. Consume each byte once.
+  let pending = Promise.resolve();
+  function list({ strict = false } = {}) {
+    const result = pending.then(() => scan(strict));
+    pending = result.catch(() => {});
+    return result;
+  }
+
+  async function scan(strict) {
     await findFiles();
     await readNames();
     const t = now();
@@ -40,10 +49,17 @@ export function createCodexAdapter({
     for (const file of known) {
       const f = await readNew(file);
       // Never announce a historical wait or finish while catching up on a large file.
-      if (!f || f.catchingUp) continue;
-      if (t - f.mtimeMs > RECENT_MS) continue;
-      if (f.rollout.subThread) continue;
-      f.rollout.hooks = await readEvents(home, f.rollout.id, f.rollout.turnId);
+      if (!f || t - f.mtimeMs > RECENT_MS || f.rollout.subThread) continue;
+      if (f.catchingUp) {
+        // Worktree checks must not mistake incomplete status for an empty folder.
+        if (strict) {
+          const s = toSession(f.rollout);
+          if (!s) throw new Error('Still reading a Codex session.');
+          sessions.push({ ...s, state: 'working', turnOpen: true });
+        }
+        continue;
+      }
+      f.rollout.hooks = await readEvents(home, f.rollout.id, f.rollout.turnId, f.events);
       const idleForMs = t - f.mtimeMs;
       // Only ask about running programs when it matters: a turn still open but quiet for a while.
       const running = f.rollout.turnOpen && idleForMs > 60_000 ? codexRunning() : null;
@@ -98,7 +114,7 @@ export function createCodexAdapter({
       return null;
     }
     let f = files.get(file);
-    if (!f || st.size < f.offset) f = { offset: 0, carry: '', rollout: newRollout(), mtimeMs: st.mtimeMs };
+    if (!f || st.size < f.offset) f = { offset: 0, carry: '', decoder: new StringDecoder('utf8'), events: {}, rollout: newRollout(), mtimeMs: st.mtimeMs };
     files.set(file, f);
     f.mtimeMs = st.mtimeMs;
     // An old, finished file that has never been read doesn't need reading at all.
@@ -112,7 +128,7 @@ export function createCodexAdapter({
         const { bytesRead } = await handle.read(buf, 0, length, f.offset);
         f.offset += bytesRead;
         f.catchingUp = f.offset < st.size;
-        const lines = (f.carry + buf.toString('utf8', 0, bytesRead)).split('\n');
+        const lines = (f.carry + f.decoder.write(buf.subarray(0, bytesRead))).split('\n');
         f.carry = lines.pop() ?? ''; // a half-written last line waits for its ending
         for (const line of lines) feedLine(f.rollout, line);
       } catch (err) {

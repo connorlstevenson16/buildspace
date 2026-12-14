@@ -270,3 +270,44 @@ test('helpers belong to their parent and interrupts end pending activity', async
   assert((await adapter.listSubagents(s)).every(a => a.finished));
   assert.equal((await adapter.readTranscript(s)).steps[0].pending, false);
 });
+
+test('a large rollout stays quiet during catch-up and preserves UTF-8 split between polls', async t => {
+  const { home, file } = scratchHome(t);
+  const adapter = createCodexAdapter({ home });
+  const start = commandSample.slice(0, 2).join('\n') + '\n';
+  const message = '{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"';
+  const padding = 8 * 1024 * 1024 - Buffer.byteLength(start + message) - 2;
+  fs.writeFileSync(file, start + ' '.repeat(padding) + '\n' + message + '🎉 done"}}\n');
+  assert.deepEqual(await adapter.list(), []);
+  const [s] = await adapter.list();
+  assert.equal(s.state, 'done');
+  assert.equal((await adapter.readTranscript(s)).lastText, '🎉 done');
+});
+
+test('a long hook log preserves outstanding requests across helpers and ignores malformed lines', async t => {
+  const { home, file } = scratchHome(t);
+  fs.writeFileSync(file, commandSample.slice(0, 3).join('\n') + '\n');
+  const adapter = createCodexAdapter({ home });
+  const poll = async () => (await adapter.list())[0];
+  await recordEvent(home, hook('PermissionRequest', { agent_id: 'secret-helper', prompt: 'private' }));
+  const dir = path.join(home, 'buildspace-events');
+  const log = path.join(dir, fs.readdirSync(dir)[0]);
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /secret-helper|private/);
+  fs.appendFileSync(log, 'invalid\n' + '{"event":"PostToolUse","agent":null}\n'.repeat(2100));
+  assert.equal((await poll()).waitingFor, 'permission prompt');
+  await recordEvent(home, hook('PreModelRequest', { agent_id: 'secret-helper' }));
+  assert.equal((await poll()).state, 'working');
+  await recordEvent(home, hook('PermissionRequest'));
+  assert.equal((await poll()).waitingFor, 'permission prompt');
+  fs.unlinkSync(log);
+  assert.equal((await poll()).state, 'working');
+});
+
+test('overlapping safety checks protect a workspace until a large session has caught up', async t => {
+  const { home, file } = scratchHome(t);
+  fs.writeFileSync(file, commandSample.slice(0, 2).join('\n') + '\n' + ' '.repeat(8 * 1024 * 1024) + '\n' + commandSample.at(-1) + '\n');
+  const adapter = combineAdapters(createCodexAdapter({ home }));
+  const [guard, live] = await Promise.all([adapter.list(), adapter.pollProviders()]);
+  assert.equal(guard[0].turnOpen, true);
+  assert.equal(live.sessions[0].state, 'done');
+});

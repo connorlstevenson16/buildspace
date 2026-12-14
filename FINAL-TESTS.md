@@ -2,6 +2,22 @@
 
 Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings. Keep real projects, credentials and raw transcripts out of test artifacts. Record platform, versions and results here. Live model tests need separate authorization under the offline rule.
 
+## Windows integration run, 2026-12-13
+
+Windows 11 build 26300, Electron 45.6.1, Node 26.13.0, Git 2.56.0.windows.4, Claude Code 2.1.346 and Codex CLI 0.177.4. Used disposable repositories, isolated app and CLI data, and no live model requests. All 195 automated tests passed. A box below stays open when part of its scenario still needs real users, providers or hardware.
+
+- [x] Offline Codex stdio probe initialized, listed no scratch threads and reported all 11 configured hooks untrusted with zero errors or warnings. Claude Code returned an empty scratch agent list.
+- [x] Adapter checks passed with neither provider, Claude alone, Codex alone and both. Used the real Claude list command or a PATH without Claude, and two simulated Codex sessions in one folder or an empty home.
+- [x] Fixed split UTF-8 characters in an 8 MiB rollout and missing helper approvals beyond the last 64 KiB of a hook log. Verified malformed lines, redaction, hook removal and clearing after a helper event. Serialized concurrent reads and protected workspaces during catch-up.
+- [x] In Electron with simulated Codex data, a permission prompt offered terminal review without a draft box. Mocked clipboard denial kept the terminal closed. Ctrl+Enter normalized a multiline draft. A local CLI stand-in received no submission. Current and day-old sessions each launched once and reused their tab. Cancel, Hide instead and Close tab passed.
+- [x] With 16 simulated sessions, a helper, long names and Details open, reproduced overlapping captions. Retested at 220 and 520 px sidebar widths with zoom. Dense orbits now keep their spacing. Captions without room are omitted, with names available on hover and in the sidebar.
+- [x] With neither CLI on PATH, created two workspaces in a path with spaces, checked file sources and terminal guards, then restarted Electron. Confirmed both copies persisted. Canceled discard, rejected a wrong name, then discarded only the named copy.
+- [x] Checked PowerShell PIDs after tab close while Electron was still running, and after app exit. No tested shell remained. The node-pty helper still logs an AttachConsole error. Detached CLI descendants remain unverified.
+- [x] Git integration tests covered review changes, dirty target, conflict rollback, ignored files and failing pre-commit and pre-merge-commit hooks. The original branch and workspace edits survived both hook failures and a later retry merged successfully.
+- [x] Searched a 60-row history across two pages. Switched projects through history with unsaved Monaco edits, checked the workspace guard and exercised Cancel, Save and Discard changes. Verified the saved text on disk. Monaco reported its existing main-thread fallback.
+
+Still needed are live provider and daemon behavior, trusted hook and real permission flows, native clipboard and notification interactions, and real macOS checks. No installed build was replaced.
+
 ## Phase 1 - Codex signals
 
 - [ ] Compare the running CLI daemon with a separate stdio server. Check whether the local proxy can observe an existing thread without starting, resuming or changing it.
@@ -46,8 +62,8 @@ Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings
 
 - [ ] In a disposable repo create two workspaces. Run Claude Code in one and Codex in the other, then switch tools. Verify session grouping, reopen, Files, changes and persistence across restart. Repeat with neither CLI installed.
 - [ ] Check that open terminals, live sessions and unsaved edits prevent finishing. On Windows check for orphaned PowerShell processes after tab close and app quit. The scratch preview logged an AttachConsole error on tab close.
-- [ ] Review and merge committed and local edits. Try changing a file during review, a dirty target, a failing Git hook and a conflict. Verify the project stays intact on conflict and the workspace remains recoverable.
-- [ ] Check ignored files survive merge. Cancel discard, try the wrong name, then confirm the exact name on a disposable copy. Verify the other workspace and original folder are untouched.
+- [x] Review and merge committed and local edits. Try changing a file during review, a dirty target, a failing Git hook and a conflict. Verify the project stays intact on conflict and the workspace remains recoverable.
+- [x] Check ignored files survive merge. Cancel discard, try the wrong name, then confirm the exact name on a disposable copy. Verify the other workspace and original folder are untouched.
 - [ ] Repeat on a real Mac, including sibling folder permissions, paths with spaces, login shell and terminal shutdown.
 
 ## Phase 7 - History and final polish

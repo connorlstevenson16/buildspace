@@ -142,3 +142,22 @@ test('a replacement directory cannot be discarded even with a previously valid r
   await assert.rejects(finish(rep, 'discard', w.name), /missing or replaced/);
   assert.equal(await fs.readFile(path.join(w.root, 'keep.txt'), 'utf8'), 'unrelated');
 });
+
+test('failing Git hooks preserve the project and the workspace for retry', async t => {
+  const { p, w, review, finish, run } = await setup(t);
+  const original = await run('rev-parse', 'HEAD');
+  const target = path.join(w.root, 'app.txt');
+  await fs.writeFile(target, 'keep me\n');
+  const hooks = path.join(p.path, '.git', 'hooks');
+  await run('config', 'core.hooksPath', hooks);
+  for (const name of ['pre-commit', 'pre-merge-commit']) {
+    const hook = path.join(hooks, name);
+    await fs.writeFile(hook, '#!/bin/sh\necho rejected >&2\nexit 1\n', { mode: 0o755 });
+    await assert.rejects(finish(await review()), /rejected/);
+    assert.equal(await run('rev-parse', 'HEAD'), original);
+    assert.equal(await run('status', '--porcelain'), '');
+    assert.equal(await fs.readFile(target, 'utf8'), 'keep me\n');
+    await fs.unlink(hook);
+  }
+  assert.deepEqual(await finish(await review()), {});
+});
