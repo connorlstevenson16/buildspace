@@ -311,3 +311,21 @@ test('overlapping safety checks protect a workspace until a large session has ca
   assert.equal(guard[0].turnOpen, true);
   assert.equal(live.sessions[0].state, 'done');
 });
+
+test('a rejected command fails its step even when Codex completes the turn normally', () => {
+  const fixture = fs.readFileSync(new URL('../spike/fixtures/codex-rollout-rejected.jsonl', import.meta.url), 'utf8');
+  const r = parseRollout(fixture);
+  const transcript = toTranscript(r);
+  assert.equal(toSession(r).state, 'done');
+  assert.equal(transcript.lastText, 'Could not run the command.');
+  assert.deepEqual(transcript.steps, [{ at: null, text: 'Run command', failed: true, pending: false }]);
+  assert(!JSON.stringify(transcript).includes('CreateProcess'));
+});
+
+test('error wording inside successful command output cannot override the exit code', () => {
+  const r = parseRollout(commandSample.slice(0, 3).join('\n'));
+  const response = JSON.parse(commandSample[3]);
+  response.payload.output = [{ type: 'input_text', text: JSON.stringify({ exit_code: 0, output: 'Script error:\nexample' }) }];
+  feedLine(r, JSON.stringify(response));
+  assert.equal(toTranscript(r).steps[0].failed, false);
+});

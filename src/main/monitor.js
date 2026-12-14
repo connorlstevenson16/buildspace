@@ -58,7 +58,6 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
 
       const workspace = workspaceFor(s.cwd, project);
       const capabilities = sessionCapabilities(s, workspace);
-      const { appState, reason } = deriveState(s, { reviewed: db.isReviewed(s.key) });
       let transcript = null;
       let subagents = [];
       try {
@@ -66,6 +65,16 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
       } catch (err) {
         log(`transcript read failed for ${s.key}: ${err?.message ?? err}`);
       }
+
+      // A whole turn can fit between polls. Keep the last known completion
+      // across transient read failures, and never treat a rename as a reply.
+      const completion = s.state === 'done' ? s.turnId ?? transcript?.lastTextAt ?? m.completion ?? null : null;
+      if (completion && m.completion && completion !== m.completion) {
+        db.setReviewed(s.key, false);
+        m.filesFor = null;
+      }
+      m.completion = completion;
+      const { appState, reason } = deriveState(s, { reviewed: db.isReviewed(s.key) });
 
       if (capabilities.helpers) {
         try {
@@ -91,6 +100,7 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         activeAt: Math.max(s.activeAt || 0, Date.parse(transcript?.lastActivityAt ?? transcript?.lastTextAt) || 0, s.startedAt || 0),
         appState,
         rawState: s.state,
+        completion,
         interrupted: s.interrupted === true,
         waitingFor: s.waitingFor,
         alive: s.pid != null, // its process is still running (even if idle or finished)

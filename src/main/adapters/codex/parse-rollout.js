@@ -132,6 +132,7 @@ export function toSession(r, { name = null, idleForMs = 0, staleMs = 10 * 60 * 1
     kind: 'interactive',
     cwd: r.cwd,
     startedAt: r.startedAt,
+    turnId: r.turnId,
     activeAt: now - idleForMs, // when its file last changed
 
     pid: null,

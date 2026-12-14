@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/main/db.js';
+import { sessionStates, transitions } from '../src/main/notify.js';
 import { createMonitor } from '../src/main/monitor.js';
 
 const project = 'C:\\Throwaway\\demo';
@@ -115,3 +116,41 @@ test('other Claude Code failures are still reported', async () => {
   await mon.poll();
   assert.match(snaps.at(-1).error, /Could not read sessions/);
 });
+
+for (const tool of ['codex', 'claude-code']) {
+  test(tool + ' needs review and alerts once when a follow-up completes between polls', async t => {
+    const db = openDb(':memory:');
+    t.after(() => db.close());
+    db.addProject('demo', project);
+    let reply = 1;
+    let missing = false;
+    const adapter = {
+      list: async () => [{ key: 'k', cwd: project, tool, state: 'done', turnId: tool === 'codex' ? 'turn-' + reply : null }],
+      readTranscript: async () => missing ? null : { lastText: 'same', lastTextAt: new Date(reply * 1000).toISOString() },
+      listSubagents: async () => [],
+    };
+    let previous = new Map();
+    const events = [];
+    const mon = createMonitor({ db, adapter, onSnapshot(snapshot) {
+      const next = sessionStates(snapshot);
+      events.push(...transitions(previous, next));
+      previous = next;
+    } });
+    await mon.poll();
+    db.setReviewed('k', true);
+    db.setDisplayName('k', 'Renamed');
+    await mon.refresh();
+    missing = true;
+    await mon.poll();
+    missing = false;
+    await mon.poll();
+    assert.equal(db.isReviewed('k'), true);
+    assert.deepEqual(events, []);
+    reply++;
+    await mon.poll();
+    await mon.poll();
+    assert.equal(db.isReviewed('k'), false);
+    assert.equal(previous.get('k').appState, 'needs-you');
+    assert.deepEqual(events.map(e => e.kind), ['finished']);
+  });
+}

@@ -10,7 +10,8 @@ export function transitions(prev, next) {
   for (const [key, cur] of next) {
     const old = prev.get(key);
     if (!old) continue;
-    if (cur.rawState === 'done' && old.rawState !== 'done') {
+    const newReply = cur.completion && old.completion && cur.completion !== old.completion;
+    if (cur.rawState === 'done' && (old.rawState !== 'done' || newReply)) {
       events.push({ key, kind: 'finished', ...cur });
     } else if (cur.appState === 'failed' && old.appState !== 'failed') {
       events.push({ key, kind: 'failed', ...cur });
@@ -25,7 +26,7 @@ export function sessionStates(snapshot) {
   const m = new Map();
   for (const p of snapshot?.projects ?? []) {
     for (const s of p.sessions) {
-      m.set(s.key, { appState: s.appState, rawState: s.rawState, name: s.name, summary: s.tool ? sessionLine(s) : s.summary, projectName: p.name });
+      m.set(s.key, { appState: s.appState, rawState: s.rawState, completion: s.completion, name: s.name, summary: s.tool ? sessionLine(s) : s.summary, projectName: p.name });
     }
   }
   return m;

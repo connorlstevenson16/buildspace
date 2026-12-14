@@ -24,10 +24,16 @@ export function trackTool(r, p, at) {
   if (!step) return;
   step.pending = false;
   const parts = Array.isArray(p.output) ? p.output.map(x => x?.text) : [p.output];
+  // A rejected launch has no child process or exit code. Codex reports
+  // the error in the wrapper header, even when the turn itself completes.
+  if (p.type === 'custom_tool_call_output' && typeof parts[0] === 'string' && /^Script (?:failed|error:)\r?\n/.test(parts[0])) {
+    step.failed = true;
+  }
   for (const part of parts) {
     if (typeof part !== 'string' || !part.startsWith('{')) continue;
     let result;
     try { result = JSON.parse(part); } catch { continue; }
+    if (!result) continue;
     if (Number.isInteger(result.exit_code)) step.failed ||= result.exit_code !== 0;
     if (Number.isInteger(result.session_id) && step.text === 'Run command') step.text = 'Start command';
   }

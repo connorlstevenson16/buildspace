@@ -2,6 +2,18 @@
 
 Use throwaway Git repositories, scratch BUDDY_DATA_DIR and isolated CLI settings. Keep real projects, credentials and raw transcripts out of test artifacts. Record platform, versions and results here. Live model tests need separate authorization under the offline rule.
 
+## Authorized live subscription checks, Windows, 2026-12-13
+
+Used Claude Code 2.1.346 with a Claude Max login and Codex CLI 0.177.4 with a ChatGPT login. The CLI processes used their normal subscription authentication, with API key environment variables removed, in a disposable BuildSpace Git workspace. No trust or account settings were changed. These were command-line tests with BuildSpace monitoring and local event replay. The providers may retain the test sessions in their own histories.
+
+- [x] Claude Code in manual mode read the test file and returned its exact contents. BuildSpace associated the running session with the workspace, showed the read step and parsed the final answer.
+- [x] Codex reported two rejected command launches in the first test and another rejection on retry. The CLI still exited successfully. The corrected parser recognized both failed steps on replay of the first session. A sanitized fixture covers this case.
+- [x] With the non-admin Windows sandbox explicitly selected for the test, Codex copied the file successfully. Claude Code read the copy in the same workspace and returned the expected value. No app launch settings were changed.
+- [x] Codex resumed the same thread and recalled the previous result. BuildSpace showed working, cleared the previous reply, emitted one finished event, and allowed marking the result reviewed. Replaying the two finished turns back to back also reset review and emitted one event after the fix.
+- [x] 199 automated tests passed, including fast follow-ups for both providers. The live Claude command was a print-mode session. Its fast background follow-up behavior was covered with simulated data.
+
+Still open are interactive terminal and daemon behavior, trusted hooks, human approval and denial, questions, helpers and interruption, Claude background controls, OS alerts and clipboard, and real Mac testing. The live command rejection happened without a human prompt. A monitor event does not establish desktop notification delivery.
+
 ## Windows integration run, 2026-12-13
 
 Windows 11 build 26300, Electron 45.6.1, Node 26.13.0, Git 2.56.0.windows.4, Claude Code 2.1.346 and Codex CLI 0.177.4. Used disposable repositories, isolated app and CLI data, and no live model requests. All 195 automated tests passed. A box below stays open when part of its scenario still needs real users, providers or hardware.
