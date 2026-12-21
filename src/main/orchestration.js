@@ -1,0 +1,404 @@
+import { randomUUID } from 'node:crypto';
+import { transaction } from './orchestration-schema.js';
+import { workspaceFor } from './state.js';
+
+const runEdges = {
+  planning: ['running', 'cancelled', 'failed'],
+  running: ['paused', 'blocked', 'completed', 'cancelled', 'failed'],
+  blocked: ['running', 'paused', 'cancelled', 'failed'],
+  paused: ['running', 'cancelled', 'failed'],
+};
+const taskEdges = {
+  pending: ['working', 'cancelled'],
+  working: ['blocked', 'review', 'failed', 'cancelled'],
+  blocked: ['working', 'failed', 'cancelled'],
+  review: ['completed', 'working', 'cancelled'],
+};
+const reports = ['progress', 'question', 'answer', 'blocker', 'completion', 'review-request', 'review-result', 'approval-request'];
+const directions = ['assignment', 'revision'];
+const userTypes = ['cancellation', 'intervention', 'control-acquired', 'control-released', 'dependency-satisfied'];
+
+function check(ok, reason) {
+  if (!ok) throw new Error(reason);
+}
+function text(value, max = 32000) {
+  check(typeof value === 'string' && value.trim() && value.length <= max && !value.includes('\0'), 'Invalid text.');
+  return value;
+}
+const optional = value => value == null ? null : text(value);
+function key(value) {
+  check(typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value), 'Invalid operation ID.');
+  return value;
+}
+
+// Internal main-process API only. Never expose this object over IPC. Session
+// observation can bind a record, but only a trusted caller can issue a writer.
+export function orchestration(db, projectId, monitor) {
+  check(Number.isSafeInteger(projectId), 'Invalid project.');
+  const one = (sql, ...args) => db.prepare(sql).get(...args);
+  const all = (sql, ...args) => db.prepare(sql).all(...args).map(r => ({ ...r }));
+  const exec = (sql, ...args) => db.prepare(sql).run(...args);
+  const project = one('SELECT path,created_at FROM projects WHERE id=?', projectId);
+  check(project, 'Unknown project.');
+  const current = () => one('SELECT * FROM orch_projects WHERE project=?', projectId);
+  let scope = current()?.scope;
+  function verify() {
+    const found = one('SELECT path,created_at FROM projects WHERE id=?', projectId);
+    check(found && found.path === project.path && found.created_at === project.created_at, 'Project changed.');
+    const config = current();
+    check(config?.scope === scope, 'Project configuration changed. Reopen it.');
+    return config?.mode ?? 'manual';
+  }
+  const active = () => one('SELECT * FROM orch_runs WHERE scope=? AND finished IS NULL', scope);
+  function agent(id) {
+    const a = one('SELECT * FROM orch_agents WHERE scope=? AND id=? AND retired IS NULL', scope, key(id));
+    check(a, 'Unknown active agent.');
+    return a;
+  }
+  function task(run, id) {
+    const t = one('SELECT * FROM orch_tasks WHERE scope=? AND run=? AND id=?', scope, run, key(id));
+    check(t, 'Unknown task in this run.');
+    return t;
+  }
+  function event(type, { run = null, actor = null, agent = null, task = null, message = null, detail = null } = {}) {
+    exec('INSERT INTO orch_events(scope,run,actor,agent,task,message,type,detail,created) VALUES(?,?,?,?,?,?,?,?,?)',
+      scope, run, actor, agent, task, message, type, detail, Date.now());
+  }
+  function session(sessionKey) {
+    check(!monitor.current()?.error, 'Session observations unavailable.');
+    const found = monitor.findSession(sessionKey);
+    check(found?.project.id === projectId && found.project.path === project.path &&
+      found.session.key === sessionKey, 'Session outside this project or unavailable.');
+    const s = found.session;
+    const workspace = workspaceFor(s.cwd, found.project)?.id ?? null;
+    if (workspace) check(one('SELECT id FROM workspaces WHERE id=? AND project_path=?', workspace, project.path), 'Unknown workspace.');
+    return { s, workspace, provider: s.tool ?? 'claude-code' };
+  }
+  function available(a) {
+    check(!a.native && !a.manual, 'Agent unavailable for automated control.');
+    const { s, workspace, provider } = session(a.session_key);
+    check(provider === a.provider && a.cwd === s.cwd && workspace === a.workspace && s.state !== 'stopped',
+      'Session or workspace changed.');
+  }
+  function write(fn) {
+    return transaction(db, () => {
+      const mode = verify();
+      check(mode !== 'manual', 'Orchestration is disabled.');
+      return fn(mode);
+    });
+  }
+  function configure(mode) {
+    check(['manual', 'orchestrated', 'continuous'].includes(mode), 'Unknown mode.');
+    const result = transaction(db, () => {
+      verify();
+      check(!scope || !active(), 'Finish the current run before changing mode.');
+      const id = scope ?? randomUUID();
+      exec(`INSERT INTO orch_projects(scope,project,mode) VALUES(?,?,?)
+        ON CONFLICT(scope) DO UPDATE SET mode=excluded.mode`, id, projectId, mode);
+      exec("INSERT INTO orch_events(scope,type,detail,created) VALUES(?,'mode',?,?)", id, mode, Date.now());
+      return id;
+    });
+    scope = result;
+  }
+
+  function enroll({ kind, parent = null, sessionKey, helperId = null, name, role, model = null }) {
+    return write(() => {
+      check(['sun', 'planet', 'moon'].includes(kind), 'Invalid agent kind.');
+      const owner = parent === null ? null : agent(parent);
+      check(kind === 'sun' ? !owner : owner?.kind === (kind === 'planet' ? 'sun' : 'planet'), 'Invalid parent.');
+      const native = helperId !== null;
+      if (native) {
+        check(kind === 'moon' && owner.session_key === sessionKey, 'Invalid native parent.');
+        available(owner);
+        const rows = monitor.current()?.projects.find(p => p.id === projectId)?.sessions;
+        check(rows?.find(row => row.key === sessionKey)?.subagents.some(h => h.id === helperId), 'Unknown native helper.');
+      }
+      const { s, workspace, provider } = session(text(sessionKey, 512));
+      const id = randomUUID();
+      const now = Date.now();
+      const binding = native ? JSON.stringify([sessionKey, text(helperId, 512)]) : sessionKey;
+      exec(`INSERT INTO orch_agents(id,scope,kind,parent,native,provider,session_key,session_id,model,name,role,cwd,
+        workspace,status,created,updated,last_activity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        id, scope, kind, parent, Number(native), provider, binding, helperId ?? s.resumeId ?? sessionKey,
+        optional(model), text(name, 120), text(role, 500), s.cwd, workspace, native ? 'observed' : s.state ?? 'unknown',
+        now, now, s.activeAt ?? s.startedAt ?? null);
+      event('enrolled', { agent: id, run: active()?.id, detail: kind });
+      return id;
+    });
+  }
+
+  function retireTeam() {
+    write(() => {
+      check(!active(), 'Finish the current run before changing lead.');
+      for (const a of all('SELECT id,manual FROM orch_agents WHERE scope=? AND retired IS NULL', scope)) {
+        check(!a.manual, 'Release manual control first.');
+        event('retired', { agent: a.id });
+      }
+      exec('UPDATE orch_agents SET retired=?,updated=? WHERE scope=? AND retired IS NULL', Date.now(), Date.now(), scope);
+    });
+  }
+
+  function startRun({ id = randomUUID(), lead, objective }) {
+    return write(mode => {
+      check(mode === 'orchestrated', 'Continuous execution requires future budget controls.');
+      const sun = agent(lead);
+      check(sun.kind === 'sun', 'Lead required.');
+      available(sun);
+      const now = Date.now();
+      exec(`INSERT INTO orch_runs(id,scope,lead,objective,mode,status,created,updated)
+        VALUES(?,?,?,?,?,'planning',?,?)`, key(id), scope, lead, text(objective), mode, now, now);
+      event('planning', { run: id, agent: lead });
+      return id;
+    });
+  }
+
+  function control(id, manual, summary) {
+    write(() => {
+      const a = agent(id);
+      check(!a.native && typeof manual === 'boolean' && Boolean(a.manual) !== manual, 'Invalid control change.');
+      const detail = manual ? optional(summary) : text(summary);
+      exec('UPDATE orch_agents SET manual=?,generation=generation+1,updated=? WHERE id=?', Number(manual), Date.now(), id);
+      const run = active()?.id;
+      if (run) {
+        exec(`UPDATE orch_messages SET delivery=? WHERE run=? AND (sender=? OR recipient=?)
+          AND delivery IN ('pending','held')`, manual ? 'held' : 'obsolete', run, id, id);
+        // Keep the provider running. Previously assigned work must be reconciled explicitly.
+        if (manual) {
+          exec('UPDATE orch_tasks SET reconcile=1,updated=? WHERE run=? AND assignee=? AND finished IS NULL', Date.now(), run, id);
+          for (const t of all("SELECT id FROM orch_tasks WHERE run=? AND assignee=? AND status IN ('working','review')", run, id)) {
+            exec("UPDATE orch_tasks SET status='blocked',updated=? WHERE id=?", Date.now(), t.id);
+            event('blocked', { run, task: t.id, agent: id, detail: 'manual' });
+          }
+        }
+      }
+      event(manual ? 'control-acquired' : 'control-released', { run, agent: id, detail });
+    });
+  }
+
+  function runState(id, status, detail) {
+    write(() => {
+      const r = active();
+      check(r && r.id === id && runEdges[r.status]?.includes(status), 'Invalid run transition.');
+      const closing = !runEdges[status];
+      if (status === 'completed') {
+        const tasks = all('SELECT status FROM orch_tasks WHERE run=?', id);
+        check(tasks.length && tasks.every(t => t.status === 'completed'), 'Incomplete tasks.');
+      }
+      if (status === 'running') {
+        available(agent(r.lead));
+        if (r.status === 'planning') text(detail);
+      }
+      if (closing) {
+        exec("UPDATE orch_messages SET delivery='obsolete' WHERE run=? AND delivery IN ('pending','held')", id);
+        for (const t of all('SELECT id FROM orch_tasks WHERE run=? AND finished IS NULL', id)) {
+          exec("UPDATE orch_tasks SET status='cancelled',finished=?,updated=? WHERE id=?", Date.now(), Date.now(), t.id);
+          event('cancelled', { run: id, task: t.id });
+        }
+      }
+      exec(`UPDATE orch_runs SET status=?,plan=?,updated=?,finished=?,summary=?,failure=? WHERE id=?`,
+        status, r.status === 'planning' && status === 'running' ? detail : r.plan, Date.now(), closing ? Date.now() : null,
+        status === 'completed' ? text(detail) : null, status === 'failed' ? text(detail) : null, id);
+      event('run-' + status, { run: id });
+    });
+  }
+
+  // Bind once in main. Command bodies never choose their actor. No provider
+  // transport currently receives these methods.
+  function commands(run, identity = null) {
+    verify();
+    const actor = identity?.id ?? null;
+    function change(fn) {
+      return write(() => {
+        const r = active();
+        check(r && r.id === run, 'Run is inactive.');
+        const a = actor ? agent(actor) : null;
+        if (a) {
+          check(a.generation === identity.generation, 'Stale authority.');
+          available(a);
+          check(['planning', 'running'].includes(r.status), 'Run is on hold.');
+        }
+        return fn(r, a);
+      });
+    }
+    function planner(r) {
+      check(!actor || actor === r.lead, 'Only the lead or user can plan.');
+      check(r.status === 'planning', 'Plan already closed.');
+    }
+    function assignable(id) {
+      const a = agent(id);
+      available(a);
+      return a;
+    }
+    function depend(id, prerequisite) {
+      task(run, id);
+      task(run, prerequisite);
+      check(!one(`WITH RECURSIVE parents(id) AS (
+        SELECT ? UNION SELECT d.prerequisite FROM orch_dependencies d JOIN parents p ON d.task=p.id WHERE d.run=?
+      ) SELECT 1 FROM parents WHERE id=?`, prerequisite, run, id), 'Circular dependency.');
+      exec('INSERT INTO orch_dependencies VALUES(?,?,?)', run, id, prerequisite);
+      event('dependency', { run, actor, task: id, detail: prerequisite });
+    }
+    return {
+      addTask({ id, title, description, instructions, criteria, priority = 0, assignee = null, dependencies = [] }) {
+        return change(r => {
+          planner(r);
+          check(Number.isSafeInteger(priority) && Array.isArray(dependencies), 'Invalid task.');
+          const a = assignee === null ? null : assignable(assignee);
+          const now = Date.now();
+          exec(`INSERT INTO orch_tasks(id,scope,run,title,description,instructions,criteria,priority,assignee,workspace,user_assigned,status,created,updated)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`, key(id), scope, run, text(title, 300), optional(description),
+            optional(instructions), optional(criteria), priority, assignee, a?.workspace ?? null, Number(!actor && !!a), now, now);
+          event('task-created', { run, actor, task: id });
+          if (a) event('assigned', { run, actor, task: id, agent: a.id });
+          for (const p of dependencies) depend(id, p);
+          return id;
+        });
+      },
+      depend(id, prerequisite) {
+        change(r => {
+          planner(r);
+          depend(id, prerequisite);
+        });
+      },
+      assign(id, assignee) {
+        change(r => {
+          check(!actor || actor === r.lead, 'Only the lead or user can assign.');
+          const t = task(run, id);
+          check(t.status === 'pending', 'Task cannot be reassigned.');
+          if (actor && t.assignee) {
+            check(!agent(t.assignee).manual, 'Under manual control.');
+            check(!t.user_assigned && !t.reconcile, 'User assignment protected.');
+          }
+          const a = assignable(assignee);
+          exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND delivery IN ('pending','held')", id);
+          exec('UPDATE orch_tasks SET assignee=?,workspace=?,user_assigned=?,reconcile=0,updated=? WHERE id=?',
+            a.id, a.workspace, Number(!actor), Date.now(), id);
+          event('assigned', { run, actor, task: id, agent: a.id });
+        });
+      },
+      transition(id, status, summary) {
+        change(r => {
+          const t = task(run, id);
+          check(taskEdges[t.status]?.includes(status), 'Invalid task transition.');
+          check(status === 'cancelled' ? !actor : r.status === 'running', 'User cancellation or running plan required.');
+          if (actor) {
+            check(!t.reconcile, 'Reconcile with the user first.');
+            check(actor === t.assignee && ['working', 'blocked', 'review', 'failed'].includes(status)
+              && t.status !== 'review', 'Cannot change this task.');
+          }
+          if (status === 'working') {
+            check(t.assignee, 'Assign the task first.');
+            const a = agent(t.assignee);
+            if (actor || !a.manual) available(a);
+            check(!one(`SELECT 1 FROM orch_dependencies d JOIN orch_tasks p ON d.prerequisite=p.id
+              WHERE d.task=? AND p.status!='completed'`, id), 'Prerequisites incomplete.');
+          }
+          if (status === 'review' || status === 'failed') text(summary);
+          const closed = !taskEdges[status];
+          exec('UPDATE orch_tasks SET status=?,summary=?,reconcile=0,finished=?,updated=? WHERE id=?',
+            status, optional(summary) ?? t.summary, closed ? Date.now() : null, Date.now(), id);
+          if (closed) exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND delivery IN ('pending','held')", id);
+          event('task-' + status, { run, actor, task: id, agent: t.assignee });
+        });
+      },
+      message({ id, recipient = null, task: taskId = null, type, content }) {
+        return change(r => {
+          const target = recipient === null ? null : agent(recipient);
+          check(actor !== recipient && !target?.native, 'Invalid recipient.');
+          const t = taskId === null ? null : task(run, taskId);
+          check(reports.includes(type) || (directions.includes(type) && (!actor || actor === r.lead))
+            || (!actor && userTypes.includes(type)), 'Unauthorized message type.');
+          if (actor && t) check(actor === r.lead || actor === t.assignee, 'Unrelated task.');
+          if (directions.includes(type)) {
+            check(!actor || !t?.reconcile, 'Reconcile with the user first.');
+            check(t && !t.finished && target && target.id === t.assignee, 'Invalid task direction.');
+          }
+          check(!actor || !target?.manual, 'Under manual control.');
+          if (!actor && t && type === 'intervention') {
+            check(!t.finished && t.assignee === recipient, 'Invalid intervention.');
+            exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND delivery IN ('pending','held')", t.id);
+            exec('UPDATE orch_tasks SET reconcile=1,updated=? WHERE id=?', Date.now(), t.id);
+          }
+          exec(`INSERT INTO orch_messages(id,scope,run,sender,recipient,task,type,content,created)
+            VALUES(?,?,?,?,?,?,?,?,?)`, key(id), scope, run, actor, recipient, taskId, type, text(content), Date.now());
+          event(actor ? 'message' : 'intervention', { run, actor, agent: recipient, task: taskId, message: id, detail: type });
+          return id;
+        });
+      },
+    };
+  }
+
+  return {
+    configure, enroll, retireTeam, startRun, runState, control,
+    reconcile(run, id, summary) {
+      write(() => {
+        check(active()?.id === key(run), 'Run is inactive.');
+        const t = task(run, id);
+        check(t.reconcile && !t.finished && !agent(t.assignee).manual, 'Task cannot be reconciled.');
+        exec('UPDATE orch_tasks SET reconcile=0,updated=? WHERE id=?', Date.now(), id);
+        event('reconciled', { run, agent: t.assignee, task: id, detail: text(summary) });
+      });
+    },
+    // Audit an already-made human decision. This never issues a provider approval.
+    recordDecision(run, agentId, requestId, allowed) {
+      write(() => {
+        check(active()?.id === key(run) && typeof allowed === 'boolean', 'Invalid decision.');
+        agent(agentId);
+        const detail = key(requestId);
+        check(!one("SELECT 1 FROM orch_events WHERE run=? AND agent=? AND detail=? AND type IN ('approved','denied')",
+          run, agentId, detail), 'Decision already recorded.');
+        event(allowed ? 'approved' : 'denied', { run, agent: agentId, detail });
+      });
+    },
+    user: run => commands(run),
+    forSession(run, sessionKey) {
+      verify();
+      check(scope, 'No team.');
+      const a = one('SELECT * FROM orch_agents WHERE scope=? AND session_key=? AND retired IS NULL', scope, text(sessionKey, 512));
+      check(a, 'Unknown session.');
+      available(a);
+      return commands(run, a);
+    },
+    snapshot() {
+      const mode = verify();
+      const rows = (table, order = 'rowid') => scope ? all('SELECT * FROM orch_' + table + ' WHERE scope=? ORDER BY ' + order, scope) : [];
+      return {
+        mode, agents: rows('agents'), runs: rows('runs'), tasks: rows('tasks'),
+        dependencies: scope ? all('SELECT d.* FROM orch_dependencies d JOIN orch_runs r ON r.id=d.run WHERE r.scope=?', scope) : [],
+        messages: rows('messages'), events: rows('events', 'seq'),
+      };
+    },
+  };
+}
+
+// Passive only. Missing observations never imply successful completion.
+// Avoid transactions on the normal manual path and on unchanged polls.
+export function observeSessions(db, projects) {
+  const enrolled = db.prepare(`SELECT a.*,p.project FROM orch_agents a JOIN orch_projects p USING(scope)
+    WHERE p.project IS NOT NULL AND p.mode!='manual' AND a.retired IS NULL`).all();
+  if (!enrolled.length) return;
+  const changes = [];
+  for (const a of enrolled) {
+    const project = projects.find(p => p.id === a.project);
+    const sessionKey = a.native ? JSON.parse(a.session_key)[0] : a.session_key;
+    const row = project?.sessions.find(s => s.tool === a.provider && s.key === sessionKey && s.workspaceId === a.workspace);
+    const helper = a.native && row?.subagents.find(h => h.id === a.session_id);
+    const status = a.native ? (helper ? helper.finished ? 'done' : 'observed' : 'disconnected')
+      : row?.appState ?? 'disconnected';
+    const activity = Math.max(a.last_activity ?? 0, a.native ? 0 : row?.activeAt ?? 0);
+    if (status !== a.status || activity !== (a.last_activity ?? 0)) changes.push({ a, status, activity });
+  }
+  if (!changes.length) return;
+  transaction(db, () => {
+    for (const { a, status, activity } of changes) {
+      const now = Date.now();
+      db.prepare('UPDATE orch_agents SET status=?,last_activity=?,updated=? WHERE id=?')
+        .run(status, activity, now, a.id);
+      if (a.status !== status) {
+        db.prepare(`INSERT INTO orch_events(scope,run,agent,type,detail,created)
+          VALUES(?,(SELECT id FROM orch_runs WHERE scope=? AND finished IS NULL),?,'activity',?,?)`)
+          .run(a.scope, a.scope, a.id, status, now);
+      }
+    }
+  });
+}

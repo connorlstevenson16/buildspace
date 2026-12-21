@@ -1,12 +1,12 @@
 // Local SQLite store (Node's built-in node:sqlite, so nothing to compile).
+import { orchestration, observeSessions } from './orchestration.js';
+import { migrateOrchestration } from './orchestration-schema.js';
 import { DatabaseSync } from 'node:sqlite';
 
 const PALETTE = ['#7c9cff', '#5fd4c4', '#f48fb1', '#ffb86b', '#b39dff', '#8bd17c', '#ff8a80', '#64c8ff'];
 
-export function openDb(file) {
-  const db = new DatabaseSync(file);
+function legacySchema(db) {
   db.exec(`
-    PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS projects (
       id INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
@@ -41,11 +41,21 @@ export function openDb(file) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
-    DROP TABLE IF EXISTS summaries; -- leftover cache from the removed API summaries feature
   `);
   // Added later: a name you gave the agent in BuildSpace (its worktree and branch keep their own).
   const metaCols = db.prepare('PRAGMA table_info(session_meta)').all().map((c) => c.name);
   if (!metaCols.includes('display_name')) db.exec('ALTER TABLE session_meta ADD COLUMN display_name TEXT');
+}
+
+export function openDb(file) {
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('PRAGMA journal_mode = WAL');
+    migrateOrchestration(db, legacySchema);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 
   const q = {
     workspaces: db.prepare('SELECT id, name, root, branch, base FROM workspaces WHERE project_path = ? ORDER BY rowid'),
@@ -74,6 +84,8 @@ export function openDb(file) {
   };
 
   return {
+    observeSessions: projects => observeSessions(db, projects),
+    orchestration: (projectId, monitor) => orchestration(db, projectId, monitor),
     listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(w => ({ ...w })) })),
     saveWorkspace: (projectPath, w) => q.saveWorkspace.run(w.id, projectPath, w.name, w.root, w.branch, w.base),
     forgetWorkspace: (projectPath, id) => q.forgetWorkspace.run(id, projectPath),

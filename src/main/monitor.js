@@ -135,6 +135,11 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         return { ...p, sessions, counts, countLine: line };
       }),
     };
+    try {
+      db.observeSessions?.(snapshot.projects);
+    } catch (error) {
+      log('Could not record agent activity: ' + error.message);
+    }
     const json = JSON.stringify(snapshot);
     if (json !== lastJson) {
       lastJson = json;
