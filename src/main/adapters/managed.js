@@ -116,7 +116,7 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
           : latest?.status === 'completed' ? 'done' : latest?.status === 'interrupted' ? 'stopped'
           : latest?.status === 'failed' || latest?.type === 'error' ? 'failed' : null;
         return {
-          tool: provider, kind: 'structured', key, cwd, startedAt, activeAt: events.at(-1)?.at ?? startedAt,
+          tool: provider, kind: 'structured', providerSessionId: session.id, key, cwd, startedAt, activeAt: events.at(-1)?.at ?? startedAt,
           state, activity: disconnected ? null : busy ? 'busy' : latest ? null : 'idle', waitingFor: waiting.size ? 'permission prompt' : null,
           interrupted: latest?.status === 'interrupted' && !busy, turnId: latest?.turnId, turnOpen: busy,
           // Closing an idle view releases the workspace. Do not fake a PID.
@@ -129,12 +129,14 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
             .map(e => ({ at: new Date(e.at).toISOString(), text: e.name ?? e.item.command, failed: e.item?.status === 'failed' })) };
       },
       capabilities: managedCapabilities(provider),
+      get busy() { return busy; },
+      get disconnected() { return disconnected; },
       snapshot: () => ({ busy, disconnected, events: structuredClone(events) }),
       observe(listener) {
         subscribers.add(listener);
         return () => subscribers.delete(listener);
       },
-      async send(prompt) {
+      async send(prompt, beforeWrite) {
         if (busy || disconnected || closing) throw new Error('Conversation unavailable.');
         if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 32000 || prompt.includes('\0')) {
           throw new Error('Invalid prompt.');
@@ -145,7 +147,10 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
           const result = await session.send(prompt, async () => {
             await revalidate();
             if (disconnected) throw new Error('Conversation closed.');
-            emit({ type: 'user', text: prompt });
+          }, () => {
+            beforeWrite?.();
+            // Notify observers only after the synchronous provider write.
+            queueMicrotask(() => emit({ type: beforeWrite ? 'delivery' : 'user', text: prompt }));
           });
           emit({ type: 'result', ...result });
           return result;

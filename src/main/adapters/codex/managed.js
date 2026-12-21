@@ -141,11 +141,12 @@ export async function openCodex({ file, cwd, emit, connect = stdio, inspect = fa
     threadId = checkedThread(r, cwd);
     return {
       id: threadId, model: r.model,
-      async send(prompt, revalidate) {
+      async send(prompt, revalidate, beforeWrite) {
         if (active) throw new Error('Turn in progress.');
         await checkUsage();
         await revalidate();
         if (active || closed) throw new Error('Session unavailable.');
+        beforeWrite();
         return new Promise((resolve, reject) => {
           active = { resolve, reject, early: [], answer: null };
           call('turn/start', { threadId, ...manual, sandboxPolicy: r.sandbox,

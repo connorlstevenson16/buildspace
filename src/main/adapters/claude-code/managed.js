@@ -106,11 +106,12 @@ export async function openClaude({ file, cwd, emit, connect = stdio, inspect = f
     if (inspect) { pipe.close(); return; }
     return {
       id,
-      async send(prompt, revalidate) {
+      async send(prompt, revalidate, beforeWrite) {
         if (active || /^\s*[/!]/.test(prompt)) throw new Error('Expected an ordinary prompt on an idle session.');
         await checkUsage();
         await revalidate();
         if (active || closed) throw new Error('Session unavailable.');
+        beforeWrite();
         return new Promise((resolve, reject) => {
           active = { id: randomUUID(), resolve, reject };
           pipe.write({ type: 'user', session_id: id, parent_tool_use_id: null, uuid: active.id,

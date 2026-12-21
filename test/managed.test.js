@@ -217,3 +217,14 @@ test('Claude uses an owned manual stream, filters private blocks and validates s
   await assert.rejects(chat.send('another'), /mode/);
   assert.equal(writes.filter(m => m.type === 'user').length, 1);
 });
+
+for (const provider of ['codex', 'claude-code']) {
+  test(provider + ' final authorization failure writes no prompt', async t => {
+    const { open, writes } = setup(t, provider);
+    const chat = await open();
+    await assert.rejects(chat.send('stale', () => { throw new Error('taken over'); }), /taken over/);
+    assert(!writes.some(f => f.method === 'turn/start' || f.type === 'user'));
+    assert(!chat.snapshot().events.some(e => e.type === 'delivery'));
+    assert(!chat.snapshot().busy);
+  });
+}

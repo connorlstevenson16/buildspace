@@ -91,6 +91,21 @@ const migrations = [`
     FOREIGN KEY(scope,agent) REFERENCES orch_agents(scope,id)
   ) STRICT;
   CREATE INDEX orch_timeline ON orch_events(scope,seq);
+`, `
+  -- Only explicitly routed messages may cross a managed stdio channel.
+  -- A message has one attempt and at most one reply. Keep uncertain sends
+  -- for inspection. Restart must never turn them back into queued work.
+  CREATE TABLE orch_dispatch (
+    message TEXT PRIMARY KEY REFERENCES orch_messages,
+    reply_to TEXT UNIQUE REFERENCES orch_messages,
+    stage TEXT NOT NULL CHECK(stage IN ('delegate','work','report','compose','peer','notice','inbox')),
+    destination TEXT REFERENCES orch_agents,
+    guards TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('queued','reserved','sent','acknowledged','failed','uncertain')),
+    turn TEXT, updated INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX orch_outstanding ON orch_dispatch(status);
+  CREATE UNIQUE INDEX orch_one_delegation ON orch_messages(task) WHERE type='delegation-request';
 `];
 
 export function migrateOrchestration(db, legacySchema) {
@@ -103,5 +118,21 @@ export function migrateOrchestration(db, legacySchema) {
       db.exec(migrations[i]);
       db.exec('PRAGMA user_version = ' + (i + 1));
     }
+    // The running desktop instance owns the database. Startup only records
+    // abandoned attempts. There is no automatic dispatch on open.
+    db.exec(`
+      INSERT INTO orch_events(scope,run,agent,task,message,type,created)
+      SELECT m.scope,m.run,m.recipient,m.task,m.id,
+        CASE d.status WHEN 'sent' THEN 'delivery-uncertain' ELSE 'delivery-failed' END,
+        CAST(unixepoch('subsec') * 1000 AS INTEGER)
+      FROM orch_dispatch d JOIN orch_messages m ON m.id=d.message WHERE d.status IN ('sent','reserved');
+      UPDATE orch_tasks SET status='blocked', reconcile=1, updated=CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE status='working' AND id IN (SELECT m.task FROM orch_dispatch d JOIN orch_messages m
+          ON m.id=d.message WHERE d.stage='work' AND d.status='sent');
+      UPDATE orch_messages SET delivery='failed' WHERE delivery='pending' AND id IN
+        (SELECT message FROM orch_dispatch WHERE status IN ('sent','reserved'));
+      UPDATE orch_dispatch SET status=CASE status WHEN 'sent' THEN 'uncertain' ELSE 'failed' END,
+        updated=CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE status IN ('sent','reserved');
+    `);
   });
 }

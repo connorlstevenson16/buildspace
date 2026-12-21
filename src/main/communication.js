@@ -1,0 +1,231 @@
+import { randomUUID } from 'node:crypto';
+import { messagePrompt, messageReply } from './message-protocol.js';
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+// Called inside the same transaction as the originating action. A route is a
+// single authorized exchange, never a free-form command or a writable mailbox.
+export function enqueue({ scope, exec, event, agent, task: lookup }, run, {
+  id = randomUUID(), sender = null, recipient, task = null, type, content,
+  stage, destination = null, replyTo = null,
+}) {
+  check(typeof id === 'string' && /^[\w-]{1,128}$/.test(id), 'Invalid message ID.');
+  check(typeof content === 'string' && content.trim() && content.length <= 32000 && !content.includes('\0'), 'Invalid message.');
+  const guards = {};
+  const worker = task ? lookup(run, task).assignee : null;
+  for (const endpoint of [sender, recipient, destination, worker]) {
+    if (endpoint === null) continue;
+    const a = agent(endpoint);
+    check(!a.native && !a.manual, 'Unavailable or manually controlled agent.');
+    guards[a.id] = a.generation;
+  }
+  const now = Date.now();
+  exec(`INSERT INTO orch_messages(id,scope,run,sender,recipient,task,type,content,created)
+    VALUES(?,?,?,?,?,?,?,?,?)`, id, scope, run, sender, recipient, task, type, content, now);
+  exec(`INSERT INTO orch_dispatch(message,reply_to,stage,destination,guards,status,updated)
+    VALUES(?,?,?,?,?,'queued',?)`, id, replyTo, stage, destination, JSON.stringify(guards), now);
+  event('message-queued', { run, actor: sender, agent: recipient, task, message: id, detail: type });
+  return id;
+}
+
+export function createCommunication(context, run, managed) {
+  const { scope, projectId, write, one, exec, agent, active, task, available, event, transition } = context;
+  const queue = packet => enqueue(context, run, packet);
+  function running() {
+    const r = active();
+    check(r && r.id === run && r.status === 'running', 'Run is not running.');
+    return r;
+  }
+  function channel(a) {
+    available(a);
+    const view = managed.find(projectId, a.session_key);
+    check(view && view.projectId === projectId && view.provider === a.provider && view.cwd === a.cwd && view.workspaceId === a.workspace &&
+      view.key === a.session_key && !view.disconnected, 'Owned session unavailable.');
+    return view;
+  }
+  function eligible(t) {
+    check(!t.finished && !t.reconcile && t.assignee, 'Task needs reconciliation or is closed.');
+    check(!one(`SELECT 1 FROM orch_dependencies d JOIN orch_tasks p ON p.id=d.prerequisite
+      WHERE d.task=? AND p.status!='completed'`, t.id), 'Prerequisites incomplete.');
+    const worker = agent(t.assignee);
+    check(worker.workspace === t.workspace && worker.parent, 'Invalid delegation workspace or parent.');
+    return worker;
+  }
+  function delegate(taskId) {
+    return write(() => {
+      running();
+      const t = task(run, taskId);
+      const worker = eligible(t);
+      check(t.status === 'pending', 'Task already started.');
+      return queue({ recipient: worker.parent, destination: worker.id, task: t.id, type: 'delegation-request',
+        content: t.title, stage: 'delegate' });
+    });
+  }
+  // Human-only follow-up to a specific report, never an automatic retry.
+  function followUp(reportId, content) {
+    return write(() => {
+      running();
+      const report = read(reportId);
+      check(report.stage === 'report' && report.status === 'acknowledged' &&
+        ['blocker', 'progress', 'question'].includes(report.type), 'No open report.');
+      const t = task(run, report.task);
+      const worker = eligible(t);
+      check(worker.id === report.sender && ['working', 'blocked'].includes(t.status), 'Assignment changed.');
+      const last = one(`SELECT m.id,d.stage FROM orch_messages m JOIN orch_dispatch d ON d.message=m.id
+        WHERE m.task=? ORDER BY m.rowid DESC LIMIT 1`, t.id);
+      const latest = one(`SELECT m.id FROM orch_messages m JOIN orch_dispatch d ON d.message=m.id
+        WHERE m.task=? AND m.sender=? AND d.stage='report' ORDER BY m.rowid DESC LIMIT 1`, t.id, worker.id);
+      check(last?.stage === 'inbox' && latest?.id === report.id, 'Stale report.');
+      return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'answer', content, replyTo: last.id });
+    });
+  }
+  function discuss({ id, from, to, topic }) {
+    return write(() => {
+      running();
+      const a = agent(from);
+      const b = agent(to);
+      check(a.id !== b.id && (a.parent === b.id || b.parent === a.id ||
+        (a.kind === 'planet' && b.kind === 'planet' && a.parent === b.parent)), 'Unrelated agents.');
+      return queue({ id, recipient: from, destination: to, type: 'discussion-request', content: topic, stage: 'compose' });
+    });
+  }
+  function read(id) {
+    const m = one(`SELECT m.*,d.stage,d.destination,d.guards,d.status FROM orch_messages m
+      JOIN orch_dispatch d ON d.message=m.id WHERE m.id=? AND m.scope=? AND m.run=?`, id, scope, run);
+    check(m, 'Unknown routed message.');
+    return m;
+  }
+  function validate(m, status) {
+    const r = running();
+    check(m.status === status && m.delivery === 'pending' && m.recipient, 'Delivery unavailable or already attempted.');
+    const guards = JSON.parse(m.guards);
+    for (const [id, generation] of Object.entries(guards)) {
+      const a = agent(id);
+      check(a.generation === generation, 'Stale authority.');
+      channel(a);
+    }
+    const t = m.task ? task(run, m.task) : null;
+    if (t) {
+      const worker = eligible(t);
+      check(guards[worker.id] !== undefined, 'Assignment changed.');
+      if (m.stage === 'delegate') check(worker.id === m.destination && worker.parent === m.recipient &&
+        t.status === 'pending', 'Assignment changed.');
+      if (m.stage === 'work') check(worker.id === m.recipient && (worker.parent === m.sender || (m.sender === null && m.type === 'answer')) &&
+        (status === 'sent' ? t.status === 'working' : ['pending', 'working', 'blocked'].includes(t.status)), 'Assignment changed.');
+    }
+    return { view: channel(agent(m.recipient)), t, r };
+  }
+  function audit(m, type, detail = null) {
+    event(type, { run, agent: m.recipient, actor: m.sender, task: m.task, message: m.id, detail });
+  }
+  function mark(m, status, turn = null) {
+    exec('UPDATE orch_dispatch SET status=?,turn=?,updated=? WHERE message=?', status, turn, Date.now(), m.id);
+    audit(m, 'delivery-' + status);
+  }
+  function acknowledged(m, turn) {
+    exec("UPDATE orch_messages SET delivery='delivered',acknowledged=? WHERE id=?", Date.now(), m.id);
+    mark(m, 'acknowledged', turn);
+  }
+
+  // Every reply destination is fixed before the provider sees the request.
+  // User summaries remain in the local inbox until explicitly acknowledged.
+  function respond(m, reply, t, r) {
+    const actor = agent(m.recipient);
+    const packet = { ...reply, sender: actor.id, task: m.task, replyTo: m.id };
+    const inbox = () => queue({ ...packet, recipient: null, stage: 'inbox' });
+    if (m.stage === 'notice') return null;
+    if (m.stage === 'delegate' && reply.type === 'assignment') {
+      return queue({ ...packet, recipient: m.destination, stage: 'work' });
+    }
+    if (m.stage === 'work') {
+      if (['completion', 'review-request'].includes(reply.type)) transition(run, actor, t.id, 'review', reply.content);
+      if (['question', 'blocker'].includes(reply.type)) transition(run, actor, t.id, 'blocked', reply.content);
+      return queue({ ...packet, recipient: actor.parent, stage: 'report' });
+    }
+    if (m.stage === 'compose') return queue({ ...packet, recipient: m.destination, stage: 'peer' });
+    if (m.stage === 'peer') return queue({ ...packet, recipient: m.sender, stage: 'report' });
+    if (m.stage === 'report' && t && m.type === 'question' && reply.type === 'answer' &&
+        t.assignee === m.sender && agent(t.assignee).parent === actor.id) {
+      return queue({ ...packet, recipient: m.sender, stage: 'work' });
+    }
+    if (actor.kind === 'planet' && t && actor.id !== r.lead) {
+      return queue({ ...packet, recipient: r.lead, stage: 'report' });
+    }
+    return inbox();
+  }
+
+  async function deliver(id) {
+    const m = write(() => {
+      const row = read(id);
+      check(row.status === 'queued' && row.delivery === 'pending' && row.stage !== 'inbox', 'Message unavailable or already attempted.');
+      running();
+      // A busy channel has not attempted this delivery. Leave it queued.
+      check(!managed.find(projectId, agent(row.recipient).session_key)?.busy, 'Recipient busy.');
+      mark(row, 'reserved');
+      return row;
+    });
+    let turn = null;
+    try {
+      const { view, t, r } = write(() => validate(read(id), 'reserved'));
+      const prompt = messagePrompt(m.stage, {
+        kind: m.type, content: m.content, role: agent(m.recipient).role,
+        from: m.sender ? agent(m.sender).role : 'local user',
+        to: m.destination ? agent(m.destination).role : undefined,
+        objective: m.stage === 'delegate' && r.lead === m.recipient ? r.objective : undefined,
+        task: t ? { title: t.title, instructions: t.instructions, criteria: t.criteria, description: m.stage === 'work' ? t.description : undefined } : undefined,
+      });
+      // This synchronous guard runs at the actual pipe write, after async
+      // billing and workspace checks. Takeover during either invalidates it.
+      const result = await view.send(prompt, () => write(() => {
+        const checked = validate(read(id), 'reserved');
+        check(checked.view === view, 'Provider channel changed.');
+        if (m.stage === 'work' && checked.t.status !== 'working') transition(run, agent(m.recipient), m.task, 'working');
+        mark(m, 'sent');
+      }));
+      check(typeof result.turnId === 'string' && result.turnId.length <= 256 && result.turnId.length, 'Missing turn receipt.');
+      turn = result.turnId;
+      check(result.status === 'completed', 'Provider did not complete.');
+      const reply = messageReply(m.stage, result.text);
+      return write(() => {
+        const checked = validate(read(id), 'sent');
+        check(checked.view === view, 'Provider channel changed.');
+        acknowledged(m, turn);
+        return respond(m, reply, checked.t, checked.r);
+      });
+    } catch (error) {
+      write(() => {
+        const current = read(id);
+        if (!['reserved', 'sent'].includes(current.status)) return;
+        if (current.status === 'sent' && m.stage === 'work') {
+          const changed = exec("UPDATE orch_tasks SET status='blocked',reconcile=1,updated=? WHERE id=? AND status='working'",
+            Date.now(), m.task);
+          if (changed.changes) audit(m, 'blocked', 'delivery uncertain');
+        }
+        mark(m, current.status === 'sent' ? 'uncertain' : 'failed', turn);
+        exec("UPDATE orch_messages SET delivery='failed' WHERE id=? AND delivery='pending'", id);
+      });
+      throw error;
+    }
+  }
+
+  return {
+    delegate, discuss, followUp, deliver,
+    async relay(id, limit = 3) {
+      check(Number.isInteger(limit) && limit >= 1 && limit <= 6, 'Invalid exchange limit.');
+      for (let i = 0; id && i < limit; i++) {
+        if (write(() => read(id).stage === 'inbox')) break;
+        id = await deliver(id);
+      }
+      return id;
+    },
+    acknowledge(id) {
+      write(() => {
+        const m = read(id);
+        check(m.stage === 'inbox' && !m.recipient && m.status === 'queued' && m.delivery === 'pending', 'No unread user message.');
+        acknowledged(m, null);
+      });
+    },
+  };
+}

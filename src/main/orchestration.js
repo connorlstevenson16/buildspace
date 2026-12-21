@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createCommunication, enqueue } from './communication.js';
 import { transaction } from './orchestration-schema.js';
 import { workspaceFor } from './state.js';
 
@@ -119,7 +120,7 @@ export function orchestration(db, projectId, monitor) {
       const binding = native ? JSON.stringify([sessionKey, text(helperId, 512)]) : sessionKey;
       exec(`INSERT INTO orch_agents(id,scope,kind,parent,native,provider,session_key,session_id,model,name,role,cwd,
         workspace,status,created,updated,last_activity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        id, scope, kind, parent, Number(native), provider, binding, helperId ?? s.resumeId ?? sessionKey,
+        id, scope, kind, parent, Number(native), provider, binding, helperId ?? s.providerSessionId ?? s.resumeId ?? sessionKey,
         optional(model), text(name, 120), text(role, 500), s.cwd, workspace, native ? 'observed' : s.state ?? 'unknown',
         now, now, s.activeAt ?? s.startedAt ?? null);
       event('enrolled', { agent: id, run: active()?.id, detail: kind });
@@ -152,6 +153,15 @@ export function orchestration(db, projectId, monitor) {
     });
   }
 
+  function notifyLead(run, id, type, summary = null) {
+    const r = active();
+    if (!r || r.id !== run || r.lead === id || agent(r.lead).manual) return;
+    enqueue({ scope, exec, event, agent }, run, {
+      type, stage: 'notice', recipient: r.lead,
+      content: JSON.stringify({ agent: id, action: type, summary: summary?.slice(0, 4000) }),
+    });
+  }
+
   function control(id, manual, summary) {
     write(() => {
       const a = agent(id);
@@ -160,7 +170,7 @@ export function orchestration(db, projectId, monitor) {
       exec('UPDATE orch_agents SET manual=?,generation=generation+1,updated=? WHERE id=?', Number(manual), Date.now(), id);
       const run = active()?.id;
       if (run) {
-        exec(`UPDATE orch_messages SET delivery=? WHERE run=? AND (sender=? OR recipient=?)
+        exec(`UPDATE orch_messages SET delivery=? WHERE run=? AND recipient IS NOT NULL AND (sender=? OR recipient=?)
           AND delivery IN ('pending','held')`, manual ? 'held' : 'obsolete', run, id, id);
         // Keep the provider running. Previously assigned work must be reconciled explicitly.
         if (manual) {
@@ -171,6 +181,7 @@ export function orchestration(db, projectId, monitor) {
           }
         }
       }
+      if (run) notifyLead(run, id, manual ? 'control-acquired' : 'control-released', detail);
       event(manual ? 'control-acquired' : 'control-released', { run, agent: id, detail });
     });
   }
@@ -189,7 +200,7 @@ export function orchestration(db, projectId, monitor) {
         if (r.status === 'planning') text(detail);
       }
       if (closing) {
-        exec("UPDATE orch_messages SET delivery='obsolete' WHERE run=? AND delivery IN ('pending','held')", id);
+        exec("UPDATE orch_messages SET delivery='obsolete' WHERE run=? AND recipient IS NOT NULL AND delivery IN ('pending','held')", id);
         for (const t of all('SELECT id FROM orch_tasks WHERE run=? AND finished IS NULL', id)) {
           exec("UPDATE orch_tasks SET status='cancelled',finished=?,updated=? WHERE id=?", Date.now(), Date.now(), t.id);
           event('cancelled', { run: id, task: t.id });
@@ -204,11 +215,12 @@ export function orchestration(db, projectId, monitor) {
 
   // Bind once in main. Command bodies never choose their actor. No provider
   // transport currently receives these methods.
-  function commands(run, identity = null) {
+  function commands(run, identity = null, inTransaction = false) {
     verify();
     const actor = identity?.id ?? null;
     function change(fn) {
-      return write(() => {
+      const apply = inTransaction ? operation => operation() : write;
+      return apply(() => {
         const r = active();
         check(r && r.id === run, 'Run is inactive.');
         const a = actor ? agent(actor) : null;
@@ -270,7 +282,7 @@ export function orchestration(db, projectId, monitor) {
             check(!t.user_assigned && !t.reconcile, 'User assignment protected.');
           }
           const a = assignable(assignee);
-          exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND delivery IN ('pending','held')", id);
+          exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND recipient IS NOT NULL AND delivery IN ('pending','held')", id);
           exec('UPDATE orch_tasks SET assignee=?,workspace=?,user_assigned=?,reconcile=0,updated=? WHERE id=?',
             a.id, a.workspace, Number(!actor), Date.now(), id);
           event('assigned', { run, actor, task: id, agent: a.id });
@@ -297,7 +309,8 @@ export function orchestration(db, projectId, monitor) {
           const closed = !taskEdges[status];
           exec('UPDATE orch_tasks SET status=?,summary=?,reconcile=0,finished=?,updated=? WHERE id=?',
             status, optional(summary) ?? t.summary, closed ? Date.now() : null, Date.now(), id);
-          if (closed) exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND delivery IN ('pending','held')", id);
+          if (closed) exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND recipient IS NOT NULL AND delivery IN ('pending','held')", id);
+          if (status === 'cancelled' && t.assignee) notifyLead(run, t.assignee, 'cancellation', id);
           event('task-' + status, { run, actor, task: id, agent: t.assignee });
         });
       },
@@ -314,13 +327,19 @@ export function orchestration(db, projectId, monitor) {
             check(t && !t.finished && target && target.id === t.assignee, 'Invalid task direction.');
           }
           check(!actor || !target?.manual, 'Under manual control.');
+          if (!actor && type === 'intervention' && !t) {
+            exec('UPDATE orch_agents SET generation=generation+1,updated=? WHERE id=?', Date.now(), recipient);
+            exec('UPDATE orch_tasks SET reconcile=1,updated=? WHERE run=? AND assignee=? AND finished IS NULL',
+              Date.now(), run, recipient);
+          }
           if (!actor && t && type === 'intervention') {
             check(!t.finished && t.assignee === recipient, 'Invalid intervention.');
-            exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND delivery IN ('pending','held')", t.id);
+            exec("UPDATE orch_messages SET delivery='obsolete' WHERE task=? AND recipient IS NOT NULL AND delivery IN ('pending','held')", t.id);
             exec('UPDATE orch_tasks SET reconcile=1,updated=? WHERE id=?', Date.now(), t.id);
           }
           exec(`INSERT INTO orch_messages(id,scope,run,sender,recipient,task,type,content,created)
             VALUES(?,?,?,?,?,?,?,?,?)`, key(id), scope, run, actor, recipient, taskId, type, text(content), Date.now());
+          if (!actor && type === 'intervention') notifyLead(run, recipient, type, content);
           event(actor ? 'message' : 'intervention', { run, actor, agent: recipient, task: taskId, message: id, detail: type });
           return id;
         });
@@ -330,6 +349,13 @@ export function orchestration(db, projectId, monitor) {
 
   return {
     mode: verify,
+    communication(run, managed) {
+      check(verify() === 'orchestrated' && active()?.id === key(run), 'No active orchestration.');
+      return createCommunication({
+        scope, projectId, write, one, exec, agent, active, task, available, event,
+        transition: (id, actor, ...args) => commands(id, actor, true).transition(...args),
+      }, run, managed);
+    },
     configure, enroll, retireTeam, startRun, runState, control,
     reconcile(run, id, summary) {
       write(() => {
@@ -366,6 +392,8 @@ export function orchestration(db, projectId, monitor) {
       return {
         mode, agents: rows('agents'), runs: rows('runs'), tasks: rows('tasks'),
         dependencies: scope ? all('SELECT d.* FROM orch_dependencies d JOIN orch_runs r ON r.id=d.run WHERE r.scope=?', scope) : [],
+        dispatch: scope ? all(`SELECT d.* FROM orch_dispatch d JOIN orch_messages m ON m.id=d.message
+          WHERE m.scope=? ORDER BY m.rowid`, scope) : [],
         messages: rows('messages'), events: rows('events', 'seq'),
       };
     },
