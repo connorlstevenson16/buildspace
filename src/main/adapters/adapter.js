@@ -2,6 +2,12 @@
 // derives the allowed actions for each snapshot and main-process operation.
 // The rest of the app (monitor, UI) only ever talks to this shape, never to a CLI directly.
 //
+// combineAdapters().bindManaged(db) supplies a separate main-only interface for
+// owned conversations. readiness/open take provider, projectId and optional
+// workspaceId. The returned handle supports send, observe, snapshot, interrupt,
+// decide (where available) and close. Never expose the handle to a provider,
+// derive authority from list(), or send through an unrelated interactive PTY.
+//
 // interface Adapter {
 //   id: string                                   e.g. 'claude-code'
 //   list(): Promise<Session[]>                   every session this tool knows about

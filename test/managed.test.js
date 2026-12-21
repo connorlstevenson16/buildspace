@@ -1,0 +1,219 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setImmediate as tick } from 'node:timers/promises';
+import { openDb } from '../src/main/db.js';
+import { createMonitor } from '../src/main/monitor.js';
+import { combineAdapters } from '../src/main/adapters/combined.js';
+import { managedPrograms } from '../src/main/platform.js';
+import { managedEnv } from '../src/main/adapters/stdio.js';
+import { managedCapabilities } from '../src/main/adapters/managed.js';
+import { claudeLogin, includedUsage as claudeUsage, claudeResult } from '../src/main/adapters/claude-code/managed.js';
+import { includedUsage, checkedThread, codexActivity } from '../src/main/adapters/codex/managed.js';
+import { otherAgentIn } from '../src/main/finish.js';
+
+const frames = JSON.parse(readFileSync(new URL('../spike/fixtures/managed-turns.json', import.meta.url)));
+const account = { type: 'chatgpt', planType: 'pro' };
+const quota = { ordinaryUsageAllowed: true, rateLimits: { credits: { hasCredits: false, unlimited: false }, primary: { usedPercent: 12 } } };
+const login = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max' };
+const usage = { rate_limits_available: true, rate_limits: {
+  limits: [{ is_active: true, percent: 3 }], spend: { enabled: false }, extra_usage: { is_enabled: false, credits_can_pay: 'no' },
+} };
+const thread = { thread: { id: 'thread' }, modelProvider: 'openai', approvalPolicy: 'untrusted',
+  approvalsReviewer: 'user', sandbox: { type: 'readOnly', networkAccess: false } };
+
+test('provider detection avoids relative paths, scripts and credentials on Windows and Mac', () => {
+  const paths = managedPrograms('codex', 'bad;.;C:\\tools', 'win32', 'x64');
+  assert.equal(paths[0], 'C:\\tools\\codex.exe');
+  assert.match(paths[1], /codex-win32-x64.*windows-msvc.*codex.exe$/);
+  assert.deepEqual(managedPrograms('claude', 'relative:/bin:/opt/bin', 'darwin'), ['/bin/claude', '/opt/bin/claude']);
+  assert.deepEqual(managedPrograms('other', '/bin', 'darwin'), []);
+  assert.deepEqual(managedEnv({ Path: 'safe', CODEX_API_KEY: 'x', CODEX_THREAD_ID: 'x', OPENAI_API_KEY: 'x',
+    ANTHROPIC_AUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', NODE_OPTIONS: 'x' }), { Path: 'safe' });
+  assert.equal(managedCapabilities('antigravity').managed, false);
+  assert.equal(managedCapabilities('codex').terminal, false);
+});
+
+test('reject API billing, unknown quotas, exhausted plans and credits', () => {
+  assert(claudeLogin(JSON.stringify(login)));
+  for (const change of [{ loggedIn: false }, { authMethod: 'apiKey' }, { apiProvider: 'other' }, { subscriptionType: null }]) {
+    assert(!claudeLogin(JSON.stringify({ ...login, ...change })));
+  }
+  assert(!claudeLogin('invalid'));
+  assert(claudeUsage(usage));
+  for (const change of [{ spend: { enabled: true } }, { extra_usage: {} }, { limits: [] },
+    { limits: [{ is_active: true, percent: 100 }] }]) {
+    assert(!claudeUsage({ ...usage, rate_limits: { ...usage.rate_limits, ...change } }));
+  }
+  assert(includedUsage(account, quota));
+  for (const invalid of [null, { ...account, type: 'apiKey' }, { ...account, planType: 'unknown' }]) {
+    assert(!includedUsage(invalid, quota));
+  }
+  for (const change of [{ credits: { hasCredits: true } }, { secondary: { usedPercent: 100 } },
+    { spendControlReached: true }, { credits: null }]) {
+    assert(!includedUsage(account, { ...quota, rateLimits: { ...quota.rateLimits, ...change } }));
+  }
+  assert(!includedUsage(account, { ...quota, ordinaryUsageAllowed: null }));
+});
+
+test('reject directory changes, automatic reviewers, permissive policies and private activity', () => {
+  const cwd = tmpdir();
+  for (const change of [{ approvalsReviewer: 'auto_review' }, { approvalPolicy: 'never' }, { cwd: path.join(cwd, 'other') },
+    { sandbox: { type: 'workspaceWrite' } }, { sandbox: { type: 'readOnly', networkAccess: true } }, { modelProvider: 'other' }]) {
+    assert.throws(() => checkedThread({ ...thread, cwd, ...change }, cwd), /policy/);
+  }
+  assert.equal(codexActivity({ type: 'reasoning', id: 'x', content: 'private' }), null);
+  assert.equal(claudeResult({ ...frames.claude[1], permission_denials: [{}] }, 'session').status, 'blocked');
+  assert.equal(claudeResult({ ...frames.claude[1], is_error: true }, 'session').status, 'failed');
+});
+
+// Replay only protocol boundaries. No CLI, model or account access during npm test.
+function setup(t, provider = 'codex') {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'managed-'));
+  const db = openDb(':memory:');
+  t.after(() => { db.close(); rmSync(cwd, { recursive: true, force: true }); });
+  const projectId = db.addProject('test', cwd).id;
+  const config = db.orchestration(projectId);
+  config.configure('orchestrated');
+  const writes = [];
+  const transport = { usage: quota };
+  function connect(file, args, dir, receive, ended) {
+    assert.equal(cwd, dir);
+    transport.receive = receive;
+    transport.end = ended;
+    transport.args = args;
+    const session = args[args.indexOf('--session-id') + 1];
+    transport.session = session;
+    return {
+      abort: () => ended(null), close: () => ended(0),
+      write(frame) {
+        writes.push(frame);
+        const { method, id } = frame;
+        if (frame.type === 'control_request') {
+          const init = { account: { apiProvider: 'firstParty', subscriptionType: 'Claude Ultra' },
+            current_permission_mode: 'default', capabilities: ['get_usage_detached_v1'] };
+          const response = { initialize: init, get_usage: usage, interrupt: {} }[frame.request.subtype];
+          queueMicrotask(() => receive({ type: 'control_response', response: { request_id: frame.request_id, subtype: 'success', response } }));
+        } else if (method && id != null) {
+          const result = { initialize: {}, 'account/read': { account }, 'account/rateLimits/read': transport.usage,
+            'thread/start': { ...thread, cwd }, 'turn/start': { turn: { id: 'turn' } }, 'turn/interrupt': {} }[method];
+          queueMicrotask(() => receive({ id, result }));
+        }
+      },
+    };
+  }
+  const adapter = combineAdapters({ id: provider, list: async () => [], listSubagents: async () => [] });
+  const manager = adapter.bindManaged(db, { resolve: async () => provider, connect, read: async () => JSON.stringify(login) });
+  t.after(() => manager.shutdown());
+  const monitor = createMonitor({ adapter, db, onSnapshot() {} });
+  const options = { projectId, provider };
+  return { db, cwd, config, manager, monitor, transport, writes, options, open: () => manager.open(options) };
+}
+
+test('only known, enabled projects and owned workspaces may start', async t => {
+  const { config, manager, options, open, writes } = setup(t);
+  await assert.rejects(manager.open({ ...options, workspaceId: 'other' }), /workspace/);
+  await assert.rejects(manager.open({ ...options, projectId: 404 }), /orchestrated/);
+  await assert.rejects(manager.open({ ...options, provider: 'antigravity' }), /observation/);
+  config.configure('manual');
+  await assert.rejects(open(), /orchestrated/);
+  assert.equal(writes.length, 0);
+});
+
+test('owned thread is observable and enrollable, with no duplicate turns or completion from idle', async t => {
+  const { open, manager, options, cwd, monitor, transport, writes, db } = setup(t);
+  const chat = await open();
+  assert.equal(manager.find(options.projectId, chat.key), chat);
+  assert.equal(manager.find(404, chat.key), null);
+  const seen = [];
+  const detach = chat.observe(e => seen.push(e.type));
+  const turn = chat.send('test');
+  await assert.rejects(chat.send('duplicate'), /unavailable/);
+  await untilSent(writes);
+  transport.receive({ method: 'thread/status/changed', params: { threadId: 'thread', status: { type: 'idle' } } });
+  transport.receive({ method: 'turn/completed', params: { threadId: 'other', turn: { id: 'turn', status: 'completed' } } });
+  await monitor.poll();
+  assert.equal(monitor.findSession(chat.key).session.state, 'working');
+  assert(otherAgentIn([chat.observation()], {}, cwd));
+  const api = db.orchestration(options.projectId, monitor);
+  api.enroll({ sessionKey: chat.key, kind: 'sun', role: 'plan', name: 'lead' });
+  assert.equal(chat.snapshot().busy, true);
+  detach();
+  frames.codex.forEach(transport.receive);
+  assert.equal((await turn).text, 'word');
+  await monitor.poll();
+  assert.equal(monitor.current().projects[0].sessions[0].lastText, 'word');
+  assert.deepEqual(seen, ['user']);
+  assert.equal(writes.filter(m => m.method === 'turn/start').length, 1);
+  transport.usage = { ...quota, ordinaryUsageAllowed: false };
+  await assert.rejects(chat.send('follow-up'), /usage/);
+  assert.equal(writes.filter(m => m.method === 'turn/start').length, 1);
+  chat.close();
+  assert.equal(manager.find(options.projectId, chat.key), null);
+});
+
+async function untilSent(writes) {
+  for (let i = 0; i < 5000; i++) {
+    if (writes.some(m => m.method === 'turn/start' || m.type === 'user')) return;
+    await tick();
+  }
+  assert.fail('No turn submitted');
+}
+
+test('requests require the correct turn and expire after a single response or interruption', async t => {
+  const { open, transport, writes, cwd } = setup(t);
+  const chat = await open();
+  const turn = chat.send('test');
+  await untilSent(writes);
+  const ask = (id, turnId = 'turn') => transport.receive({ id, method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'thread', turnId, command: 'test', cwd, itemId: 'item' + id } });
+  ask(7, 'wrong');
+  assert(writes.at(-1).error);
+  ask(8);
+  assert.equal(chat.observation().state, 'blocked');
+  const request = chat.snapshot().events.at(-1).request;
+  assert(!writes.some(m => m.result?.decision));
+  await chat.decide(request, false);
+  assert.deepEqual(writes.at(-1), { id: 8, result: { decision: 'decline' } });
+  await assert.rejects(chat.decide(request, true), /expired/);
+  ask(9);
+  const stale = chat.snapshot().events.at(-1).request;
+  await chat.interrupt();
+  assert.equal(chat.snapshot().busy, true);
+  transport.receive({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'interrupted' } } });
+  assert.equal((await turn).status, 'interrupted');
+  await assert.rejects(chat.decide(stale, true), /expired/);
+});
+
+test('disconnect never marks an unknown turn successful or sends it again', async t => {
+  const { open, transport, writes } = setup(t);
+  const chat = await open();
+  const turn = chat.send('test');
+  await untilSent(writes);
+  transport.end(0);
+  await assert.rejects(turn, /unknown/);
+  await assert.rejects(chat.send('again'), /unavailable/);
+  assert.equal(writes.filter(m => m.method === 'turn/start').length, 1);
+  assert.equal(chat.snapshot().disconnected, true);
+});
+
+test('Claude uses an owned manual stream, filters private blocks and validates session and mode', async t => {
+  const { open, transport, writes, config } = setup(t, 'claude-code');
+  const chat = await open();
+  assert.equal(transport.args[transport.args.indexOf('--permission-mode') + 1], 'manual');
+  assert(transport.args.includes('--restricted'));
+  await assert.rejects(chat.send('/command'), /ordinary/);
+  const turn = chat.send('test');
+  await untilSent(writes);
+  transport.receive(frames.claude[1]);
+  assert(chat.snapshot().busy);
+  transport.receive({ type: 'assistant', session_id: transport.session, message: { content: [{ type: 'thinking', text: 'private' }] } });
+  for (const frame of frames.claude) transport.receive({ ...frame, session_id: transport.session });
+  assert.equal((await turn).text, 'word');
+  assert.doesNotMatch(JSON.stringify(chat.snapshot()), /private/);
+  config.configure('manual');
+  await assert.rejects(chat.send('another'), /mode/);
+  assert.equal(writes.filter(m => m.type === 'user').length, 1);
+});

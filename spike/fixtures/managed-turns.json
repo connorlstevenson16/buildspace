@@ -1,0 +1,11 @@
+{
+  "codex": [
+    { "method": "item/started", "params": { "threadId": "thread", "turnId": "turn", "item": { "id": "item", "type": "agentMessage" } } },
+    { "method": "item/completed", "params": { "threadId": "thread", "turnId": "turn", "item": { "id": "item", "type": "agentMessage", "text": "word" } } },
+    { "method": "turn/completed", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "completed" } } }
+  ],
+  "claude": [
+    { "type": "assistant", "session_id": "session", "message": { "content": [{ "type": "text", "text": "word" }] } },
+    { "type": "result", "session_id": "session", "subtype": "success", "is_error": false, "result": "word" }
+  ]
+}

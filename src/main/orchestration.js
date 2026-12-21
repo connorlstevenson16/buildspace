@@ -329,6 +329,7 @@ export function orchestration(db, projectId, monitor) {
   }
 
   return {
+    mode: verify,
     configure, enroll, retireTeam, startRun, runState, control,
     reconcile(run, id, summary) {
       write(() => {

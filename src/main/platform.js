@@ -236,3 +236,21 @@ export function popoutScript(spec) {
     '',
   ].join('\n');
 }
+
+// Resolve only absolute PATH entries, never the open project's current directory.
+// The npm Windows launcher is a shell script. Use its packaged native binary
+// directly so prompts never cross a shell and the app owns the actual process.
+export function managedPrograms(name, search, platform = here, arch = process.arch) {
+  if (!['claude', 'codex'].includes(name)) return [];
+  const win = isWindows(platform);
+  const paths = win ? path.win32 : path.posix;
+  return search.split(paths.delimiter).filter(dir => paths.isAbsolute(dir)).flatMap(dir => {
+    const programs = [paths.join(dir, name + (win ? '.exe' : ''))];
+    if (win && name === 'codex' && ['arm64', 'x64'].includes(arch)) {
+      const triple = (arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
+      programs.push(paths.join(dir, 'node_modules', '@openai', 'codex', 'node_modules', '@openai',
+        'codex-win32-' + arch, 'vendor', triple, 'bin', 'codex.exe'));
+    }
+    return programs;
+  });
+}
