@@ -1,12 +1,28 @@
 // BuildSpace-created worktrees have their own ownership checks. Never use the
 // Claude leftover-folder cleanup path for them, even after a partial failure.
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs, lstatSync, readFileSync, createReadStream } from 'node:fs';
+import { promises as fs, lstatSync, statSync, readFileSync, createReadStream } from 'node:fs';
 import path from 'node:path';
-import { git, gitOk, looksSecret } from './git.js';
+import { git, gitOk, looksSecret, reviewTree, commitReviewed } from './git.js';
 import { readFile } from './files.js';
 import { otherAgentIn } from './finish.js';
 import { workspaceFor } from './state.js';
+
+import { caseInsensitiveFs } from './platform.js';
+
+// Only allow a case variation if both names really identify the same entry.
+// This also handles case-sensitive directories on otherwise insensitive hosts.
+function sameLocation(a, b) {
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+  if (left === right) return true;
+  if (!caseInsensitiveFs() || left.toLowerCase() !== right.toLowerCase()) return false;
+  try {
+    const x = statSync(left, { bigint: true });
+    const y = statSync(right, { bigint: true });
+    return x.ino !== 0n && x.ino === y.ino && x.dev === y.dev;
+  } catch { return false; }
+}
 
 const run = (dir, args) => gitOk(dir, args, 'Workspace Git operation');
 const ref = async dir => (await run(dir, ['symbolic-ref', '--short', 'HEAD'])).trim();
@@ -20,7 +36,7 @@ export async function createWorkspace(db, project, input) {
   if (!name || name.length > 60 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('Enter a workspace name of 1 to 60 characters.');
   if (project.workspaces.some(w => w.name.toLowerCase() === name.toLowerCase())) throw new Error('That workspace name is already in use.');
   const top = (await run(project.path, ['rev-parse', '--show-toplevel'])).trim();
-  if (path.relative(project.path, top) || path.dirname(project.path) === project.path) {
+  if (!sameLocation(project.path, top) || path.dirname(project.path) === project.path) {
     throw new Error('Open the project at its Git root, with room for a sibling directory.');
   }
   const base = await ref(project.path);
@@ -41,17 +57,17 @@ export async function createWorkspace(db, project, input) {
 
 // Cheap local guard for the Files panel. Never follow a replaced root or .git link.
 export function workspacePresent(project, w) {
-  if (!w || !/^[a-f0-9]{16}$/.test(w.id) || w.root !== location(project, w.id) || w.branch !== branchFor(w.id)) return false;
+  if (!w || !/^[a-f0-9]{16}$/.test(w.id) || !sameLocation(w.root, location(project, w.id)) || w.branch !== branchFor(w.id)) return false;
   try {
     const marker = path.join(w.root, '.git');
     if (!lstatSync(w.root).isDirectory() || !lstatSync(marker).isFile() || lstatSync(marker).size > 8192) return false;
     const gitdir = readFileSync(marker, 'utf8').trim();
     if (!gitdir.startsWith('gitdir: ')) return false;
     const metadata = path.resolve(w.root, gitdir.slice(8));
-    if (path.basename(metadata) !== path.basename(w.root) || path.basename(path.dirname(metadata)) !== 'worktrees') return false;
+    if (path.basename(metadata) !== 'buildspace-' + w.id || path.basename(path.dirname(metadata)) !== 'worktrees') return false;
     const backlink = path.join(metadata, 'gitdir');
     const stat = lstatSync(backlink);
-    return stat.isFile() && stat.size < 8192 && !path.relative(marker, path.resolve(metadata, readFileSync(backlink, 'utf8').trim()));
+    return stat.isFile() && stat.size < 8192 && sameLocation(marker, path.resolve(metadata, readFileSync(backlink, 'utf8').trim()));
   } catch { return false; }
 }
 
@@ -60,12 +76,12 @@ export async function verifyWorkspace(project, w) {
   const list = await run(project.path, ['worktree', 'list', '--porcelain', '-z']);
   const registered = list.split('\0\0').some(row => {
     const fields = row.split('\0');
-    return fields[0].startsWith('worktree ') && path.resolve(fields[0].slice(9)) === path.resolve(w.root)
+    return fields[0].startsWith('worktree ') && sameLocation(fields[0].slice(9), w.root)
       && fields.includes('branch refs/heads/' + w.branch);
   });
   const common = async dir => fs.realpath(path.resolve(dir, (await run(dir, ['rev-parse', '--git-common-dir'])).trim()));
-  if (!registered || await ref(w.root) !== w.branch || await common(project.path) !== await common(w.root)
-      || path.resolve((await run(w.root, ['rev-parse', '--show-toplevel'])).trim()) !== path.resolve(w.root)) {
+  if (!registered || await ref(w.root) !== w.branch || !sameLocation(await common(project.path), await common(w.root))
+      || !sameLocation((await run(w.root, ['rev-parse', '--show-toplevel'])).trim(), w.root)) {
     throw new Error('The workspace registration or branch changed. Check it in Git first.');
   }
 }
@@ -123,7 +139,9 @@ export async function reviewWorkspace(project, w) {
     : nested ? 'Move nested repositories outside this workspace before merging.'
     : partial ? 'Resolve partially staged or conflicting edits in the workspace first.'
     : (await status(project.path)).length ? 'Commit or stash changes in the project folder before merging.' : null;
-  return { files, uncommitted, ignored, base: w.base, tip, baseHash, blocked, preview: preview.slice(0, 64000),
+  const tree = !blocked && uncommitted.length ? await reviewTree(w.root, tip) : null;
+  hash.update(JSON.stringify(tree));
+  return { tree, files, uncommitted, ignored, base: w.base, tip, baseHash, blocked, preview: preview.slice(0, 64000),
     version: hash.digest('hex') };
 }
 
@@ -167,8 +185,7 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
       if (staged.some(f => !reviewed.has(f.path) || f.code[1] !== ' ' || looksSecret(f.path))) {
         throw new Error('Files changed while staging. Check the workspace and review again.');
       }
-      await run(w.root, ['commit', '-m', 'Work from ' + w.name + ' (BuildSpace)']);
-      tip = await head(w.root);
+      tip = await commitReviewed(w.root, tip, report.tree, 'Work from ' + w.name + ' (BuildSpace)');
     }
     if (await ref(project.path) !== w.base || await head(project.path) !== report.baseHash || (await status(project.path)).length) {
       throw new Error('The target branch changed. Review again.');

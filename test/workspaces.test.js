@@ -161,3 +161,39 @@ test('failing Git hooks preserve the project and the workspace for retry', async
   }
   assert.deepEqual(await finish(await review()), {});
 });
+
+test('case variations must resolve to the same owned workspace', async t => {
+  const { p, w } = await setup(t);
+  const root = w.root.toUpperCase();
+  const alias = { ...w, root };
+  if (await fs.stat(root).catch(() => null)) await verifyWorkspace(p, alias);
+  else assert.equal(workspacePresent(p, alias), false);
+  assert.equal(workspacePresent(p, { ...w, root: root + '-different' }), false);
+});
+
+test('staging different bytes at a reviewed path cannot commit', async t => {
+  const { commitReviewed } = await import('../src/main/git.js');
+  const { w, review } = await setup(t);
+  for (const name of ['app.txt', 'new.bin']) {
+    const file = path.join(w.root, name);
+    await fs.writeFile(file, Buffer.from([0, 1, 2]));
+    const { tip, tree } = await review();
+    assert.ok(tree);
+    await fs.writeFile(file, Buffer.from([0, 1, 3]));
+    await gitOk(w.root, ['add', '--', name], 'stage');
+    await assert.rejects(commitReviewed(w.root, tip, tree, 'unexpected'), /changed while staging/);
+    assert.equal((await gitOk(w.root, ['rev-parse', 'HEAD'], 'tip')).trim(), tip);
+  }
+});
+
+test('a hook changing reviewed bytes during commit prevents merge and cleanup', async t => {
+  const { w, p, review, finish, run } = await setup(t);
+  const hooks = path.join(p.path, '.git', 'hooks');
+  await run('config', 'core.hooksPath', hooks);
+  await fs.writeFile(path.join(hooks, 'pre-commit'), '#!/bin/sh\necho replacement > app.txt\ngit add app.txt\n', { mode: 0o755 });
+  await fs.writeFile(path.join(w.root, 'app.txt'), 'approved\n');
+  const before = await run('rev-parse', 'HEAD');
+  await assert.rejects(finish(await review()), /changed during Git hooks/);
+  assert.equal(await run('rev-parse', 'HEAD'), before);
+  assert(workspacePresent(p, w));
+});

@@ -204,3 +204,15 @@ test('status parsers', () => {
 test.after(() => {
   for (const d of made) rmSync(d, { recursive: true, force: true, maxRetries: 3 });
 });
+
+test('legacy agent review rejects changes to the same path before merge', async () => {
+  const { agentReview } = await import('../src/main/git.js');
+  const dir = await repoWithCommit();
+  const wt = await agentWorktree(dir, 'edited');
+  const file = path.join(wt, 'new.txt');
+  writeFileSync(file, 'approved');
+  const { version } = await agentReview(wt, await worktreeReport(dir, wt));
+  writeFileSync(file, 'modified');
+  await assert.rejects(mergeWorktree(dir, wt, { label: 'edited', version }), /Review again/);
+  assert.equal(readFileSync(file, 'utf8'), 'modified');
+});

@@ -647,10 +647,10 @@ function registerIpc() {
     const wt = resolveWorktree(found.session, found.project, found.rememberedWorktree);
     return { ...found, wt };
   }
-  ipcMain.handle('finish:inspect', async (_e, key) => {
+  ipcMain.handle('finish:inspect', async (_e, key, review) => {
     const t = await finishTarget(key);
     if (!t) return { ok: false, error: 'That session is no longer listed.' };
-    return finisher.inspect(t.session, t.project, t.wt);
+    return finisher.inspect(t.session, t.project, t.wt, review === true);
   });
   // A failure comes back as a plain message for the card, never as a raw "Error invoking remote method".
   async function finishStep(what, key, run) {
@@ -667,7 +667,7 @@ function registerIpc() {
     await monitor.poll().catch(() => {});
     return res;
   }
-  ipcMain.handle('finish:merge', (_e, key) => finishStep('merge', key, (t) => finisher.merge(t.session, t.project, t.wt)));
+  ipcMain.handle('finish:merge', (_e, key, version) => finishStep('merge', key, (t) => finisher.merge(t.session, t.project, t.wt, version)));
   ipcMain.handle('finish:discard', (_e, key) => finishStep('discard', key, (t) => finisher.discard(t.session, t.project, t.wt)));
   ipcMain.handle('finish:forget', (_e, key) => finishStep('forget', key, (t) => finisher.forgetOnly(t.session)));
 

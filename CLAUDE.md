@@ -2,39 +2,45 @@
 
 (Called "Project Buddy" until 2026-11-29. The repo folder and the internal `BUDDY_*` env switches / `window.buddy` bridge keep the old name.)
 
-A desktop workspace for coding from the terminal across projects: terminals, files and git changes per project, for any CLI tool. Claude Code sessions are also watched and steered when Claude Code is installed, but it is **optional**: never make it a requirement or show its absence as an error (decided 2026-12-02). Shared publicly: Windows first, then Mac.
+A desktop workspace for coding from the terminal across projects: terminals, files and git changes per project, for any CLI tool. Claude Code, Codex and Antigravity are optional. Missing providers are normal. Shared publicly: Windows first, then Mac.
 
 ## Scope
 - **Windows 11, with macOS support being added** (owner asked 2026-12-08; most of the people it's shared with use Macs). No packaged installers (the one-line `install.ps1` just runs the steps below), signing, auto-update, or Linux. Use `path`/`os` helpers instead of hard-coded paths.
 - Anything that differs between Windows and macOS goes in `src/main/platform.js`, as a function that takes the platform as an argument, with a test for both. No `process.platform` checks scattered elsewhere. The Mac side is written on Windows and can't be run here: list what still needs a real Mac in STATUS.md, and never describe Mac behaviour as verified until someone has run it.
 - Electron app. The main process (Node) owns all process launching, SQLite and file access. The renderer is UI only, talking to main over IPC through a preload bridge (`contextIsolation: true`, `nodeIntegration: false`).
-- See SPIKE.md for verified Claude Code behaviour. Re-verify before relying on anything not in it.
+- See SPIKE.md for version-specific Claude Code and Codex observations. Re-verify before relying on anything not in it.
 
 ## Session model
 - "New terminal" = a plain PowerShell (node-pty; on a Mac, the login shell) in the project folder, with `childEnv()`. The owner types `claude`, `codex`, etc. themselves (decided 2026-12-02 so the app isn't tied to one AI tool). It dies with its tab or the app, so closing either asks first. Plain terminals are never evicted for tab room.
 - Background Claude agents (`claude --bg`, own worktree) are still monitored, and their tab is `claude.exe attach <id>`. Closing that tab kills only the attach process. The `session:new` / trust code that started them from the app is kept, but nothing in the UI calls it now.
 - "Keep running after I close" (called "Move to background" until 2026-12-07; internally still `shell:to-background`): a `claude` running in a plain terminal (matched by parent pid, `src/main/shell-claude.js`) is ended, then continued with `claude --bg --resume <sessionId> --permission-mode manual` (SPIKE.md #12). It then has no worktree of its own.
-- Monitoring = poll `claude agents --json --all --cwd <project>` every ~2 s. Hooks are optional extras.
+- Monitoring = poll `claude agents --json --all` every ~2 s. Match projects and workspaces locally. Hooks are optional extras.
 - Amber ("needs you") = `blocked`, OR `done` and not marked reviewed.
-- Launching goes through an **adapter interface** (`start`, `list`, `attachCommand`, `stop`, `remove`, `transcript`). Claude Code is the only full adapter. Codex is **watch-only** (owner asked for it 2026-12-07): `src/main/adapters/codex/` reads Codex's session files for status and alerts. It never starts, stops or changes a session, never types into or answers Codex, and never reads `~/.codex/auth.json`. The one exception (owner asked 2026-12-13): clicking a Codex session whose terminal was closed opens a visible tab running `codex resume <id>`, which you then use yourself. Codex keeps working after its terminal closes (its own background server runs it, SPIKE.md), so the close warnings say so. A terminal and the Codex in it are matched by the process tree (`src/main/codex-procs.js`), since Codex's files hold no pid. `adapters/combined.js` merges the two. Don't add other tools unless the owner asks.
+- combined.js polls optional adapters and routes readTranscript, listSubagents, attachSpec, stop and remove. session-capabilities.js gates actions. Claude Code owns the legacy start/trust path and user-triggered background quick replies. Never send replies to permission prompts.
+- Codex and Antigravity observe local activity and offer explicit visible resume where supported. Reuse the original terminal when possible. Closing a view may leave provider work running. Never assume persistence. Keep direct session access, history, ordinary terminals and independent workspaces usable without a lead.
+
+## Orchestration
+- Follow ORCHESTRATION_ROADMAP.md. Manual by default. Only real sessions and relationships. One active Sun per project, planets under Sun, moons under planets. Distinguish native helpers. No recursive spawning. Never infer control from observation.
+- The lead proposes. Main enforces project, run, workspace, actor, role, permissions, transitions, DAG, delivery, resource limits and audit. Use versioned local migrations. No agent-supplied identity or approvals. User intervention takes priority. Only the user releases manual control. Reconcile before resuming, never replay stale instructions or reverse cancellation.
+- Future managed Codex execution is authorized under these safeguards. Require verified provider capabilities and supported subscription usage before enabling any managed integration. Preserve monitoring fallback. Never inject commands into arbitrary terminals or retrieve hidden reasoning. Continuous mode requires explicit opt-in, scope, evidence, limits and stopping conditions. Protect policy, evaluation and oversight from agents.
 
 ## Security (non-negotiable)
-- No network listeners, no accounts, no telemetry, and **no outbound network calls at all**. (An optional Anthropic API summaries feature was removed on purpose; don't add API usage back.)
-- Never pass `--dangerously-skip-permissions`, `bypassPermissions`, `auto` or `acceptEdits` to sessions. Always `--permission-mode manual`.
+- No network listeners, BuildSpace accounts, telemetry or outbound calls by BuildSpace. Provider CLIs may use their own official authenticated services. (An optional Anthropic API summaries feature was removed on purpose; don't add API usage back.)
+- Never pass `--dangerously-skip-permissions`, `bypassPermissions`, `auto` or `acceptEdits` to sessions. Always use `--permission-mode manual` for Claude managed launches and equivalent human approval safeguards for other providers.
 - Never delete a worktree or branch with work in it without an explicit confirmation from the owner.
 - Never commit secrets.
-- Don't read Claude Code's internal key/credential files (`~/.claude/sessions/*.key`, `.credentials.json`).
+- Never extract tokens, silently switch billing or read provider credential files including ~/.codex/auth.json and Claude Code's internal key/credential files (`~/.claude/sessions/*.key`, `.credentials.json`).
 - When launching `claude` from the app, **remove `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` from the child's environment** (`childEnv`), so sessions use the Claude Code login (subscription) and a stray key can't switch them to API billing.
 - The renderer has a strict CSP: no inline scripts or `style="…"` attributes. Set styles via `el.style`. Build DOM with `textContent` only, never `innerHTML`, because transcript text is untrusted.
 
 ## Code
 - Plain JavaScript (ES modules) unless there's a clear reason otherwise. Keep dependencies few.
-- Anything that parses Claude Code output (agents JSON, `--bg` stdout, transcripts) lives in its own module, is tolerant of unknown or missing fields, and has tests using real samples from `spike/fixtures/`.
+- Anything that parses provider output (agents JSON, `--bg` stdout, transcripts) lives in its own module, is tolerant of unknown or missing fields, and has tests using real samples from `spike/fixtures/`.
 - Ask before any global install.
 
 ## Destructive actions
 - Merge, discard, stop, git init and first commit all go through an in-app confirm card (`src/renderer/modal.js`). Never use native dialogs, and never act without a click.
-- Discard needs the agent's name typed. Focus never starts on a danger button.
+- Discard needs the agent or workspace name typed. Focus never starts on a danger button.
 - A conflicting merge must be aborted so the project branch is unchanged. Covered by `test/git.test.js`.
 - The main process only runs git setup steps on folders picked in the dialog, and only on sessions/projects it knows.
 - The Files editor saves through `files.writeFile` only: existing UTF-8 text files inside the project (or an agent's worktree), never inside `.git`, never creating files, and never over a file that changed on disk without the owner choosing to. Unsaved edits are never dropped without a confirm card (tab close, switching copy or project, closing the app).
@@ -45,7 +51,7 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 - npm blocks package install scripts unless approved in `allowScripts` (package.json). node-pty's is declined (it ships prebuilt binaries). Electron 45 downloads its binary on first `require('electron')`, not at install, so scripts get its path via `electronPath()` (scripts/app-running.mjs), never by hard-coding `dist\electron.exe`.
 - For UI checks without touching real data: `BUDDY_DATA_DIR=<scratch> BUDDY_CAPTURE=<out.png> [BUDDY_CAPTURE_JS=…] electron .`
   - If the capture hangs (another window covers it), add `--disable-features=CalculateNativeWinOcclusion`.
-  - When launching from a Claude Code session, unset `CLAUDE*` and `TERM_PROGRAM*` first.
+  - When launching from a Claude Code session, unset `CODEX*`, `CLAUDE*` and `TERM_PROGRAM*` first.
 
 ## Installed app
 - `npm run install-app` / `npm run uninstall-app` (scripts/). Per-user, no admin. Re-run install-app after code changes, with the app closed.
@@ -58,5 +64,5 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 - Test only with throwaway repos in %TEMP% and `BUDDY_DATA_DIR` pointing at a scratch folder. Never launch test or screenshot runs against the real data folder or the owner's real projects.
 
 ## Workflow
-- Phased work. Stop after each phase for review; update STATUS.md (a local notes file, kept out of git on purpose: see `.git/info/exclude`).
+- Phased work. Stop after each phase for review; update ORCHESTRATION_ROADMAP.md and STATUS.md (a local notes file, kept out of git on purpose: see `.git/info/exclude`).
 - Commit at meaningful checkpoints, not every edit.

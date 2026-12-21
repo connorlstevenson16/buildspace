@@ -65,12 +65,14 @@ export function createFinisher({ adapter, log = () => {} }) {
   }
   const sharedError = (other) => `Another agent, “${label(other)}”, is still running in this folder, so it’s left alone. Stop or finish that one first.`;
 
-  async function inspect(session, project, wt) {
+  async function inspect(session, project, wt, review = false) {
     if (!wt) return { ok: false, error: 'Couldn’t find this agent’s worktree. It may already have been cleaned up.' };
     try {
       const other = await sharedWith(session, wt);
       if (other) return { ok: true, shared: label(other), worktree: wt, committed: [], uncommitted: [] };
-      return { ok: true, worktree: wt, ...(await git.worktreeReport(project.path, wt)) };
+      const report = await git.worktreeReport(project.path, wt);
+      const version = review ? (await git.agentReview(wt, report)).version : null;
+      return { ok: true, worktree: wt, ...report, version };
     } catch (err) {
       // Folder still there but git no longer treats it as a worktree: only offer to remove leftovers.
       if (err.code === 'WORKTREE_GONE') return { ok: true, leftover: true, worktree: wt, committed: [], uncommitted: [] };
@@ -78,12 +80,13 @@ export function createFinisher({ adapter, log = () => {} }) {
     }
   }
 
-  async function merge(session, project, wt) {
+  async function merge(session, project, wt, version) {
     if (!wt) return { ok: false, error: 'Couldn’t find this agent’s worktree.' };
     const other = await sharedWith(session, wt);
     if (other) return { ok: false, error: sharedError(other) };
+    if (!version) throw new Error('Review this work first.');
     await stopQuietly(session);
-    const res = await git.mergeWorktree(project.path, wt, { label: session.name ?? session.shortId ?? 'agent' });
+    const res = await git.mergeWorktree(project.path, wt, { version, label: session.name ?? session.shortId ?? 'agent' });
     if (res.ok && !res.cleanupError) await forget(session);
     return res;
   }

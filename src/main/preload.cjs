@@ -38,8 +38,8 @@ contextBridge.exposeInMainWorld('buddy', {
   reply: (sessionKey, text) => ipcRenderer.invoke('session:reply', sessionKey, text),
   stop: (sessionKey) => ipcRenderer.invoke('session:stop', sessionKey),
   onFocusSession: (cb) => subscribe('focus-session', cb),
-  finishInspect: (sessionKey) => ipcRenderer.invoke('finish:inspect', sessionKey),
-  finishMerge: (sessionKey) => ipcRenderer.invoke('finish:merge', sessionKey),
+  finishInspect: (sessionKey, value) => ipcRenderer.invoke('finish:inspect', sessionKey, value),
+  finishMerge: (sessionKey, value) => ipcRenderer.invoke('finish:merge', sessionKey, value),
   finishDiscard: (sessionKey) => ipcRenderer.invoke('finish:discard', sessionKey),
   finishForget: (sessionKey) => ipcRenderer.invoke('finish:forget', sessionKey),
 

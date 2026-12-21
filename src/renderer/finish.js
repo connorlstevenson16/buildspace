@@ -69,7 +69,7 @@ async function sharedFlow(s, rep) {
 
 // Returns 'merged' | 'discarded' | null
 export async function finishFlow(s) {
-  const rep = await window.buddy.finishInspect(s.key);
+  const rep = await window.buddy.finishInspect(s.key, true);
   if (!rep.ok) {
     await showModal({ icon: '!', color: '#f87171', title: 'Can’t finish this agent', body: rep.error, actions: [{ label: 'OK', kind: 'btn' }] });
     return null;
@@ -102,7 +102,7 @@ export async function finishFlow(s) {
         kind: 'primary-sm',
         busyLabel: 'Merging…',
         run: async () => {
-          const r = await window.buddy.finishMerge(s.key);
+          const r = await window.buddy.finishMerge(s.key, rep.version);
           if (r.ok && r.cleanupError) return { ok: true, done: 'merged-not-cleaned', note: r.cleanupError };
           if (r.ok) return { ok: true, done: 'merged' };
           if (r.conflict) {

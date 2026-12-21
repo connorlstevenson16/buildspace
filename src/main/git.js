@@ -4,17 +4,18 @@
 import { execFile } from 'node:child_process';
 import { promises as fs, existsSync } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 const WORKTREES_LINE = '.claude/worktrees/';
 
 // core.fsmonitor=false: a repo's own config can name a program for git to run on every `status`.
 // The app reads status as soon as you pick a folder, so that is switched off for our calls.
-export function git(cwd, args, { timeout = 60000 } = {}) {
+export function git(cwd, args, { timeout = 60000, env = {} } = {}) {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...args],
-      { cwd, windowsHide: true, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      { cwd, windowsHide: true, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: '0' } },
       (err, stdout, stderr) => {
         if (err && typeof err.code !== 'number') return reject(err); // git missing, timeout
         resolve({ code: err ? err.code : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
@@ -23,8 +24,8 @@ export function git(cwd, args, { timeout = 60000 } = {}) {
   });
 }
 
-export async function gitOk(cwd, args, what) {
-  const r = await git(cwd, args);
+export async function gitOk(cwd, args, what, options) {
+  const r = await git(cwd, args, options);
   if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
   return r.stdout;
 }
@@ -180,7 +181,13 @@ export async function worktreeReport(projectPath, worktreePath) {
 
 // Commit leftovers in the worktree, merge into your current branch, then remove the worktree and branch.
 // On a conflict the merge is aborted so your folder is exactly as before.
-export async function mergeWorktree(projectPath, worktreePath, { label }) {
+export async function agentReview(dir, report) {
+  const tip = (await gitOk(dir, ['rev-parse', 'HEAD'], 'Checking branch')).trim();
+  const tree = report.uncommitted.length ? await reviewTree(dir, tip) : null;
+  return { tip, tree, version: JSON.stringify([dir, report.base, report.branch, tip, tree]) };
+}
+
+export async function mergeWorktree(projectPath, worktreePath, { label, version }) {
   let rep;
   try {
     rep = await worktreeReport(projectPath, worktreePath);
@@ -190,11 +197,14 @@ export async function mergeWorktree(projectPath, worktreePath, { label }) {
   }
   if (rep.midMerge) return { ok: false, error: 'Your project folder is in the middle of another merge. Finish or abort that first.' };
   if (rep.base === 'HEAD') return { ok: false, error: 'Your project folder isn’t on a branch right now (detached HEAD). Check out a branch first.' };
+  const approved = await agentReview(worktreePath, rep);
+  if (version !== undefined && version !== approved.version) throw new Error('Work changed. Review again.');
+  let tip = approved.tip;
   if (rep.uncommitted.length) {
     await gitOk(worktreePath, ['add', '-A'], 'Staging the agent’s changes');
-    await gitOk(worktreePath, ['commit', '-m', `Work from ${label} (BuildSpace)`], 'Committing the agent’s changes');
+    tip = await commitReviewed(worktreePath, tip, approved.tree, 'Work from ' + label + ' (BuildSpace)');
   }
-  const m = await git(projectPath, ['merge', '--no-ff', '--no-edit', '-m', `Merge ${label} (BuildSpace)`, rep.branch]);
+  const m = await git(projectPath, ['merge', '--no-ff', '--no-edit', '-m', `Merge ${label} (BuildSpace)`, tip]);
   if (m.code !== 0) {
     const conflicts = (await git(projectPath, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean);
     if ((await git(projectPath, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) await git(projectPath, ['merge', '--abort']);
@@ -278,3 +288,37 @@ async function rmWithRetry(p) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Predict Git's exact bytes and modes (including clean filters and line endings)
+// without touching the user's index, object store or post-index-change hook.
+export async function reviewTree(dir, tip) {
+  const objects = (await gitOk(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], 'Finding objects')).trim();
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'buildspace-index-'));
+  try {
+    const store = path.join(tmp, 'objects');
+    await fs.mkdir(store);
+    const env = {
+      GIT_INDEX_FILE: path.join(tmp, 'index'),
+      GIT_OBJECT_DIRECTORY: store,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+    };
+    const run = args => gitOk(dir, ['-c', 'core.hooksPath=' + path.join(tmp, 'empty'), ...args], 'Reviewing edits', { env });
+    await run(['read-tree', tip]);
+    await run(['add', '-A']);
+    return (await run(['write-tree'])).trim();
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+export async function commitReviewed(dir, tip, tree, message) {
+  const read = async args => (await gitOk(dir, args, 'Checking reviewed content')).trim();
+  if (await read(['write-tree']) !== tree || await read(['rev-parse', 'HEAD']) !== tip) {
+    throw new Error('Content changed while staging. Review again.');
+  }
+  await gitOk(dir, ['commit', '-m', message], 'Committing reviewed edits');
+  // A repository hook can restage during commit. Preserve the work for inspection.
+  const [id, actual, parents] = (await read(['log', '-1', '--format=%H%n%T%n%P'])).split('\n');
+  if (actual !== tree || parents !== tip) throw new Error('Commit changed during Git hooks. Workspace kept. Review again.');
+  return id;
+}
