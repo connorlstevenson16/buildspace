@@ -235,10 +235,19 @@ ${stderr}`;
     return { removed: /^removed /m.test(out), message: out };
   }
 
+  // Conversations saved for this project: its own folder and its worktrees. File names only. → Set of ids
+  async function savedIn(projectPath) {
+    const root = path.join(claudeHome, 'projects'), plain = (p) => p.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+    const own = plain(projectPath), trees = plain(path.join(projectPath, '.claude', 'worktrees') + path.sep);
+    const dirs = (await fs.readdir(root).catch(() => [])).filter((d) => d.toLowerCase() === own || d.toLowerCase().startsWith(trees));
+    const files = await Promise.all(dirs.map((d) => fs.readdir(path.join(root, d)).catch(() => [])));
+    return new Set(files.flat().filter((f) => f.endsWith('.jsonl')).map((f) => f.slice(0, -6)));
+  }
+
   // Forget where claude was found (after it's installed or moved while the app is open).
   const resetExe = () => { exePromise = null; };
 
-  return { id: 'claude-code', list, readTranscript, listSubagents, resolveExe, resetExe, start, resumeInBackground, attachSpec, trustSpec, stop, remove };
+  return { id: 'claude-code', list, readTranscript, listSubagents, resolveExe, resetExe, start, resumeInBackground, attachSpec, trustSpec, stop, remove, savedIn };
 }
 
 function run(file, args) {

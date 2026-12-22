@@ -12,7 +12,10 @@ export function parseAgentsJson(text) {
     return [];
   }
   if (!Array.isArray(data)) return [];
-  return data.map(normalizeSession).filter(Boolean);
+  // A background chat that was stopped and then continued in a terminal is listed twice under one id.
+  const byKey = new Map();
+  for (const s of data.map(normalizeSession).filter(Boolean)) if (!byKey.has(s.key) || (s.pid && !byKey.get(s.key).pid)) byKey.set(s.key, s);
+  return [...byKey.values()];
 }
 
 export function normalizeSession(raw) {

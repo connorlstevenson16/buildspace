@@ -1,5 +1,6 @@
 import { showModal } from './modal.js';
 import { historyRows, filterHistory } from '../shared/history.js';
+import { providerName } from '../shared/providers.js';
 
 export async function showHistory(h, projects, actionFor) {
   const search = h('input', { type: 'search', placeholder: 'Search names, projects, workspaces or IDs', 'aria-label': 'Search sessions' });
@@ -59,4 +60,29 @@ export async function showHistory(h, projects, actionFor) {
     render();
   });
   return choice;
+}
+
+// The chats of one project that could become its orchestrator. → the chosen key, or null
+export function showChats(h, chats) {
+  const search = h('input', { type: 'search', class: 'workspace-input', placeholder: 'Search chats', 'aria-label': 'Search chats' });
+  const list = h('div', { class: 'history-list' });
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  let close;
+  function render() {
+    const words = search.value.trim().toLowerCase(), found = chats.filter(c => (c.name + ' ' + (c.worktree ?? '')).toLowerCase().includes(words));
+    list.replaceChildren(...found.slice(0, 60).map(c => h('div', { class: 'history-row' },
+      h('div', { class: 'history-info' },
+        h('strong', { title: c.key }, c.name),
+        h('span', {}, [providerName(c.tool), c.worktree && c.worktree !== c.name && c.worktree, c.open ? 'Open' : 'Closed'].filter(Boolean).join(' · ')),
+        h('small', {}, c.cannot ?? (c.at ? date.format(new Date(c.at)) : 'Date unavailable'))),
+      h('button', { class: 'btn', disabled: c.cannot ? '' : null, onclick: () => close(c.key) }, 'Choose'))));
+    if (!found.length) list.append(h('p', {}, 'No matches.'));
+    if (found.length > 60) list.append(h('p', {}, 'Search to see the other ' + (found.length - 60) + '.'));
+  }
+  search.addEventListener('input', render);
+  render();
+  return showModal({
+    wide: true, title: 'Which chat should be the orchestrator?', body: ['It keeps everything it knows about the project.', h('div', { class: 'chat-search' }, search), list],
+    actions: [{ label: 'Cancel', kind: 'btn', value: null }], onReady: finish => { close = finish; search.focus(); },
+  });
 }

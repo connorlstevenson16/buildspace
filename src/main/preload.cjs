@@ -10,6 +10,9 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('buddy', {
   platform: process.platform, // 'win32' or 'darwin': only used to word a few labels
   openLead: (projectId, tool) => ipcRenderer.invoke('crew:open', projectId, tool),
+  leadChats: (projectId) => ipcRenderer.invoke('lead:chats', projectId),
+  aboutChat: (projectId, key) => ipcRenderer.invoke('lead:about', projectId, key),
+  useChat: (projectId, key) => ipcRenderer.invoke('lead:use', projectId, key),
   crewTools: (projectId) => ipcRenderer.invoke('crew:tools', projectId),
   crewList: (projectId) => ipcRenderer.invoke('crew:list', projectId),
   openAgent: (projectId, name, tool) => ipcRenderer.invoke('crew:agent', projectId, name, tool),

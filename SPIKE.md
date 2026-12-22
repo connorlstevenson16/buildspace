@@ -250,3 +250,10 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
 
 - Whether `asyncRewake` and `codex queue` turns count differently for a subscription. They are ordinary turns of the user's own signed-in session.
 - Codex Plus and Pro may use credits the user already bought once the plan's limit is reached. No documented setting turns that off.
+- **Old chats as orchestrator** (Claude Code 2.1.356, Codex 0.179.0, agy 1.6.2, offline with stand-in replies, 2026-12-22):
+  - `/exit` in an attached background chat only detaches ("this session keeps running, /stop ends it") and shows the agent list. `/stop` or `claude stop <id>` ends it and keeps the worktree.
+  - The `/resume` list hides chats of other worktrees until Ctrl+W. `/resume <name>` and `claude --resume <id>` from the main folder find them, and go back to that worktree. If the worktree is gone, they go on in the main folder.
+  - Quitting a chat started with `-w` removes its worktree when nothing changed there, and otherwise asks "Keep worktree / Remove worktree" with Keep selected.
+  - `claude agents --json --all` can list a stopped background chat that goes on in a terminal twice, under one session id.
+  - `codex resume <id> … "<text>"` and `agy --resume <id> … --prompt-interactive "<text>"` go on in the same conversation. Two Ctrl+C close both programs when idle.
+  - A background chat is refused when the API address is only in the shell's environment. It has to be in the settings' `env`.

@@ -80,3 +80,12 @@ test('a saved conversation reopens with the same safeguards, and only by a plain
   assert.match(again('antigravity', '0123abcd-aaaa'), /agy.*--resume.*0123abcd-aaaa.*--settings "\$BUILDSPACE_AGY_SETTINGS"/);
   for (const bad of ['--dangerous', 'a b c d e f g', '$(whoami)', '']) assert.throws(() => again('codex', bad), /reopened/);
 });
+
+test('a chat that becomes the orchestrator is told so with one fixed sentence', () => {
+  for (const tool of tools) for (const platform of ['win32', 'darwin']) {
+    const line = more => crewTerminal(tool, { ...options, again: '0123abcd-aaaa', platform, ...more }).args.at(-1);
+    assert.match(line({ leads: true }), /'This conversation is now the orchestrator of its project in BuildSpace\. Run the command: buildspace brief\./);
+    assert.doesNotMatch(line({}), /is now the orchestrator/);
+    assert.doesNotMatch(line({ leads: true }), /bypass|dangerously|acceptEdits/);
+  }
+});

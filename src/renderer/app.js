@@ -1,5 +1,5 @@
 import { closedLead, crewGalaxy, crewKind, crewOrder, askText, memberLine, modeLabel, taskOf } from '../shared/crew-view.js';
-import { showHistory } from './history-view.js';
+import { showChats, showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
 import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
 import { providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
@@ -175,20 +175,46 @@ async function askToSolve(projectId, copyId) {
 async function openLead(projectId) {
   const now = crewOf(projectId).find((m) => m.kind === 'orchestrator');
   if (now) return goToTab(now.term);
-  const { past, choices } = await installedTools(projectId);
+  const [{ past, choices }, listed] = await Promise.all([installedTools(projectId), window.buddy.leadChats(projectId).catch(() => null)]);
+  const chats = (listed?.chats ?? []).filter((c) => choices.includes(c.tool));
+  let finish;
   const goOn = past && choices.includes(past);
   const tool = await showModal({
     icon: '✦', color: '#7c9cff', title: 'Start the orchestrator',
+    onReady: (f) => { finish = f; },
     body: choices.length
-      ? goOn ? 'Go back to your last conversation, or start a new one with any of them.'
-        : 'It opens in its own terminal. Tell it what you want to do. If it needs help it can open agents, and it asks you first.'
+      ? [goOn ? 'Go back to your last conversation, or start a new one with any of them.'
+        : 'It opens in its own terminal. Tell it what you want to do. If it needs help it can open agents, and it asks you first.',
+        chats.length > 0 && h('button', { class: 'link', onclick: () => finish('chat') }, 'Use a chat you already have…')]
       : 'Install Claude Code, Codex or Antigravity first. Ordinary terminals work without them.',
     actions: [{ label: 'Cancel', kind: 'btn', value: null }, ...choices.map((t) => ({ label: goOn ? 'New ' + providerName(t) : providerName(t), kind: goOn ? 'btn' : 'primary-sm', value: t })),
       ...(goOn ? [{ label: 'Continue in ' + providerName(past), kind: 'primary-sm', value: 'continue' }] : [])],
   });
   if (!tool) return;
+  if (tool === 'chat') return pickChat(projectId, chats);
   const res = await window.buddy.openLead(projectId, tool === 'continue' ? null : tool);
   if (!res.ok) cannot('Couldn’t start the orchestrator', res.error);
+}
+// The project's main chat may exist already. It keeps everything it knows.
+async function pickChat(projectId, chats) {
+  const key = await showChats(h, chats);
+  if (key) makeLead(projectId, key);
+}
+async function makeLead(projectId, key) {
+  const about = await window.buddy.aboutChat(projectId, key);
+  if (!about.ok) return cannot('This chat can’t be the orchestrator right now', about.error);
+  const { chat, own, replaces } = about;
+  const res = await showModal({
+    icon: '✦', color: '#7c9cff', title: 'Make “' + chat.name + '” the orchestrator?',
+    body: [(chat.open ? 'BuildSpace closes this chat and opens' : 'BuildSpace opens') + ' the same conversation again as the project’s orchestrator. It remembers everything, and its files stay as they are. Reading its new role takes one AI reply.',
+      !chat.open && chat.tool !== 'claude-code' && 'If it’s still open in a window outside BuildSpace, close it there first.',
+      own?.ahead > 0 && 'It works on its own branch, ' + own.branch + '. ' + own.ahead + (own.ahead === 1 ? ' commit there isn’t' : ' commits there aren’t') + ' in ' + own.base + ' yet. New agents start from ' + own.base + ', so they won’t have that work until it’s merged.',
+      own?.unsaved > 0 && (own.unsaved === 1 ? 'One changed file there isn’t' : own.unsaved + ' changed files there aren’t') + ' committed. ' + (own.unsaved === 1 ? 'It stays' : 'They stay') + ' where ' + (own.unsaved === 1 ? 'it is.' : 'they are.'),
+      replaces && 'The orchestrator you have open now is closed. Its conversation is kept.'],
+    actions: [{ label: 'Cancel', kind: 'btn', value: null },
+      { label: 'Make orchestrator', kind: 'primary-sm', busyLabel: 'Opening…', run: () => window.buddy.useChat(projectId, key) }],
+  });
+  if (res?.termId != null) goToTab(res.termId);
 }
 // One click back to the last conversation. If its AI is gone, it asks which one to use instead.
 async function continueLead(projectId) {
@@ -645,6 +671,7 @@ function sessionMenu(e, s) {
     open?.kind === 'shell' && s.capabilities.background && !memberOf(open) &&
       item('Keep running after I close', current => moveToBackground(open, current.key)),
     stopMode(s, open || reopens(s)) && item(s.capabilities.stop ? 'Stop…' : 'Stop in terminal…', requestStop),
+    !s.workspaceId && !memberOf(open ?? {}) && item('Make orchestrator…', current => makeLead(findSession(current.key).p.id, current.key)),
     ...teamItems(open, item),
     item('Rename session', current => { renaming = current.key; render(); }),
     s.capabilities.review && item(s.reviewed ? 'Mark unreviewed' : 'Mark reviewed',
@@ -894,7 +921,7 @@ function copyLine(p, id) {
     endedButton(p, id),
     h('button', { class: 'copy-btn', title: 'See the changes in ' + w.name + ', then merge them', onclick: stop((b) => workspaceView.review(p, w, b)) }, 'Review'));
 }
-const mainLine = (p, t) => h('span', { class: 'copy-line' }, h('span', { class: 'copy-text' }, 'Main folder'), memberOf(t)?.kind === 'orchestrator' && endedButton(p));
+const mainLine = (p, t) => h('span', { class: 'copy-line' }, h('span', { class: 'copy-text' }, tabSession(t)?.worktree ? 'Own copy' : 'Main folder'), memberOf(t)?.kind === 'orchestrator' && endedButton(p));
 const whereLine = (t) => {
   const p = snapshot.projects.find((x) => x.id === t.projectId);
   return !p ? null : t.workspace ? copyLine(p, t.workspace.id) : mainLine(p, t);

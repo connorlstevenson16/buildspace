@@ -29,6 +29,8 @@ const agy = ['--settings', { env: 'BUILDSPACE_AGY_SETTINGS' }];
 // The other two listen from the moment they open. Antigravity has to start that itself, so while team
 // work is open it gets one line when the user opens it again.
 const REOPENED = 'BuildSpace opened this conversation again, so your earlier buildspace wait has ended. Run the command: buildspace updates. Then do only what it says.';
+// A chat the user already had, opened again as the orchestrator.
+const LEADS = 'This conversation is now the orchestrator of its project in BuildSpace. Run the command: buildspace brief. It says what that means. Then tell the user in a few sentences where the project stands, and wait for them.';
 // `buildspace` commands never need a question of their own: the app decides on every one of them.
 // The -agent file also lets an agent with an approved task edit files inside its own copy, and nowhere else.
 const settings = (tool, edits) => path.join(cliFolder, tool + (edits ? '-agent' : '-hooks') + '.json');
@@ -48,18 +50,19 @@ const start = {
   antigravity: begin => ['agy', ...agy, '--prompt-interactive', begin ? BEGIN : ABOUT],
 };
 export const tools = Object.keys(start);
-// Pick up a saved conversation. It already knows where it is from the first time.
+// Pick up a saved conversation. It already knows where it is from the first time, unless `first` tells it something.
 const resume = {
-  'claude-code': id => ['claude', '--resume', id, ...claude],
-  codex: id => ['codex', 'resume', id, ...codex(true)],
-  antigravity: (id, listen) => ['agy', '--resume', id, ...agy, ...(listen ? ['--prompt-interactive', REOPENED] : [])],
+  'claude-code': (id, first) => ['claude', '--resume', id, ...claude, ...(first ? [first] : [])],
+  codex: (id, first) => ['codex', 'resume', id, ...codex(true), ...(first ? [first] : [])],
+  antigravity: (id, first) => ['agy', '--resume', id, ...agy, ...(first ? ['--prompt-interactive', first] : [])],
 };
 
-export function crewTerminal(tool, { begin = false, again = null, listen = false, edits = false, agySettings = null, link, cwd, env, app = process.execPath, pid = process.pid, platform = process.platform }) {
+export function crewTerminal(tool, { begin = false, again = null, leads = false, listen = false, edits = false, agySettings = null, link, cwd, env, app = process.execPath, pid = process.pid, platform = process.platform }) {
   if (!Object.hasOwn(start, tool)) throw new Error('Choose Claude Code, Codex or Antigravity.');
   if (again != null && !/^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/.test(again)) throw new Error('That conversation can’t be reopened.');
   const own = { ...withProgramFolder(env, cliFolder, platform), BUILDSPACE_LINK: link, BUILDSPACE_APP: app, BUILDSPACE_PID: String(pid), ...HOOKS,
     BUILDSPACE_CLAUDE_HOOKS: settings('claude', edits), BUILDSPACE_CODEX_FOLDER: folder(link),
     ...(tool === 'antigravity' && { BUILDSPACE_AGY_SETTINGS: agySettings }) };
-  return { ...aiTerminalSpec(again ? resume[tool](again, listen) : start[tool](begin), { platform, env: own }), cwd };
+  const first = leads ? LEADS : listen && tool === 'antigravity' ? REOPENED : null;
+  return { ...aiTerminalSpec(again ? resume[tool](again, first) : start[tool](begin), { platform, env: own }), cwd };
 }

@@ -25,6 +25,8 @@ export function crewStore(db) {
     setSeen: (id, seq) => exec('UPDATE crew SET seen=? WHERE id=?', seq, id),
     past: project => one("SELECT tool,session,seen FROM crew WHERE project=? AND kind='orchestrator' AND session IS NOT NULL ORDER BY created DESC,rowid DESC LIMIT 1", project),
     inCopy: (project, workspace) => one('SELECT * FROM crew WHERE project=? AND workspace=? ORDER BY created DESC,rowid DESC LIMIT 1', project, workspace),
+    // Every chat that has worked as somebody's agent here.
+    agents: project => new Set(all("SELECT DISTINCT session FROM crew WHERE project=? AND kind<>'orchestrator' AND session IS NOT NULL", project).map(r => r.session)),
     close: id => exec('UPDATE crew SET closed=? WHERE id=? AND closed IS NULL', Date.now(), id),
     closeAll: () => exec('UPDATE crew SET closed=? WHERE closed IS NULL', Date.now()),
     note(project, u) {

@@ -1,7 +1,8 @@
 // What the team does in agents' copies: save work, bring accepted work in, compare. Every step stays
 // inside a copy. Nothing here can reach the user's own branch or remove anything.
 import { bringIn, bulkIn, changesBetween, commitWork, contains, fileAt, forkOf, unsettled, workspaceTip } from './workspaces.js';
-import { git } from './git.js';
+import path from 'node:path';
+import { git, gitOk, verifyWorktree } from './git.js';
 import { changedTests, namedByTests, needsUser, packageRules } from './orchestration/limits.js';
 
 const names = files => files.slice(0, 5).join(', ') + (files.length > 5 ? ' and ' + (files.length - 5) + ' more' : '');
@@ -35,6 +36,17 @@ export const copyWork = {
     return [];
   },
   mainTip: async (project, w) => (await git(project.path, ['rev-parse', '--verify', 'refs/heads/' + w.base])).stdout.trim(),
+  // Where a chat with a worktree of its own (.claude/worktrees) stands next to the project's branch.
+  // → { branch, base, ahead, unsaved }, or null when it has none
+  async standing(project, worktree) {
+    const dir = worktree && path.join(project.path, '.claude', 'worktrees', worktree);
+    if (!dir || !(await verifyWorktree(project.path, dir))) return null;
+    const head = async at => (await gitOk(at, ['rev-parse', '--abbrev-ref', 'HEAD'], 'Reading the branch')).trim();
+    const [base, branch] = await Promise.all([head(project.path), head(dir)]);
+    const [ahead, changed] = await Promise.all([gitOk(dir, ['rev-list', '--count', 'refs/heads/' + base + '..HEAD'], 'Counting commits'),
+      gitOk(dir, ['status', '--porcelain=v1', '-z'], 'Reading changes')]);
+    return { branch, base, ahead: Number(ahead.trim()), unsaved: changed.split('\0').filter(Boolean).length };
+  },
   // Changes that decide how tests run, what gets installed or what AI tools are told, and rewritten tests.
   async notable(w, from, to, files, commands = []) {
     const packages = [];

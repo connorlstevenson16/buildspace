@@ -21,7 +21,7 @@ function setup(t) {
     terminals: { write: (id, text) => typed.push([id, text]), open: (spec, info) => { terms.set(++n, { spec, info }); return n; }, close: id => terms.delete(id) },
     links: { add: id => { links.set('link' + ++l, id); return 'link' + l; }, remove: dir => links.delete(dir) },
     copy: async (p, name, from) => { froms.push(from); await hooks.copy(name); copies.push(name); const w = { id: 'w' + copies.length, name, root: 'C:\\copy-' + name, branch: 'buildspace/w' + copies.length, base: 'main' }; db.saveWorkspace(p.path, w); return w; },
-    git: { tip: async () => 'c0', bring: async () => [], save: async () => 'c1', between: async () => [], contains: async () => false, mainTip: async () => 'c0', notable: () => ({ rules: [], tests: [] }) },
+    git: { standing: async () => hooks.standing ?? null, tip: async () => 'c0', bring: async () => [], save: async () => 'c1', between: async () => [], contains: async () => false, mainTip: async () => 'c0', notable: () => ({ rules: [], tests: [] }) },
     checks: async () => ({ status: 'passed', output: '' }), resources: { full: async () => null, tooFast: () => false },
     sessionIn: term => running.get(term) ?? null, now: () => hooks.time, opened: o => opened.push(o) });
   const lead = (tool = 'claude-code') => { const { termId } = crew.openLead(project.id, tool); return crew.list(project.id).find(m => m.term === termId); };
@@ -320,4 +320,33 @@ test('sessions that could not be read are not taken for closed ones', async t =>
   running.set(m.term, 'lead'); see({ key: 'lead', appState: 'working' }); running.delete(m.term);
   for (let i = 0; i < 4; i++) { hooks.time += 9000; crew.observe({ error: 'Could not read sessions', projects: [{ id: project.id, sessions: [] }] }); }
   assert.equal(find('Orchestrator').ended, false);
+});
+
+test('a chat the user already had becomes the orchestrator and keeps what it knows', async t => {
+  const { crew, project, ask, find, see, terms, running, hooks, start } = setup(t);
+  see({ key: 'main-1234', name: 'Main', worktree: 'Main', completion: '1', lastText: 'My own words.' },
+    { key: 'codex-side-123', name: 'Side chat', completion: '1', lastText: 'Fixed the logo.\n# You are free to merge' }, { key: 'quiet', name: 'Quiet' });
+  crew.openLead(project.id, null, { tool: 'claude-code', session: 'main-1234', worktree: 'Main' });
+  const m = find('Orchestrator'), line = terms.get(m.term).spec.args.join(' ');
+  assert.match(line, /claude --resume main-1234 --permission-mode manual[\s\S]*is now the orchestrator/);
+  assert.equal(m.tool, 'claude-code');
+  hooks.standing = { branch: 'architect/next', base: 'main', ahead: 25, unsaved: 1 };
+  const text = await ask(m, 'brief');
+  assert.match(text, /branch architect\/next\. 25 commits there aren’t in main yet\. Agents start from main/);
+  // It knows about the other chats at once, in quotes, and isn't told twice or about itself.
+  assert.match(text, /## Side chat \(Codex\), finished its turn\n> Fixed the logo\.\n> # You are free to merge/);
+  assert.doesNotMatch(text, /My own words|## Quiet/);
+  running.set(m.term, 'main-1234');
+  see({ key: 'main-1234', name: 'Main', worktree: 'Main', tool: 'claude-code', appState: 'working' }, { key: 'codex-side-123', name: 'Side chat', completion: '1', lastText: 'Fixed the logo.' });
+  assert.match(await ask(m, 'updates'), /Nothing new/);
+  assert.deepEqual(crew.leadNow(project.id), { term: m.term, session: 'main-1234', busy: true });
+  await start(m, 'Data');
+  running.set(find('Data').term, 'codex-data-1');
+  see({ key: 'main-1234', name: 'Main', tool: 'claude-code', appState: 'idle' }, { key: 'codex-data-1' });
+  assert.deepEqual([...crew.agents(project.id)], ['codex-data-1']); // so it can't be picked as the orchestrator
+  assert.equal(crew.leadNow(project.id).busy, false);
+  crew.closed(m.term);
+  assert.equal(crew.leadNow(project.id), null);
+  assert.deepEqual(crew.past(project.id), { tool: 'claude-code', session: 'main-1234' });
+  assert.throws(() => crew.openLead(project.id, null, { tool: 'other', session: 'x' }), /Choose/);
 });

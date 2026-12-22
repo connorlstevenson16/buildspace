@@ -2,6 +2,7 @@ import { createTeamController } from './team.js';
 import { createCrew } from './crew.js';
 import { copyWork } from './crew-copies.js';
 import { typedByHand } from './crew-mail.js';
+import { leadChats, quitIn } from './lead-chats.js';
 import { createResources } from './resources.js';
 import { parseCommands, runChecks } from './orchestration/checks.js';
 import { queueNews } from './adapters/codex/queue.js';
@@ -124,7 +125,8 @@ const antigravityAdapter = createAntigravityAdapter({
   env: () => childEnv(),
   log: (m) => log(m),
 });
-const adapter = combineAdapters(createClaudeCodeAdapter(), [codexAdapter, antigravityAdapter], { log: (m) => log(m) });
+const claudeAdapter = createClaudeCodeAdapter();
+const adapter = combineAdapters(claudeAdapter, [codexAdapter, antigravityAdapter], { log: (m) => log(m) });
 const trustWatch = createTrustWatch();
 const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
 let shellClaudeNow = new Map(); // plain-terminal tab id -> the interactive claude session running in it
@@ -173,7 +175,6 @@ async function shellWatched(sessions, shells) {
     antigravity: needAgy ? matchAntigravityTabs({ shells, procs, sessions: agy }) : new Map(),
   };
 }
-const CTRL_C = '\x03';
 const processAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -339,6 +340,8 @@ function registerIpc() {
     },
     // A message that was really handed over, for the line between two planets.
     passed: (id, from, to) => send('crew:signal', { projectId: id, from, to }),
+    // Codex and Antigravity want to be opened where the conversation was. Claude Code goes back there by itself.
+    folderOf: (key) => { const s = monitor.findSession(key)?.session; return s && ['codex', 'antigravity'].includes(s.tool) && existsSync(s.cwd) ? s.cwd : null; },
     sessionIn: (termId) => (shellClaudeNow.get(termId) ?? shellCodexNow.get(termId) ?? shellAgyNow.get(termId))?.key ?? null,
     // Its own first words would be "run buildspace brief", so use the name it was given.
     named: (key, name) => { if (!db.displayName(key)) db.setDisplayName(key, name); },
@@ -422,6 +425,72 @@ function registerIpc() {
       return { ok: true, ...crew.openLead(project.id, tool === null ? null : String(tool)) };
     } catch (err) {
       return { ok: false, error: errText(err) };
+    }
+  });
+  // ---- A chat the user already had becomes the orchestrator (see lead-chats.js) ----
+  // The ordinary terminal it runs in, or null.
+  const shellOf = (key) => [shellClaudeNow, shellCodexNow, shellAgyNow].flatMap((map) => [...map]).find(([, s]) => s.key === key)?.[0] ?? null;
+  async function chatsIn(p) {
+    const sessions = monitor.current()?.projects.find((x) => x.id === p.id)?.sessions ?? [];
+    const [codex, agy, kept] = await Promise.all([codexAdapter.history().catch(() => []), antigravityAdapter.history().catch(() => []), claudeAdapter.savedIn(p.path).catch(() => new Set())]);
+    // Only what can really be opened again: Claude Code still has the conversation, or the other AI lists it.
+    const saved = pastSessions(db, [...codex, ...agy]).filter((s) => s.projectId === p.id && (s.resumable || (s.tool === 'claude-code' && kept.has(s.key))));
+    return leadChats({ sessions, saved, agents: crew.agents(p.id), lead: crew.leadNow(p.id)?.session ?? null, copies: p.workspaces.map((w) => w.name),
+      here: (key) => shellOf(key) != null || !!terminals.findByKey(key) });
+  }
+  async function chatIn(p, key) {
+    const chat = (await chatsIn(p)).find((c) => c.key === String(key));
+    if (!chat) throw new Error('That chat is no longer listed in this project.');
+    if (chat.cannot) throw new Error(chat.cannot);
+    return chat;
+  }
+  crewHandler('lead:chats', async (p) => ({ chats: await chatsIn(p) }));
+  crewHandler('lead:about', async (p, key) => {
+    const chat = await chatIn(p, key);
+    return { chat, own: await copyWork.standing(p, chat.worktree).catch(() => null), replaces: !!crew.leadNow(p.id) };
+  });
+  async function closeChat(chat) {
+    const found = monitor.findSession(chat.key), s = found?.session;
+    if (!s) return;
+    if (s.shortId && (s.tool ?? 'claude-code') === 'claude-code' && s.kind === 'background') {
+      if (s.state !== 'stopped') await adapter.stop(s).catch((err) => { if (s.pid) throw err; }); // without a process there may be nothing to stop
+      terminals.closeForSession(s.shortId);
+      for (let i = 0; i < 20 && s.pid && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
+      if (s.pid && processAlive(s.pid)) throw new Error('It didn’t stop, so nothing was changed. Try again in a moment.');
+      return;
+    }
+    const view = terminals.findByKey(chat.key), shell = shellOf(chat.key);
+    if (view) {
+      terminals.close(view.id);
+      send('term:exit', { id: view.id, exitCode: 0, closedByApp: true });
+    } else if (shell != null) {
+      const gone = s.tool === 'codex' || s.tool === 'antigravity' ? async () => {
+        const procs = await codexProcs.get(1000), at = [{ id: shell, pid: terminals.pidOf(shell), cwd: terminals.list().find((t) => t.id === shell)?.cwd }];
+        return !!procs && !(s.tool === 'codex' ? matchCodexTabs({ shells: at, procs, sessions: [s] }) : matchAntigravityTabs({ shells: at, procs, sessions: [s] })).size;
+      } : null;
+      if (!(gone ? await quitIn((text) => terminals.write(shell, text), gone, { tries: 6, every: 1000 }) : await endClaude(shell, s, { ownTree: !!chat.worktree }))) throw new Error('It didn’t close, so nothing was changed. Type /exit in its terminal, then try again.');
+    }
+  }
+  const taking = new Set(); // one at a time, so a second click can't open the same conversation twice
+  crewHandler('lead:use', async (p, key) => {
+    if (locks.busy(p.id)) throw new Error(busyError);
+    if (taking.has(p.id)) throw new Error('That is already being done.');
+    taking.add(p.id);
+    try {
+      const chat = await chatIn(p, key), now = crew.leadNow(p.id);
+      if (now?.busy) throw new Error('Your current orchestrator is in the middle of something. Try again when it’s done.');
+      log('making ' + chat.key + ' the orchestrator of project ' + p.id);
+      if (!db.displayName(chat.key)) db.setDisplayName(chat.key, cleanDisplayName(chat.name)); // it keeps its own name
+      await closeChat(chat);
+      if (now) {
+        terminals.close(now.term);
+        send('term:exit', { id: now.term, exitCode: 0, closedByApp: true });
+        crew.closed(now.term);
+      }
+      return crew.openLead(p.id, null, { tool: chat.tool, session: chat.key, worktree: chat.worktree });
+    } finally {
+      taking.delete(p.id);
+      monitor.poll().catch(() => {});
     }
   });
   ipcMain.handle('snapshot:get', () => monitor.current() && crew.settled(monitor.current()));
@@ -709,6 +778,16 @@ function registerIpc() {
       return { ok: false, error: errText(err) };
     }
   });
+  // Ask it to quit the normal way first (Ctrl+C twice), then make sure. → is it gone?
+  // A chat with its own worktree is ended directly: quitting removes a worktree without changes,
+  // and offers to delete one with changes in it.
+  async function endClaude(id, s, { ownTree = false } = {}) {
+    if (!ownTree && await quitIn((text) => terminals.write(id, text), () => !processAlive(s.pid))) return true;
+    log(`ending claude ${s.pid}` + (ownTree ? '' : ', which didn’t exit on Ctrl+C'));
+    await platform.forceStop(s.pid);
+    for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
+    return !processAlive(s.pid);
+  }
   // Move to background: the `claude` running in a plain terminal ends there and continues as a
   // background agent under the same id (SPIKE.md #11), so it outlives the app. Always manual mode.
   ipcMain.handle('shell:to-background', async (_e, termId, key) => {
@@ -717,17 +796,7 @@ function registerIpc() {
     if (!s || s.key !== key || !sessionCapabilities(s).background || !terminals.pidOf(id)) return { ok: false, error: 'No Claude Code session is running in this terminal.' };
     if (!db.listProjects().some((p) => matchProject(s.cwd, [p]))) return { ok: false, error: 'That session isn’t in one of your projects.' };
     log(`moving ${s.key} (pid ${s.pid}) from terminal ${id} to the background`);
-    // Ask it to quit the normal way first (Ctrl+C twice), then make sure.
-    terminals.write(id, CTRL_C);
-    await new Promise((r) => setTimeout(r, 400));
-    terminals.write(id, CTRL_C);
-    for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
-    if (processAlive(s.pid)) {
-      log(`claude ${s.pid} didn't exit on Ctrl+C; ending it`);
-      await platform.forceStop(s.pid);
-      for (let i = 0; i < 20 && processAlive(s.pid); i++) await new Promise((r) => setTimeout(r, 250));
-    }
-    if (processAlive(s.pid)) return { ok: false, error: 'It didn’t stop, so nothing was changed. Try typing /exit in the terminal first.' };
+    if (!(await endClaude(id, s))) return { ok: false, error: 'It didn’t stop, so nothing was changed. Try typing /exit in the terminal first.' };
     let moved;
     try {
       moved = await adapter.resumeInBackground(s.key, s.cwd);

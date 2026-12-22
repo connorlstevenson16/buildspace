@@ -184,4 +184,5 @@ With real AIs, on Windows, authorized by the owner on 2026-12-22. Claude Code 2.
   - [ ] Its permission question on its row, and continuing after a restart, were only seen with stand-in replies.
   - [ ] Antigravity as a subagent.
   - The projects were in the Temp folder, where Antigravity never asks before writing files. That it asks outside its copy was checked elsewhere, offline.
+- [ ] An old chat made the orchestrator with a real AI. With the real programs and stand-in replies it worked for all three: a background chat, a chat in a terminal, one with unsaved files in its own worktree, and while another orchestrator was open.
 - [ ] Everything above on a real Mac.

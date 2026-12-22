@@ -77,6 +77,7 @@ button:focus-visible, .card:focus-visible { outline: 2px solid var(--accent); ou
 .nav-icon.history-icon { background: var(--surface-2); color: var(--text-2); box-shadow: none; font-size: 19px; }
 .history-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-top: 16px; }
 .history-fields > * { min-width: 0; background: #10121a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px; font: inherit; }
+.chat-search { display: grid; margin: 14px 0 12px; }
 .history-count { margin: 14px 0 6px; font-size: 12px; }
 .history-list { height: min(420px, 48vh); overflow-y: auto; }
 .history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 12px 4px; }

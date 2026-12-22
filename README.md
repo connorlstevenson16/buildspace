@@ -200,6 +200,10 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 5. When an agent reports its work, the orchestrator reads it, asks for changes or accepts it. Tasks that were waiting for it then start.
 6. When everything is accepted, the orchestrator tells you what was done and in which order to merge. Choose **Review** on a row to see the changes and merge them. Your own branch changes only when you merge.
 
+**Already have a main chat in this project?** Make it the orchestrator. Right-click it and choose **Make orchestrator…**, or choose **Use a chat you already have…** under **Start orchestrator**. BuildSpace closes it where it runs and opens the same conversation again with its new role, so it still knows everything. It must be idle, and a Claude Code chat that is open outside BuildSpace has to be closed there first. If it worked on a branch of its own, you see how many commits aren't in your main branch yet, because new agents start without them.
+
+The orchestrator sees your other chats in the project, what each said last, and what they finish later. It can't give them work: only you talk to those. For work it should hand out, let it open agents.
+
 You can also open one yourself with **New agent**. It waits for you to say what to do, and the orchestrator hears about its work like any other.
 
 ### How much it may do by itself
