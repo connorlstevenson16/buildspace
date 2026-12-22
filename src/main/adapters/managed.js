@@ -18,7 +18,7 @@ export function managedCapabilities(provider) {
   const supported = providers.has(provider);
   return {
     managed: supported, structured: supported, followUp: supported, interrupt: supported,
-    approvalRequests: ['codex', 'antigravity'].includes(provider), resumeManaged: false, terminal: false,
+    approvalRequests: supported, resumeManaged: false, terminal: false,
     workspaceWrites: false, nativeHelperControl: false,
   };
 }

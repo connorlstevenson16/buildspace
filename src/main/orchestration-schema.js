@@ -127,6 +127,18 @@ const migrations = [`
   ALTER TABLE orch_coordination DROP COLUMN deadline;
   ALTER TABLE orch_coordination ADD COLUMN spent INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE orch_coordination ADD COLUMN since INTEGER;
+`, `
+  -- What an agent asked to do, word for word, and what the user decided.
+  -- A live provider channel holds the actual request, so none outlives the app.
+  CREATE TABLE orch_requests (
+    id TEXT PRIMARY KEY, scope TEXT NOT NULL, agent TEXT NOT NULL, run TEXT, task TEXT,
+    action TEXT NOT NULL, detail TEXT NOT NULL, can_accept INTEGER NOT NULL CHECK(can_accept IN (0,1)),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','allowed','denied','expired')),
+    advice TEXT, created INTEGER NOT NULL, decided INTEGER,
+    FOREIGN KEY(scope,agent) REFERENCES orch_agents(scope,id),
+    FOREIGN KEY(scope,run) REFERENCES orch_runs(scope,id)
+  ) STRICT;
+  CREATE INDEX orch_requests_open ON orch_requests(scope,status);
 `];
 
 export function migrateOrchestration(db, legacySchema) {
@@ -142,6 +154,7 @@ export function migrateOrchestration(db, legacySchema) {
     // The running desktop instance owns the database. Startup only records
     // abandoned attempts. There is no automatic dispatch on open.
     db.exec(`
+      UPDATE orch_requests SET status='expired',decided=CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE status='pending';
       INSERT INTO orch_events(scope,run,type,detail,created)
         SELECT r.scope,r.id,'coordination-interrupted','restart',CAST(unixepoch('subsec') * 1000 AS INTEGER)
         FROM orch_runs r JOIN orch_coordination c ON c.run=r.id WHERE r.finished IS NULL AND c.phase IN ('planning','creating','scheduling','summarizing');

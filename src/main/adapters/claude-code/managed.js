@@ -19,29 +19,42 @@ export function includedUsage(info) {
 
 export function claudeResult(frame, id) {
   if (frame?.type !== 'result' || frame.session_id !== id) return null;
-  const denied = frame.permission_denials?.length > 0;
   const success = frame.subtype === 'success' && frame.is_error === false && typeof frame.result === 'string';
   return {
-    status: denied ? 'blocked' : success ? 'completed' : 'failed',
+    status: success ? 'completed' : 'failed',
     text: success ? frame.result.slice(0, 64000) : null,
-    error: denied ? 'Permission required in Claude Code.' : success ? null : 'Claude Code turn failed.',
+    error: success ? null : 'Claude Code turn failed.',
   };
 }
 
+// One tool call Claude Code wants a person to decide, in BuildSpace's words.
+export function requestedAction({ tool_name: tool, input, decision_reason: reason }) {
+  const value = input && typeof input === 'object' ? input : {};
+  const paths = [value.file_path, value.notebook_path, value.path].filter(p => typeof p === 'string');
+  const action = /^(Edit|MultiEdit|Write|NotebookEdit)$/.test(tool) ? 'edit' : /^(Read|Glob|Grep)$/.test(tool) ? 'read' :
+    /^(Bash|PowerShell)$/.test(tool) ? 'command' : /^Web/.test(tool) ? 'fetch' : 'other';
+  const command = typeof value.command === 'string' ? value.command : [tool, ...paths].join(' ');
+  return { action, command: command.slice(0, 8000), paths, reason: typeof reason === 'string' ? reason.slice(0, 1000) : undefined,
+    detail: JSON.stringify(value).slice(0, 8000) };
+}
+
 // The installed CLI reports manual mode as "default" on its control channel.
-// No unattended permission grants. Restricted Read is the only exposed tool.
+// No unattended permission grants: what manual mode asks about reaches the
+// user's inbox and waits there. Restricted Read is the only exposed tool.
 export async function openClaude({ file, cwd, emit, connect = stdio, inspect = false, read = readCli }) {
   if (!claudeLogin(await read(file, ['auth', 'status', '--json'], cwd))) throw new Error('Claude subscription unverified.');
   const id = randomUUID();
   const args = ['--safe-mode', '--restricted', '--strict-mcp-config', '--permission-mode', 'manual',
-    '--permission-prompts', 'none', '--tools', 'Read', '-p', '--input-format', 'stream-json',
+    '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio', '--tools', 'Read', '-p', '--input-format', 'stream-json',
     '--output-format', 'stream-json', '--verbose', '--session-id', id];
   let active;
   let control;
   let closed = false;
   let interrupted = false;
+  const approvals = new Map();
   const pipe = connect(file, args, cwd, receive, () => {
     closed = true;
+    approvals.clear();
     control?.reject(new Error('Claude Code disconnected.'));
     active?.reject(new Error('Claude Code disconnected. Outcome unknown.'));
     if (!inspect) emit({ type: 'disconnected' });
@@ -70,7 +83,18 @@ export async function openClaude({ file, cwd, emit, connect = stdio, inspect = f
       control = null;
       return;
     }
-    if (frame.type === 'control_request') return pipe.abort();
+    if (frame.type === 'control_request') {
+      const wanted = frame.request;
+      if (!active || wanted?.subtype !== 'can_use_tool' || typeof wanted.tool_name !== 'string' || typeof frame.request_id !== 'string') return pipe.abort();
+      const request = randomUUID();
+      approvals.set(request, { id: frame.request_id, input: wanted.input ?? {} });
+      emit({ type: 'permission', request, canAccept: true, cwd, ...requestedAction(wanted) });
+      return;
+    }
+    if (frame.type === 'control_cancel_request') {
+      for (const [key, a] of approvals) if (a.id === frame.request_id) { approvals.delete(key); emit({ type: 'resolved', request: key }); }
+      return;
+    }
     if (!active || frame.session_id !== id) return;
     if (frame.type === 'system' && frame.subtype === 'init') {
       if (frame.permissionMode !== 'default' || frame.tools?.some(tool => tool !== 'Read')) return pipe.abort();
@@ -88,6 +112,7 @@ export async function openClaude({ file, cwd, emit, connect = stdio, inspect = f
       if (interrupted && result.status !== 'completed') result.status = 'interrupted';
       active.resolve({ ...result, turnId: active.id });
       active = null;
+      approvals.clear();
       interrupted = false;
     }
   }
@@ -117,6 +142,13 @@ export async function openClaude({ file, cwd, emit, connect = stdio, inspect = f
           pipe.write({ type: 'user', session_id: id, parent_tool_use_id: null, uuid: active.id,
             message: { role: 'user', content: [{ type: 'text', text: prompt }] } });
         });
+      },
+      decide(request, allowed) {
+        const a = approvals.get(request);
+        if (!a || interrupted || typeof allowed !== 'boolean') throw new Error('Invalid or expired request.');
+        approvals.delete(request);
+        pipe.write({ type: 'control_response', response: { subtype: 'success', request_id: a.id, response: allowed ?
+          { behavior: 'allow', updatedInput: a.input } : { behavior: 'deny', message: 'The user denied this request. Do not retry it.' } } });
       },
       async interrupt() {
         if (!active || interrupted) throw new Error('No interruptible turn.');

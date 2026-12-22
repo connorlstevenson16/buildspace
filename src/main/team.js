@@ -1,5 +1,5 @@
 import { coordinate } from './orchestration/coordinator.js';
-import { briefing } from './orchestration/briefing.js';
+import { briefing, advicePrompt } from './orchestration/briefing.js';
 import { createClock } from './orchestration/clock.js';
 import { timeLeft } from '../shared/budget.js';
 import { allowedProviders } from '../shared/providers.js';
@@ -113,7 +113,6 @@ export function createTeamController({ db, managed, monitor, changed }) {
         requireState(request && typeof input.allowed === 'boolean' && (!input.allowed || request.canAccept),
           'Approval unavailable.');
         await view.decide(request.request, input.allowed);
-        api.userEvent(agent.id, input.allowed ? 'granted' : 'denied', request.request);
         return;
       }
       case 'close':
@@ -140,7 +139,27 @@ export function createTeamController({ db, managed, monitor, changed }) {
           confirmed: true, revision: prefs.revision }, validate),
       });
     }
-    if (running.has(id) && !guard) requireState(['cancel','pause','priority','cancelTask','ack'].includes(input.action),
+    if (input.action === 'advise') {
+      confirmed();
+      const request = data.requests.find(r => r.id === input.request && r.status === 'pending');
+      const lead = team.find(a => a.kind === 'sun');
+      const channel = lead && managed.find(id, lead.session_key);
+      requireState(request && request.agent !== lead?.id, 'This request is no longer open.');
+      requireState(channel && !channel.disconnected && !channel.busy && !lead.manual, 'The Sun is busy or unavailable. Decide yourself or try again shortly.');
+      const asker = team.find(a => a.id === request.agent);
+      const task = data.tasks.find(t => t.id === request.task);
+      const { text, status } = await channel.send(advicePrompt(briefing(lead, null, prefs.policy, db.listProjects().find(p => p.id === id).name),
+        { agent: asker?.name, role: asker?.role, task: task && { title: task.title, instructions: task.instructions }, action: request.action, ...request.detail }), () => {
+        const now = api.snapshot();
+        requireState(now.requests.some(r => r.id === request.id && r.status === 'pending') && now.agents.some(a =>
+          a.id === lead.id && a.generation === lead.generation && !a.manual), 'This request is no longer open.');
+        if (cycle && ['planning', 'running'].includes(run.status)) api.reserveTurn(run.id, api.coordination(run.id).epoch);
+      });
+      requireState(status === 'completed' && text, 'The Sun gave no advice.');
+      api.advised(request.id, text);
+      return;
+    }
+    if (running.has(id) && !guard) requireState(['cancel','pause','priority','cancelTask','ack','advise'].includes(input.action),
       'Wait for this pass to finish, or pause it.');
     if (cycle && !guard && run.status === 'planning') requireState(input.action === 'cancel', 'Approve the proposed plan, ask for a new one or cancel.');
     if (cycle && ['assign', 'replace'].includes(input.action)) requireState(
@@ -170,7 +189,11 @@ export function createTeamController({ db, managed, monitor, changed }) {
           chat.observe(e => {
             const current = api.snapshot().runs.find(r => !r.finished)?.id;
             if (current) clockFor(id).waiting(current, key, chat.pending().length > 0);
-            if (['permission', 'error'].includes(e.type)) api.userEvent(key, e.type, e.request);
+            if (e.type === 'permission') api.requested(key, e);
+            if (e.type === 'decision') api.settled(key, e.request, e.allowed ? 'allowed' : 'denied');
+            if (e.type === 'resolved') api.settled(key, e.request, 'expired');
+            if (['result', 'error', 'disconnected'].includes(e.type)) api.settled(key, null, 'expired');
+            if (e.type === 'error') api.userEvent(key, e.type);
             changed(id);
           });
           return key;

@@ -9,6 +9,7 @@ import { openDb } from '../src/main/db.js';
 import { createMonitor } from '../src/main/monitor.js';
 import { combineAdapters } from '../src/main/adapters/combined.js';
 import { managedPrograms } from '../src/main/platform.js';
+import { inbox, requestTitle } from '../src/shared/team-view.js';
 import { managedEnv } from '../src/main/adapters/stdio.js';
 import { managedCapabilities } from '../src/main/adapters/managed.js';
 import { claudeLogin, includedUsage as claudeUsage, claudeResult } from '../src/main/adapters/claude-code/managed.js';
@@ -70,7 +71,7 @@ test('reject directory changes, automatic reviewers, permissive policies and pri
     assert.throws(() => checkedThread({ ...thread, cwd, ...change }, cwd), /policy/);
   }
   assert.equal(codexActivity({ type: 'reasoning', id: 'x', content: 'private' }), null);
-  assert.equal(claudeResult({ ...frames.claude[1], permission_denials: [{}] }, 'session').status, 'blocked');
+  assert.equal(claudeResult({ ...frames.claude[1], permission_denials: [{}] }, 'session').status, 'completed');
   assert.equal(claudeResult({ ...frames.claude[1], is_error: true }, 'session').status, 'failed');
 });
 
@@ -222,6 +223,20 @@ test('Claude uses an owned manual stream, filters private blocks and validates s
   transport.receive(frames.claude[1]);
   assert(chat.snapshot().busy);
   transport.receive({ type: 'assistant', session_id: transport.session, message: { content: [{ type: 'thinking', text: 'private' }] } });
+  const want = id => transport.receive({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'Read',
+    input: { file_path: 'C:/elsewhere/notes.txt' }, tool_use_id: 'tool-' + id } });
+  want('a');
+  const [first] = chat.pending();
+  assert.equal(first.command, 'Read C:/elsewhere/notes.txt');
+  assert.equal(first.action, 'read');
+  await chat.decide(first.request, false);
+  assert.equal(writes.at(-1).response.response.behavior, 'deny');
+  want('b');
+  await chat.decide(chat.pending()[0].request, true);
+  assert.deepEqual(writes.at(-1).response, { subtype: 'success', request_id: 'b', response: { behavior: 'allow', updatedInput: { file_path: 'C:/elsewhere/notes.txt' } } });
+  want('c');
+  transport.receive({ type: 'control_cancel_request', request_id: 'c' });
+  assert.equal(chat.pending().length, 0);
   for (const frame of frames.claude) transport.receive({ ...frame, session_id: transport.session });
   assert.equal((await turn).text, 'word');
   assert.doesNotMatch(JSON.stringify(chat.snapshot()), /private/);
@@ -330,4 +345,34 @@ test('Antigravity stops if its mode changes, and never starts beside project hoo
   mkdirSync(path.join(cwd, '.agents'));
   writeFileSync(path.join(cwd, '.agents', 'hooks.json'), '{}');
   await assert.rejects(open(), /hooks/);
+});
+
+test('every permission request is saved with its exact action, and only the user decides it', async t => {
+  const { manager, monitor, transport, options, db, writes, cwd } = setup(t);
+  const id = options.projectId;
+  const teams = createTeamController({ db, monitor, managed: manager, changed() {} });
+  const agent = await teams.act(id, { action: 'create', provider: 'codex', role: 'Lead', name: 'Nova', revision: 0, run: null, confirmed: true });
+  const revision = () => teams.read(id).revision;
+  const sent = teams.act(id, { action: 'send', agent, text: 'test', run: null, revision: revision(), confirmed: true });
+  await untilSent(writes);
+  const ask = n => transport.receive({ id: n, method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'thread', turnId: 'turn', command: 'npm run build', reason: 'Check the build', cwd, itemId: 'item' + n } });
+  ask(60);
+  await tick();
+  let { waiting } = inbox(teams.read(id));
+  assert.equal(waiting[0].detail.command, 'npm run build');
+  assert.equal(requestTitle(waiting[0], teams.read(id).agents), 'Nova wants to run a command');
+  assert.equal(teams.read(id).events.at(-1).detail, 'npm run build');
+  const decide = extra => teams.act(id, { action: 'decision', agent, request: waiting[0].id, allowed: true, run: null, revision: revision(), ...extra });
+  await assert.rejects(decide(), /confirmation/);
+  assert(!writes.some(w => w.result?.decision));
+  await decide({ confirmed: true });
+  assert.deepEqual(writes.at(-1), { id: 60, result: { decision: 'accept' } });
+  await assert.rejects(decide({ confirmed: true }), /unavailable/);
+  ask(61);
+  frames.codex.forEach(transport.receive);
+  await sent;
+  await tick();
+  assert.deepEqual(teams.read(id).requests.map(r => r.status), ['allowed', 'expired']);
+  assert.equal(inbox(teams.read(id)).waiting.length, 0);
 });

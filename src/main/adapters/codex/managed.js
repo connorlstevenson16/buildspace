@@ -92,7 +92,7 @@ export async function openCodex({ file, cwd, emit, connect = stdio, inspect = fa
           && !!p.command && !p.networkApprovalContext && !p.additionalPermissions && p.cwd === cwd
           && (!p.availableDecisions || p.availableDecisions.includes('accept'));
         approvals.set(request, { id, canAccept, item: p.itemId });
-        emit({ type: 'permission', request, canAccept, command: p.command, reason: p.reason, cwd: p.cwd, item: p.itemId });
+        emit({ type: 'permission', request, canAccept, action: method.includes('fileChange') ? 'edit' : 'command', command: p.command, reason: p.reason, cwd: p.cwd, item: p.itemId });
       } else {
         pipe.write({ id, error: { code: -32601, message: 'Unsupported or unrelated request' } });
         emit({ type: 'unsupported-request' });

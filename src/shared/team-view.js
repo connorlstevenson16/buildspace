@@ -53,10 +53,22 @@ export function feed(records, filters) {
       if (filters.provider && ![a?.provider, sender?.provider].includes(filters.provider)) continue;
       if (filters.run && filters.run !== e.run || filters.task && filters.task !== e.task) continue;
       if (filters.type === 'Errors' ? !/failed|error|uncertain|blocked/.test(e.type + ' ' + e.detail) :
-        filters.type === 'Approvals' ? !/permission|approved|granted|denied/.test(e.type) :
+        filters.type === 'Approvals' ? !/permission|approved/.test(e.type) :
           filters.type && e.type !== filters.type) continue;
       rows.push({ ...e, projectId: id, project: name, name: a?.name ?? sender?.name });
     }
   }
   return rows.sort((a, b) => b.seq - a.seq);
+}
+
+const wants = { command: 'run a command', execute: 'run a command', edit: 'change files', delete: 'delete files', move: 'move files',
+  read: 'read files', search: 'search files', fetch: 'use the internet' };
+export const requestTitle = (r, agents) => (agents.find(a => a.id === r.agent)?.name ?? 'An agent') + ' wants to ' + (wants[r.action] ?? 'use a tool');
+export const requestStatus = { pending: 'Waiting for you', allowed: 'You allowed this once', denied: 'You denied this', expired: 'Expired without a decision' };
+
+// Waiting requests first, then the newest decisions.
+export function inbox(data, agent = null) {
+  const list = (data?.requests ?? []).filter(r => !agent || r.agent === agent);
+  return { waiting: list.filter(r => r.status === 'pending'),
+    past: list.filter(r => r.status !== 'pending').sort((a, b) => b.decided - a.decided).slice(0, 50) };
 }

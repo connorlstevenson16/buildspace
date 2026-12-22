@@ -2,7 +2,7 @@ import { readFileSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { readFile } from '../files.js';
 
-const templates = new Map(['sun', 'planet', 'moon', 'communication', 'review'].map(name =>
+const templates = new Map(['sun', 'planet', 'moon', 'communication', 'review', 'advice'].map(name =>
   [name, readFileSync(new URL('./instructions/' + name + '.md', import.meta.url), 'utf8').trim()]));
 
 export function briefing(agent, parent, policy, project, context = {}) {
@@ -17,6 +17,10 @@ export function briefing(agent, parent, policy, project, context = {}) {
 
 export function reviewPrompt(header, objective, reports) {
   return [header, templates.get('review'), JSON.stringify({ objective, reports })].join('\n');
+}
+
+export function advicePrompt(header, request) {
+  return [header, templates.get('advice'), JSON.stringify({ request })].join('\n');
 }
 
 // Paths come exclusively from the local user's confirmation. Never follow a

@@ -493,11 +493,44 @@ export function orchestration(db, projectId, monitor) {
           AND run IN (SELECT id FROM orch_runs WHERE scope=?)`, spent, since, run, scope);
       });
     },
+    // The permission inbox. Recording a request grants nothing, and only the
+    // user's own click reaches the provider with an answer.
+    requested(id, { request, action, canAccept, ...detail }) {
+      transaction(db, () => {
+        verify();
+        agent(id);
+        const run = active()?.id ?? null;
+        const t = run && one("SELECT id FROM orch_tasks WHERE run=? AND assignee=? AND status='working'", run, id);
+        const text = JSON.stringify(Object.fromEntries(['command', 'cwd', 'reason', 'paths', 'detail']
+          .map(k => [k, typeof detail[k] === 'string' ? detail[k].slice(0, 8000) : detail[k]?.slice(0, 50)])));
+        exec('INSERT INTO orch_requests(id,scope,agent,run,task,action,detail,can_accept,created) VALUES(?,?,?,?,?,?,?,?,?)',
+          key(request), scope, id, run, t?.id ?? null, String(action ?? 'other').slice(0, 40), text, canAccept ? 1 : 0, Date.now());
+        event('permission', { agent: id, run, task: t?.id, detail: String(detail.command ?? action ?? '').slice(0, 500) });
+      });
+    },
+    // `request` null closes everything that agent still had open.
+    settled(id, request, status) {
+      transaction(db, () => {
+        verify();
+        check(['allowed', 'denied', 'expired'].includes(status), 'Unknown decision.');
+        const open = all("SELECT * FROM orch_requests WHERE scope=? AND agent=? AND status='pending' AND (? IS NULL OR id=?)", scope, id, request, request);
+        for (const r of open) {
+          exec('UPDATE orch_requests SET status=?,decided=? WHERE id=?', status, Date.now(), r.id);
+          event('permission-' + status, { agent: id, run: r.run, task: r.task, detail: JSON.parse(r.detail).command?.slice(0, 500) });
+        }
+      });
+    },
+    advised(request, text) {
+      transaction(db, () => {
+        verify();
+        exec("UPDATE orch_requests SET advice=? WHERE scope=? AND id=? AND status='pending'", text.slice(0, 8000), scope, request);
+      });
+    },
     userEvent(id, type, detail) {
       transaction(db, () => {
         verify();
         agent(id);
-        check(['direct', 'interrupt', 'permission', 'granted', 'denied', 'closed', 'error'].includes(type), 'Unknown event.');
+        check(['direct', 'interrupt', 'closed', 'error'].includes(type), 'Unknown event.');
         event(type, { agent: id, run: active()?.id, detail: optional(detail) });
       });
     },
@@ -592,6 +625,7 @@ export function orchestration(db, projectId, monitor) {
         dispatch: scope ? all(`SELECT d.* FROM orch_dispatch d JOIN orch_messages m ON m.id=d.message
           WHERE m.scope=? ORDER BY m.rowid`, scope) : [],
         messages: rows('messages'), events: rows('events', 'seq'),
+        requests: rows('requests').map(r => ({ ...r, detail: JSON.parse(r.detail) })),
       };
     },
   };

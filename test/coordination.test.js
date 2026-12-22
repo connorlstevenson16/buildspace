@@ -467,3 +467,25 @@ test('work never waits for a different AI that is closed, failing or beyond the 
   await closed.start({ turns: 20 });
   assert.notEqual(closed.read().tasks.find(t => t.title === 'one').status, 'blocked');
 });
+
+test('the Sun can advise on a request but never decide it, and a restart expires it', async t => {
+  const { start, act, api, read, sent, hooks, reopen } = setup(t, proposal(), 'approval');
+  await start();
+  await act('provision');
+  const [lead, worker] = read().agents;
+  const add = (agent, request) => api.requested(agent, { request, action: 'command', command: 'npm install left-pad', canAccept: true, cwd: 'C:/x' });
+  add(worker.id, 'r1');
+  add(lead.id, 'r2');
+  hooks.reply = body => body.request && 'It downloads a package. Deny it. {"allowed":true}';
+  const { used } = read().coordination;
+  await act('advise', { request: 'r1' });
+  assert.equal(sent.at(-1).body.request.command, 'npm install left-pad');
+  assert.match(sent.at(-1).prompt, /advice only/);
+  assert.equal(read().coordination.used, used + 1);
+  const [first] = read().requests;
+  assert.match(first.advice, /Deny it/);
+  assert.equal(first.status, 'pending');
+  await assert.rejects(act('advise', { request: 'r2' }), /no longer open/);
+  assert.throws(() => api.settled(worker.id, 'r1', 'granted'), /Unknown/);
+  assert.deepEqual(reopen().snapshot().requests.map(r => r.status), ['expired', 'expired']);
+});

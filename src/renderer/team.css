@@ -29,6 +29,7 @@
 .team-card.target { border-color: var(--accent); }
 .team-text { white-space: pre-wrap; user-select: text; max-height: 330px; overflow: auto; color: var(--text-2); margin: 8px 0; }
 #team-panel summary { padding: 7px 0; cursor: pointer; }
+.team-explain { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45vh; overflow: auto; }
 #team-alert { position: fixed; z-index: 9; right: 20px; top: 20px; max-width: 235px; text-overflow: ellipsis; overflow: hidden; }
 #team-panel .approval, #team-alert { border: 1px solid var(--needs); color: var(--needs); }
 #team-panel [role=alert] { color: var(--failed); }

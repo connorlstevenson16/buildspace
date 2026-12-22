@@ -1,5 +1,5 @@
 import { showModal } from './modal.js';
-import { agentState, galaxy, feed } from '../shared/team-view.js';
+import { agentState, galaxy, feed, inbox, requestTitle, requestStatus } from '../shared/team-view.js';
 import { timeLeft } from '../shared/budget.js';
 import { teamProviders, providerMixes, providerName as label, reviewedBy } from '../shared/providers.js';
 
@@ -89,7 +89,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     if (!$('modal').hidden) return;
     if (confirmTitle) {
       const ok = await showModal({
-        title: confirmTitle, body: [note(explanation), ...Object.entries(fields).map(([key, [caption, el]]) =>
+        title: confirmTitle, body: [h('p', { class: 'team-explain' }, explanation), ...Object.entries(fields).map(([key, [caption, el]]) =>
           h('label', { class: 'team-field' }, caption, el))],
         actions: [{ label: 'Back', value: false, initialFocus: true },
           { label: danger ? confirmTitle.replace('?', '') : 'Confirm', value: true, kind: danger ? 'danger' : 'primary-sm' }],
@@ -176,6 +176,32 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     ];
   }
 
+  // Your decision on one exact action. The Sun can only add advice.
+  function request(r) {
+    const a = agent(r.agent), d = r.detail, waiting = r.status === 'pending', lead = sun();
+    const exact = [d.command, d.paths?.length && !d.paths.every(p => d.command?.includes(p)) && d.paths.join('\n')].filter(Boolean).join('\n') || r.action;
+    const args = { agent: r.agent, request: r.id };
+    return h('article', { class: 'team-card' + (waiting ? ' approval' : ''), 'data-ref': r.id }, h('strong', {}, requestTitle(r, data().agents)),
+      note([requestStatus[r.status], new Date(r.decided ?? r.created).toLocaleString()].join(' · ')),
+      block(exact), d.cwd && note('In ' + d.cwd), d.reason && note('Its reason: ' + d.reason),
+      d.detail && d.detail !== '{}' && h('details', {}, h('summary', {}, 'Full request · ' + r.id.slice(0, 6)), block(d.detail)),
+      r.advice && h('details', { open: true }, h('summary', {}, 'The Sun\u2019s advice · ' + r.id.slice(0, 6)), block(r.advice)),
+      waiting && row(button('Deny', () => act('decision', { ...args, allowed: false, confirmed: true })),
+        r.can_accept === 1 && button('Allow once', () => act('decision', { ...args, allowed: true }, 'Allow this once?',
+          [(a?.name ?? 'This agent') + ' will do exactly this:', exact, d.cwd].filter(Boolean).join('\n'), {}, true)),
+        !manual() && !r.advice && lead && lead.id !== r.agent && lead.connected && !lead.busy && !lead.manual &&
+          button('Ask the Sun', () => act('advise', args, 'Ask the Sun for advice?', 'Uses one subscription turn. The Sun can explain and recommend. Only you decide.')),
+        a && page !== 'Agent' && button('Open agent', () => inspect(a.id))),
+      waiting && r.can_accept !== 1 && note('This can only be denied. Take control of the agent if you want it done.'));
+  }
+  function requests() {
+    const { waiting, past } = inbox(data());
+    const others = projects.filter(p => p.id !== project.id && inbox(cache.get(p.id)).waiting.length);
+    return [section('Waiting for you'), waiting.length ? waiting.map(request) : note('Nothing is waiting. When an agent needs more than its plan allows, it appears here and that agent waits.'),
+      others.map(p => button(p.name + ' · ' + inbox(cache.get(p.id)).waiting.length + ' waiting', () => navigate(p.id, () => open('Requests')), 'team-item')),
+      past.length > 0 && [section('Earlier'), past.map(request)]];
+  }
+
   function conversation(a) {
     if (!a) return [note('Select an agent in Team.')];
     const args = { agent: a.id };
@@ -186,6 +212,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     return [
       section(a.kind + ' · ' + status(a)), h('strong', {}, title(a)), note([a.role, a.model].filter(Boolean).join(' · ')),
       parent && button('Parent · ' + parent.name, () => inspect(parent.id)),
+      inbox(data(), a.kind === 'sun' ? null : a.id).waiting.map(request),
       block(a.cwd), button('Files & Git changes', () => browse(a.workspace)),
       !a.connected && note('No live channel. Saved activity only.'),
       !a.retired && !a.native && row(a.manual ?
@@ -366,40 +393,39 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     mode.value = d?.policy ?? 'manual';
     const alerts = [];
     for (const p of projects) for (const a of cache.get(p.id)?.agents ?? []) {
-      if (!a.retired && (a.requests?.length || a.status === 'failed')) alerts.push([p.id, a]);
+      if (!a.retired && a.status === 'failed') alerts.push([p.id, a]);
     }
-    alert.hidden = !alerts.length;
-    if (alerts.length) {
-      const [pid, a] = alerts.find(([, a]) => a.requests?.length) ?? alerts[0];
-      alert.textContent = (a.requests?.length ? 'Approval needed' : 'Failed') + ' · ' + a.name;
+    const asking = projects.flatMap(p => inbox(cache.get(p.id)).waiting.map(r => [p, r]));
+    alert.hidden = !alerts.length && !asking.length;
+    if (asking.length) {
+      const [p, r] = asking.find(([p]) => p.id === project?.id) ?? asking[0];
+      alert.textContent = asking.length > 1 ? asking.length + ' permission requests' : requestTitle(r, cache.get(p.id).agents);
+      alert.onclick = () => navigate(p.id, () => open('Requests', null, { request: r.id }));
+    } else if (alerts.length) {
+      const [pid, a] = alerts[0];
+      alert.textContent = 'Failed · ' + a.name;
       alert.onclick = () => navigate(pid, () => inspect(a.id));
     }
     if (panel.hidden) return;
     const pos = panel.scrollTop;
     const r = active();
     const content = !d ? [note('Reading team…')] : page === 'Agent' ? conversation(agent(selected)) :
-      page === 'Activity' ? activity() : page === 'Tasks' ? [
+      page === 'Activity' ? activity() : page === 'Requests' ? requests() : page === 'Tasks' ? [
         ...(r ? plan(r) : [sun()?.connected && !manual() ? objective(sun()) : note('Connect a Sun to submit an objective.')]),
         d.runs.filter(run => run.finished).reverse().map(run => h('details', { open: focus?.run === run.id || undefined },
           h('summary', {}, run.status + ' · ' + run.objective), block(run.plan), block(run.summary),
           d.tasks.filter(t => t.run === run.id).map(t => taskCard(t, false, [])),
           messages(d.messages.filter(m => m.run === run.id))))] : roster();
     const expanded = new Set([...panel.querySelectorAll('details[open]')].map(d => d.firstChild.textContent));
-    panel.replaceChildren(h('div', { class: 'team-tabs' }, ['Team', 'Tasks', 'Activity'].map(tab =>
-      button(tab, () => open(tab), page === tab || page === 'Agent' && tab === 'Team' ? 'current' : '')),
+    panel.replaceChildren(h('div', { class: 'team-tabs' }, ['Team', 'Tasks', 'Requests', 'Activity'].map(tab =>
+      button(tab === 'Requests' && inbox(d).waiting.length ? 'Requests (' + inbox(d).waiting.length + ')' : tab, () => open(tab), page === tab || page === 'Agent' && tab === 'Team' ? 'current' : '')),
       button('Hide', () => { hide(); render(); })),
     ...[failure && h('p', { role: 'alert' }, failure),
-      ...team().flatMap(a => (a.requests ?? []).map(req => {
-        const decide = allowed => act('decision', { agent: a.id, request: req.request, allowed },
-          allowed ? 'Allow this command once?' : 'Deny request?', [a.name, req.cwd, req.command, req.reason].filter(Boolean).join('\n'), {}, true);
-        return h('article', { class: 'team-card approval' }, section(a.name + ' needs permission'),
-          block([req.cwd, req.command, req.reason].filter(Boolean).join('\n')),
-          row(button('Deny', () => decide(false)), req.canAccept && button('Allow once', () => decide(true))));
-      })), ...content].flat(5).filter(n => n instanceof Node));
+      page !== 'Requests' && page !== 'Agent' && inbox(d).waiting.map(request), ...content].flat(5).filter(n => n instanceof Node));
     for (const el of panel.querySelectorAll('details')) if (expanded.has(el.firstChild.textContent)) el.open = true;
     panel.scrollTop = pos;
     if (focus) {
-      const id = focus.message ?? focus.task;
+      const id = focus.request ?? focus.message ?? focus.task;
       const el = [...panel.querySelectorAll('[data-ref]')].find(n => n.dataset.ref === id);
       if (el) { el.classList.add('target'); el.scrollIntoView({ block: 'center' }); }
       focus = null;
