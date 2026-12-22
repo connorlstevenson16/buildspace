@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { managedEnv } from '../adapters/stdio.js';
 import { forceStop, isWindows, testCommand } from '../platform.js';
 
@@ -55,6 +57,10 @@ export async function runChecks(commands, cwd, minutes, signal = null) {
     const left = minutes * 60000 - (Date.now() - started);
     const { code, late } = left > 0 && !signal?.aborted ? await runOne(command, cwd, left, keep, signal) : { code: null, late: true };
     if (code !== 0) {
+      const [program] = command.split(/\s/);
+      if (code !== null && isWindows() && !/[\\/]/.test(program) && ['', '.bat', '.cmd', '.exe'].some(end => existsSync(path.join(cwd, program + end)))) {
+        keep('\nTo run a script from the project folder, write .\\' + program);
+      }
       keep(signal?.aborted ? '\nStopped.' : late ? '\nStopped after ' + minutes + ' minutes.' : '\nEnded with code ' + code + '.');
       return { status: late || code === null ? 'error' : 'failed', output: output.slice(-12000), duration: Date.now() - started };
     }

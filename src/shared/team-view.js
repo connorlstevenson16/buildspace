@@ -2,8 +2,8 @@
 export function workStatus(t, data) {
   const job = data.work?.find(w => w.task === t.id);
   if (!job) return null;
-  const tests = job.result ? data.checks.findLast(c => c.commit_id === job.result) : null;
-  const count = job.files.length;
+  const tests = job.result ? data.checks.findLast(c => c.commit_id === job.result && c.commands === data.tests?.commands) : null;
+  const count = job.files.filter(f => f.kind !== 'ignored').length;
   const line = [!job.result ? 'Edits files in its own workspace' : !count ? 'No files changed' : count + (count === 1 ? ' file changed' : ' files changed'),
     !job.result || !count ? null : tests ? { passed: 'Tests passed', failed: 'Tests failed', error: 'Tests could not finish' }[tests.status] :
       data.tests?.mode === 'none' ? 'No tests in this project' : t.status === 'working' ? 'Testing…' : 'Not tested',

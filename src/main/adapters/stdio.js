@@ -1,13 +1,13 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat } from 'node:fs/promises';
-import { managedPrograms } from '../platform.js';
+import { managedPrograms, trustedSearch } from '../platform.js';
 
 // Managed launches are separate from ordinary shells. Inherit neither billing
 // overrides nor parent session, development, proxy or runtime injection flags.
 export function managedEnv(base = process.env) {
-  return Object.fromEntries(Object.entries(base).filter(([name]) =>
-    /^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|home|userprofile|localappdata|appdata|shell|lang|lc_all|buddy_data_dir)$/i.test(name)));
+  return { ...Object.fromEntries(Object.entries(base).filter(([name]) =>
+    /^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|home|userprofile|localappdata|appdata|shell|lang|lc_all|buddy_data_dir)$/i.test(name))), ...trustedSearch() };
 }
 
 export async function executable(name) {

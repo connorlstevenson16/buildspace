@@ -6,7 +6,7 @@ import path from 'node:path';
 import { parseAgentsJson } from './parse-agents.js';
 import { parseTranscript } from './parse-transcript.js';
 import { parseBgOutput, isTrustError } from './parse-bg.js';
-import { locateCommand, pickProgram } from '../../platform.js';
+import { locateCommand, pickProgram, PROGRAM_SEARCH } from '../../platform.js';
 
 export class TrustRequiredError extends Error {
   constructor(projectPath) {
@@ -22,6 +22,7 @@ export function childEnv(base = process.env) {
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
   delete env.ELECTRON_RUN_AS_NODE;
+  if (env[PROGRAM_SEARCH] === 'buildspace') delete env[PROGRAM_SEARCH];
   // If the app itself was started from inside a Claude Code session (or a VS Code terminal), these
   // leak through and make every session think it's a child of that one: transcripts off, not listed
   // in `claude agents` (so trust auto-close fails), and drawn for the wrong terminal.

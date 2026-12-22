@@ -8,7 +8,8 @@ import { setImmediate as tick } from 'node:timers/promises';
 import { openDb } from '../src/main/db.js';
 import { createMonitor } from '../src/main/monitor.js';
 import { combineAdapters } from '../src/main/adapters/combined.js';
-import { managedPrograms } from '../src/main/platform.js';
+import { managedPrograms, PROGRAM_SEARCH, trustedSearch } from '../src/main/platform.js';
+import { childEnv } from '../src/main/adapters/claude-code/index.js';
 import { inbox, requestTitle } from '../src/shared/team-view.js';
 import { managedEnv } from '../src/main/adapters/stdio.js';
 import { managedCapabilities } from '../src/main/adapters/managed.js';
@@ -38,7 +39,11 @@ test('provider detection avoids relative paths, scripts and credentials on Windo
   assert.deepEqual(managedPrograms('claude', 'relative:/bin:/opt/bin', 'darwin'), ['/bin/claude', '/opt/bin/claude']);
   assert.deepEqual(managedPrograms('other', '/bin', 'darwin'), []);
   assert.deepEqual(managedEnv({ Path: 'safe', CODEX_API_KEY: 'x', CODEX_THREAD_ID: 'x', OPENAI_API_KEY: 'x',
-    ANTHROPIC_AUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', NODE_OPTIONS: 'x' }), { Path: 'safe' });
+    ANTHROPIC_AUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', NODE_OPTIONS: 'x' }), { Path: 'safe', ...trustedSearch() });
+  // Never the current folder, where an agent could leave its own git or npm.
+  assert.deepEqual([trustedSearch('win32'), trustedSearch('darwin')], [{ [PROGRAM_SEARCH]: 'buildspace' }, {}]);
+  assert.equal(childEnv({ [PROGRAM_SEARCH]: 'buildspace', A: '1' })[PROGRAM_SEARCH], undefined);
+  assert.equal(childEnv({ [PROGRAM_SEARCH]: '1' })[PROGRAM_SEARCH], '1');
   assert.deepEqual(managedPrograms('agy', 'C:\\tools', 'win32'), ['C:\\tools\\agy.exe']);
   for (const provider of ['claude-code', 'codex', 'antigravity']) assert.equal(managedCapabilities(provider).managed, true);
   assert.equal(managedCapabilities('other').managed, false);
@@ -317,6 +322,11 @@ for (const provider of Object.keys(wantsEdit)) {
     assert.deepEqual(chat.permitted(), [outside]);
     await chat.decide(chat.pending()[0].request, false);
     assert.equal(chat.permitted().length, 1);
+    // An edit asked for just after Interrupt is void. Throwing here would end the agent.
+    chat.interrupt().catch(() => {});
+    wantsEdit[provider](transport, cwd, 80, [inside]);
+    assert.equal(chat.pending().some(p => p.paths?.includes(inside)), false);
+    assert.equal(chat.disconnected, false);
     transport.end(0);
     await assert.rejects(turn, /disconnected|unknown/i);
   });

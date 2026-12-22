@@ -128,6 +128,12 @@ export function testCommand(command, { platform = here, env = process.env } = {}
   return { file: '/bin/sh', args: ['-c', command], options: { detached: true } };
 }
 
+// Windows looks for programs in the current folder before anywhere else, so a
+// file written there could pose as git or npm. Its mere presence turns that off.
+// The value marks it as ours: your own terminals keep Windows' normal behaviour.
+export const PROGRAM_SEARCH = 'NoDefaultCurrentDirectoryInExePath';
+export const trustedSearch = (platform = here) => isWindows(platform) ? { [PROGRAM_SEARCH]: 'buildspace' } : {};
+
 // Ends a process that ignored a polite request. Resolves when the attempt was made (not when it's gone).
 export function forceStop(pid, { platform = here, run = execFile, kill = process.kill.bind(process), wait = 1500 } = {}) {
   if (isWindows(platform)) {

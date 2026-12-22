@@ -76,8 +76,11 @@ export function workspacePresent(project, w) {
 export async function verifyWorkspace(project, w) {
   if (!workspacePresent(project, w)) throw new Error('Workspace missing or replaced. No files were removed.');
   const ask = async (dir, ...args) => (await run(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir', ...args])).trim().split(/\r?\n/);
+  // An ordinary repository keeps its Git folder right inside. Only ask Git when it doesn't.
+  const inside = path.join(project.path, '.git');
+  const ordinary = await fs.lstat(inside).then(s => s.isDirectory(), () => false);
   const [list, [ours], [theirs, top, branch]] = await Promise.all([run(project.path, ['worktree', 'list', '--porcelain', '-z']),
-    ask(project.path), ask(w.root, '--show-toplevel', '--symbolic-full-name', 'HEAD')]);
+    ordinary ? [inside] : ask(project.path), ask(w.root, '--show-toplevel', '--symbolic-full-name', 'HEAD')]);
   const registered = list.split('\0\0').some(row => {
     const fields = row.split('\0');
     return fields[0].startsWith('worktree ') && sameLocation(fields[0].slice(9), w.root)
@@ -136,7 +139,8 @@ export async function reviewWorkspace(project, w) {
   }
   const nested = uncommitted.some(f => f.path.endsWith('/'));
   const partial = uncommitted.some(f => f.code !== '??' && !f.code.includes(' '));
-  const blocked = base !== w.base ? 'Switch the project back to ' + w.base + ' before merging.'
+  const blocked = w.team && await heldAt(w) ? 'The team is still testing this workspace. Try again when its tests are done.'
+    : base !== w.base ? 'Switch the project back to ' + w.base + ' before merging.'
     : sensitive ? 'A filename looks sensitive. Resolve it in Git before merging.'
     : nested ? 'Move nested repositories outside this workspace before merging.'
     : partial ? 'Resolve partially staged or conflicting edits in the workspace first.'
@@ -221,7 +225,7 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
       await checkBusy();
       await run(project.path, ['merge-base', '--is-ancestor', tip, 'HEAD']);
     }
-    await run(project.path, ['worktree', 'remove', ...(discard || w.team ? ['--force'] : []), w.root]);
+    await removeTree(project, w, discard || !!w.team);
     db.forgetWorkspace(project.path, w.id);
     await run(project.path, ['update-ref', '-d', 'refs/heads/' + w.branch, tip]);
     if (w.team) await forgetBookmarks(project, w, discard ? null : 'HEAD');
@@ -232,22 +236,46 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
   }
 }
 
+// Git lets go of a workspace before Windows lets go of its folder, which a
+// terminal or closing program may still hold. What is left then is only that.
+async function removeTree(project, w, force) {
+  try { await run(project.path, ['worktree', 'remove', ...(force ? ['--force'] : []), w.root]); }
+  catch (err) {
+    const list = await run(project.path, ['worktree', 'list', '--porcelain', '-z']);
+    if (list.split('\0\0').some(row => sameLocation(row.split('\0')[0].slice(9), w.root))) throw err;
+    await fs.rmdir(w.root).catch(() => {});
+  }
+}
+
 // ---- Team workspaces. Agents never commit: BuildSpace does, after each check.
 
 export const workspaceTip = async w => head(w.root);
 const treeOf = async (dir, commit) => (await run(dir, ['rev-parse', '--verify', commit + '^{tree}'])).trim();
-export const sameTree = async (dir, a, b) => await treeOf(dir, a) === await treeOf(dir, b);
 export const contains = async (dir, ancestor, commit) =>
   (await git(dir, ['merge-base', '--is-ancestor', ancestor, commit])).code === 0;
-const mergeHead = async dir => (await git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).stdout.trim() || null;
+// Where Git keeps this workspace's own state, without starting Git again.
+const ownGitDir = async dir => path.resolve(dir, (await fs.readFile(path.join(dir, '.git'), 'utf8')).trim().slice('gitdir: '.length));
+async function mergeHead(dir) {
+  const own = await ownGitDir(dir);
+  const text = await fs.readFile(path.join(own, 'MERGE_HEAD'), 'utf8').catch(err => { if (err.code === 'ENOENT') return ''; throw err; });
+  return text.trim().split(/\s+/)[0] || null;
+}
 // Private bookmarks, so saved work survives even when its workspace moves on.
 const bookmark = (w, name) => 'refs/buildspace/' + w.id + '/' + name;
 export const keepWork = (w, name, commit) => run(w.root, ['update-ref', bookmark(w, name), commit]);
+// The last commit known to be good, written down before anything unproven is
+// put on top, so closing the app halfway can't leave that in place.
+export const holdAt = (w, commit) => keepWork(w, 'good', commit);
+export const letGo = w => run(w.root, ['update-ref', '-d', bookmark(w, 'good')]);
+export const heldAt = async w => (await git(w.root, ['rev-parse', '-q', '--verify', bookmark(w, 'good')])).stdout.trim() || null;
 
 // Everything in Git's shared folder that can make Git run or fetch something,
 // plus where this workspace points. Agents have no reason to touch it.
+const configs = new Map(); // config file -> its last text and what Git reads from it
 export async function sharedGitState(w) {
-  const [common, own, tip] = (await run(w.root, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir', 'HEAD'])).trim().split(/\r?\n/);
+  const own = await ownGitDir(w.root), common = path.dirname(path.dirname(own));
+  const loose = await fs.readFile(path.join(common, 'refs', 'heads', ...w.branch.split('/')), 'utf8').catch(() => '');
+  const tip = /^[0-9a-f]{40,64}\s*$/.test(loose) ? loose.trim() : await head(w.root);
   const hash = createHash('sha256');
   async function add(file) {
     let info;
@@ -260,8 +288,12 @@ export async function sharedGitState(w) {
     }
   }
   // Which remote a branch follows changes in ordinary use, and runs nothing.
-  const config = await git(w.root, ['config', '--file', path.join(common, 'config'), '--list', '-z']);
-  hash.update(config.code + config.stdout.split('\0').filter(line => !/^branch\./i.test(line)).join('\0'));
+  const file = path.join(common, 'config'), text = await fs.readFile(file, 'utf8').catch(() => null);
+  if (text === null || configs.get(file)?.text !== text) {
+    const config = await git(w.root, ['config', '--file', file, '--list', '-z']);
+    configs.set(file, { text, read: config.code + config.stdout.split('\0').filter(line => !/^branch\./i.test(line)).join('\0') });
+  }
+  hash.update(configs.get(file).read);
   for (const name of ['config.worktree', 'hooks', 'info/attributes', 'info/exclude', 'info/grafts', 'objects/info/alternates']) await add(path.join(common, name));
   for (const name of ['HEAD', 'config.worktree', 'commondir', 'gitdir', 'MERGE_HEAD']) await add(path.join(own, name));
   await add(path.join(w.root, '.git'));
@@ -270,7 +302,23 @@ export async function sharedGitState(w) {
 }
 
 // Settings that control AI tools, editors or hooks, including ones Git ignores.
-export async function toolFiles(w, names) {
+// `control` says which names at the top of the workspace count.
+export async function toolFiles(w, control) {
+  return hashed(w, (await fs.readdir(w.root)).filter(name => name !== '.git' && control(name)));
+}
+
+// Submodule folders that were never checked out. Git shows nothing written there.
+export async function emptySubmodules(w) {
+  if (!await fs.stat(path.join(w.root, '.gitmodules')).catch(() => null)) return new Map();
+  const links = (await run(w.root, ['ls-files', '-s', '-z'])).split('\0').filter(l => l.startsWith('160000 ')).map(l => l.slice(l.indexOf('\t') + 1));
+  const bare = await Promise.all(links.map(l => fs.lstat(path.join(w.root, l, '.git')).then(() => false, () => true)));
+  return hashed(w, links.filter((_, i) => bare[i]));
+}
+
+// Files Git ignores, one by one. They are never part of saved work.
+export const ignoredFiles = async w => new Set((await run(w.root, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'])).split('\0').filter(Boolean));
+
+async function hashed(w, names) {
   const found = new Map();
   async function add(rel) {
     if (found.size > 5000) return;
@@ -284,12 +332,17 @@ export async function toolFiles(w, names) {
   return found;
 }
 
-export const localEdits = w => status(w.root);
+// `incoming` marks files that only hold accepted work being brought in.
+export async function localEdits(w) {
+  const [edits, merging] = await Promise.all([status(w.root), mergeHead(w.root)]);
+  if (!merging) return edits;
+  const own = new Set((await run(w.root, [...diffArgs, '--name-only', '-z', merging])).split('\0'));
+  return edits.map(f => ({ ...f, incoming: f.code !== '??' && !own.has(f.path) }));
+}
 
 // Save everything in the workspace as one commit. Returns the resulting commit.
 export async function commitWork(project, w, message) {
-  await verifyWorkspace(project, w);
-  const [tip, merging, edits] = await Promise.all([head(w.root), mergeHead(w.root), status(w.root)]);
+  const [, tip, merging, edits] = await Promise.all([verifyWorkspace(project, w), head(w.root), mergeHead(w.root), status(w.root)]);
   if (!merging && !edits.length) return tip;
   const secret = edits.find(f => f.kind !== 'deleted' && looksSecret(f.path));
   if (secret) throw new Error(secret.path + ' looks like it holds secrets, so nothing was saved. Move it out of “' + w.name + '” first.');
@@ -346,7 +399,7 @@ export const forkOf = async w => (await run(w.root, ['merge-base', 'refs/heads/'
 // aborted, leaving that workspace exactly as it was.
 export async function combine(project, w, commit, title) {
   const [, edits] = await Promise.all([verifyWorkspace(project, w).then(() => ensureIdle(w.root)), status(w.root)]);
-  if (edits.length) throw new Error('“' + w.name + '” has edits of its own. Commit or undo them first.');
+  if (edits.length) throw new Error('“' + w.name + '” has edits of its own: ' + edits.slice(0, 5).map(f => f.path).join(', ') + '. Commit or undo them first.');
   const before = await head(w.root);
   if (await contains(w.root, commit, before)) return { before, head: before };
   const merged = await git(w.root, ['merge', '--no-ff', '--no-edit', '--no-gpg-sign', '-m', 'Add ' + title, commit]);
@@ -358,23 +411,33 @@ export async function combine(project, w, commit, title) {
   return { before, conflicts };
 }
 
-// Return a team workspace to a saved commit. Anything lying around, such as
-// files written by tests, is bookmarked first, so nothing is ever lost.
-export async function resetTo(w, commit) {
-  const left = await status(w.root);
-  if (left.some(f => looksSecret(f.path))) throw new Error('A file that looks like it holds secrets was left in “' + w.name + '”.');
-  if (left.length) {
-    await run(w.root, ['add', '-A']);
-    const tree = (await run(w.root, ['write-tree'])).trim();
-    await keepWork(w, 'leftovers', (await run(w.root, ['commit-tree', tree, '-p', 'HEAD', '-m', 'Left behind in ' + w.name])).trim());
+// Return a team workspace to a saved commit. `expected` is where BuildSpace
+// itself left it. Anything else found there is bookmarked first, each under its
+// own name: edits and commits for good, new files written by tests until the
+// workspace goes. Untracked files that look secret stay on disk, uncommitted.
+export async function resetTo(w, commit, expected = commit) {
+  const [where, left] = await Promise.all([run(w.root, ['rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD']), status(w.root)]);
+  const [tip, branch] = where.trim().split(/\r?\n/);
+  if (branch !== 'refs/heads/' + w.branch) throw new Error('“' + w.name + '” is on another branch. Check it in Git first.');
+  const secrets = left.filter(f => f.code === '??' && looksSecret(f.path)).map(f => f.path);
+  const found = left.filter(f => !secrets.includes(f.path));
+  const moved = tip !== commit && tip !== expected && !await contains(w.root, tip, commit);
+  const edits = found.filter(f => f.code !== '??').map(f => f.path);
+  let keep = moved ? tip : null, name = tip;
+  if (found.length) {
+    await run(w.root, ['add', '-A', '--', '.', ...secrets.map(f => ':(exclude,literal,top)' + f)]);
+    name = (await run(w.root, ['write-tree'])).trim();
+    keep = (await run(w.root, ['commit-tree', name, '-p', 'HEAD', '-m', 'Left behind in ' + w.name])).trim();
   }
+  if (keep) await keepWork(w, (moved || edits.length ? 'aside-' : 'leftovers-') + name.slice(0, 12), keep);
   await run(w.root, ['reset', '--hard', commit]);
+  return { edits, moved, secrets };
 }
 
 async function forgetBookmarks(project, w, keptIn = null) {
   const names = (await run(project.path, ['for-each-ref', '--format=%(refname)', bookmark(w, '')])).split('\n').map(s => s.trim()).filter(Boolean);
   for (const name of names) {
-    if (!keptIn || name.endsWith('/leftovers') || await contains(project.path, name, keptIn)) await run(project.path, ['update-ref', '-d', name]);
+    if (!keptIn || /\/(leftovers-[^/]*|good)$/.test(name) || await contains(project.path, name, keptIn)) await run(project.path, ['update-ref', '-d', name]);
   }
 }
 
@@ -384,7 +447,7 @@ export async function removeUnused(db, project, w, keptIn) {
   await verifyWorkspace(project, w);
   const tip = await head(w.root);
   if (w.team !== 'agent' || (await status(w.root)).length || !await contains(project.path, tip, keptIn)) return false;
-  await run(project.path, ['worktree', 'remove', '--force', w.root]);
+  await removeTree(project, w, true);
   db.forgetWorkspace(project.path, w.id);
   await run(project.path, ['update-ref', '-d', 'refs/heads/' + w.branch, tip]);
   await forgetBookmarks(project, w, keptIn);

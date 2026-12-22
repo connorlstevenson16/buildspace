@@ -174,13 +174,26 @@ Hook delivery and question detection depend on the Codex version. Live approval,
 
 [MIT](LICENSE)
 
-## Coordinating a read-only project review
+## Working with a team of AI agents
+
+Optional. Projects start in **Manual**, where nothing below applies. Claude Code, Codex and Antigravity are equals here: any of them can lead (the Sun) or work (planets and their moons), in any mix.
 
 1. Open a project and choose **Approval-based** or **Autonomous** in the header. Manual projects continue to work without a provider.
-2. Open **Team**, choose **Add Sun** and select a locally installed, signed-in Claude Code or Codex CLI. Existing terminal sessions stay independent.
-3. Choose **New objective** on the Sun. For example, ask it to compare a documented behavior with an implementation and propose boundary tests. Enter project-relative paths such as README.md, AGENTS.md and src/cache.js on separate lines. Only select material you are comfortable sharing with all participating providers. Each selected file contributes up to 3,500 characters. No repository changes are needed.
-4. Choose allowed worker providers, turn budget, minutes and concurrency. The Sun receives your objective, selected excerpts, current eligible team and up to three recent project outcomes. Managed prompts consume provider usage. The CLI checks included usage before sending. Plans and responses are stored locally and can quote shared context. Keep secrets out.
+2. Open **Team**, choose **Add Sun** and select an installed, signed-in Claude Code, Codex or Antigravity CLI. Existing terminal sessions stay independent.
+3. Choose **New objective** on the Sun and say what you want built, fixed or reviewed. Under **Files**, choose whether agents may edit or only read. Save your test commands here too, one per line, including any install step. To run a script from the project folder on Windows, write `.\test.bat`. Optionally enter project-relative paths such as README.md, AGENTS.md and src/cache.js on separate lines. Only select material you are comfortable sharing with all participating providers. Each selected file contributes up to 3,500 characters. No repository changes are needed.
+4. Choose the AIs the Sun can use, turn budget, minutes and concurrency. The Sun receives your objective, selected excerpts, current eligible team and up to three recent project outcomes. Managed prompts consume provider usage. The CLI checks included usage before sending. Plans and responses are stored locally and can quote shared context. Keep secrets out.
 5. In **Tasks**, review the proposed agents and dependencies. Approval-based creates the team on approval and waits for each handoff. In Autonomous, you can explicitly authorize automatic creation and scheduling for this objective or review the plan first. Switching to Autonomous alone never creates agents.
-6. Inspect agents, take control or pause at any time. Accept results before dependent tasks can use them, then choose **Continue schedule** in Autonomous. Review the consolidated report and finish the run yourself. Closing BuildSpace ends managed conversations. On restart, inspect saved results before starting further work.
+6. Approving a plan lets each editing agent change files freely in its own copy of the project. Anything else it wants waits under **Requests** until you allow or deny it. The Sun can advise, but only you decide.
+7. After each task BuildSpace saves the work, runs your test commands and shows the changed files. In Approval-based you accept each task. In Autonomous, work that passes the tests and the Sun's review moves on, and you get an alert. Work that changes how tests run, what gets installed or what AI tools are told always waits for you.
+8. Accepted work is combined in a separate workspace. Clashes and failed tests go back to the agent that wrote the code. Choose **Review and merge** to see one combined diff with its test result. Your own branch changes only when you merge.
+9. Inspect agents, take control or pause at any time. Finish the run yourself when you're happy. Closing BuildSpace ends managed conversations. On restart, inspect saved results before starting further work.
 
-The role templates live under src/main/orchestration/instructions. BuildSpace assembles them locally and sends them on orchestration turns. Antigravity remains outside the managed team. Automated file editing, test execution, worktree provisioning and continuous improvement are outside this read-only workflow.
+The role templates live under src/main/orchestration/instructions. BuildSpace assembles them locally and sends them on orchestration turns.
+
+**Good to know**
+
+- Test commands run code the agents wrote, with your account's access. BuildSpace removes API keys and sets a time limit, but this isn't a sandbox. Use a team on projects where you'd run that code yourself.
+- Your repository's Git hooks don't run for agent work.
+- Files your `.gitignore` matches are never saved as agent work. BuildSpace points them out.
+- Agents start with network access off and have to ask you for anything more. This relies on each AI's own limits, which on Windows aren't airtight. An AI that can't confirm its limits isn't allowed to edit.
+- Continuous improvement isn't built yet. Team features are untested on a Mac.

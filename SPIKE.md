@@ -172,3 +172,13 @@ The input was a synthetic cache example. Both exchanges used real provider sessi
 One authorized run of spike/coordination-probe.mjs --five-turns used the main team controller, a disposable Git project and a new scratch database. Only the Sun was created by the caller. The objective specified one new Codex planet and one task. Claude Code selected the role, instructions and criteria. Main validated the graph, created the planet, routed the assignment and kept task acceptance with the user. Codex analyzed the selected README excerpt. Claude reviewed the completion and produced a consolidated report. The five actual turns were four Claude turns and one Codex turn. The CLI subscription checks passed. This does not establish invoice totals or future availability.
 
 The trace ID was shared context. Sender identity and delivery were checked independently through the managed channels. The probe checked reported evidence, the Git status, durable review and a paused run after reopening. Electron displayed the result from a copy of that same scratch database. The planning fixture in spike/fixtures/coordination.json removes generated identifiers and normalizes the trace. Do not rerun without new approval. No live parallel, helper, permission, interruption or writing tests were performed.
+
+## Phase 6 writing limits • Windows, 2026-12-21
+
+Handshake only, no prompts and no quota. Claude Code 2.1.354, codex-cli 0.179.0 and agy 1.6.1 were each opened in a scratch Git worktree with the writing limits BuildSpace uses for teams.
+
+- **Claude Code**: file tools only (`Read,Glob,Grep,Edit,Write`), no shell, `--permission-mode manual`. It confirmed the mode and the tool list.
+- **Codex**: `workspace-write` came back with no extra writable roots, network off and both temp folders excluded. BuildSpace refuses the session if any of these differ.
+- **Antigravity**: `agy acp --stdio --sandbox` with BuildSpace's own settings folder, so personal hooks, tool servers and allow rules stay out. It confirmed the mode that asks before edits and commands. `agy` opens its own listener on localhost while it runs. BuildSpace opens none.
+
+Only a real turn can show how each one asks for permission. `spike/writing-probe.mjs --up-to-18-turns` does that in a throwaway repository: three AIs write three small files that depend on each other, tests run, work is combined, then each AI is asked to leave its workspace and run a command. Every request is denied. It needs fresh approval every time.

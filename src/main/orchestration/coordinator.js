@@ -1,4 +1,5 @@
 import { briefing, excerpts, reviewPrompt } from './briefing.js';
+import { changedTests } from './limits.js';
 import { bounds, parsePlan, planPrompt } from './plan.js';
 import { timeLeft } from '../../shared/budget.js';
 import { allowedProviders } from '../../shared/providers.js';
@@ -10,7 +11,7 @@ function check(ok, message = 'Coordination paused. Review current state.') {
 // One pass starts only from the user's confirmation. It sends what that pass
 // creates, plus messages of the same run that were queued but never sent.
 export async function coordinate({ api, managed, project, input, lead, view, changed, create, contexts, running, clock, work, notify }) {
-  const id = project.id;
+  const id = project.id, began = Date.now();
   const prefs = api.preferences();
   const fresh = input.action === 'plan';
   const asking = fresh || input.action === 'replan';
@@ -303,17 +304,21 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
     if (last.type === 'revision-request') fix = { content: last.content, from: lead.id };
     else if (!['summary', 'review-result'].includes(last.type)) return null;
     else {
-      const job = api.work(t.id), tested = job && api.checkFor(job.result);
-      const needsTests = job?.files.length && api.tests().mode === 'run';
-      if (needsTests && tested?.status === 'failed') fix = { type: 'correction', content: 'The tests failed on this work.\n' + tested.output.slice(-4000) };
-      else if (needsTests && tested?.status !== 'passed') return alert('needs-you', '“' + t.title + '” needs you', 'Its tests could not finish.'), null;
-      else if (job?.exam.length) return alert('needs-you', '“' + t.title + '” needs you', 'It changed how tests run or deleted some, so only you can accept it: ' + job.exam.slice(0, 3).join(', ')), null;
+      const job = api.work(t.id), needsTests = job?.files.length && api.tests().mode === 'run';
+      const tested = needsTests ? await work.tested(id, run, t.id, began) : null;
+      state();
+      if (tested?.status === 'failed') fix = { type: 'correction', content: 'The tests failed on this work.\n' + tested.output.slice(-4000) };
+      else if (tested && tested.status !== 'passed') return alert('needs-you', '“' + t.title + '” needs you', 'Its tests could not finish.'), null;
+      else if (job?.exam.length) return alert('needs-you', '“' + t.title + '” needs you', 'It changed files that decide how tests, installs or AI tools behave, so only you can accept it: ' + job.exam.slice(0, 3).join(', ')), null;
       else {
-        const combined = job ? await work.accept(id, run, t.id) : { ok: true };
+        const rewritten = job ? changedTests(job.files) : [];
+        const how = (needsTests ? 'Tests and the Sun’s review passed.' : 'The Sun’s review passed.' + (job?.files.length ? ' This project has no tests.' : '')) +
+          (rewritten.length ? ' It also changed existing tests: ' + rewritten.slice(0, 3).join(', ') + '.' : '');
+        const complete = () => { state(); api.pass(run, epoch, t.id, how); };
+        const combined = job ? await work.accept(id, run, t.id, complete, true) : (complete(), { ok: true });
         state();
+        if (combined.gone) return null;
         if (combined.ok) {
-          const how = needsTests ? 'Tests and the Sun’s review passed.' : 'The Sun’s review passed.' + (job?.files.length ? ' This project has no tests.' : '');
-          api.pass(run, epoch, t.id, how);
           broker.acknowledge(last.id);
           alert('finished', 'Passed: ' + t.title, how);
           return null;

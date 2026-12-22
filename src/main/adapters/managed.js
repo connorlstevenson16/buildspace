@@ -95,7 +95,8 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
       // The approved plan covers edits in this agent's own folder. Everything
       // else waits for the user.
       if (event.type === 'permission' && access === 'write' && ownEdit(event, cwd)) {
-        session.decide(event.request, true);
+        // Interrupted meanwhile: the request is void, and nobody is waiting.
+        try { session.decide(event.request, true); } catch { return; }
         event = { type: 'edit', paths: event.paths, action: event.action };
       }
       if (event.type === 'disconnected') disconnected = true;

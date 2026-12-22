@@ -552,7 +552,9 @@ export function orchestration(db, projectId, monitor) {
         event('tests-' + status, { run, task: taskId, detail: commit });
       });
     },
-    checkFor: commit => scope && commit ? one('SELECT * FROM orch_checks WHERE scope=? AND commit_id=? ORDER BY seq DESC LIMIT 1', scope, commit) : null,
+    // Only a result of today's commands counts.
+    checkFor: commit => scope && commit ? one(`SELECT c.* FROM orch_checks c JOIN orch_tests t ON t.scope=c.scope AND t.commands=c.commands
+      WHERE c.scope=? AND c.commit_id=? AND t.mode='run' ORDER BY c.seq DESC LIMIT 1`, scope, commit) : null,
     // The permission inbox. Recording a request grants nothing, and only the
     // user's own click reaches the provider with an answer.
     requested(id, { request, action, canAccept, ...detail }) {

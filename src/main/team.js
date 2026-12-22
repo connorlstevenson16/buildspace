@@ -10,12 +10,12 @@ function requireState(ok, message = 'Project changed. Refresh and try again.') {
   if (!ok) throw new Error(message);
 }
 
-export function createTeamController({ db, managed, monitor, changed, locks, notify = () => {}, test }) {
+export function createTeamController({ db, managed, monitor, changed, locks, notify = () => {}, test, busyIn }) {
   const starting = new Set();
   const running = new Set();
   const contexts = new Map();
   const apiFor = id => db.orchestration(id, monitor);
-  const work = createWork({ db, apiFor, locks, notify, test });
+  const work = createWork({ db, apiFor, locks, notify, test, busyIn });
   const clocks = new Map();
   function clockFor(id) {
     if (!clocks.has(id)) clocks.set(id, createClock({
@@ -264,10 +264,14 @@ export function createTeamController({ db, managed, monitor, changed, locks, not
       case 'accept': {
         confirmed();
         requireState(task && task.status === 'review' && !task.reconcile, 'Reconcile before accepting.');
+        // The test commands may have changed since this work was tested.
+        const job = data.work.find(w => w.task === task.id), known = api.checkFor(job?.result);
+        const tested = job && await work.tested(id, run.id, task.id);
+        requireState(known || !tested || tested.status === 'passed', 'The tests ran again and did not pass. Read the output, or accept again to add this work anyway.');
         // Only accepted work joins the team's result.
-        const combined = await work.accept(id, run.id, task.id);
+        const combined = await work.accept(id, run.id, task.id, () => user.transition(input.task, 'completed', input.text));
         requireState(combined.ok, combined.reason);
-        return user.transition(input.task, 'completed', input.text);
+        return;
       }
       case 'reconcile': return api.reconcile(run.id, input.task, input.text);
       case 'pause': return api.runState(run.id, 'paused');

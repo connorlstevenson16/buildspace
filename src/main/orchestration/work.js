@@ -1,19 +1,19 @@
 import path from 'node:path';
-import { gitOk, inspectFolder, looksSecret } from '../git.js';
+import { git, gitOk, inspectFolder, looksSecret } from '../git.js';
 import { createLocks } from '../locks.js';
 import { providerName } from '../../shared/providers.js';
 import {
-  createWorkspace, verifyWorkspace, workspacePresent, workspaceTip, sameTree, sharedGitState, toolFiles, localEdits, commitWork, keepWork,
-  startFrom, bringIn, unsettled, changesBetween, patchBetween, fileAt, forkOf, removeUnused, combine, resetTo,
+  createWorkspace, verifyWorkspace, workspacePresent, workspaceTip, sharedGitState, toolFiles, emptySubmodules, ignoredFiles, localEdits,
+  commitWork, keepWork, holdAt, heldAt, letGo, contains, startFrom, bringIn, unsettled, changesBetween, patchBetween, fileAt, forkOf,
+  removeUnused, combine, resetTo,
 } from '../workspaces.js';
-import { CONTROL, controlFile, insideRoot, testChanges } from './limits.js';
+import { changedTests, controlFile, insideRoot, namedByTests, needsUser, packageRules, worthTelling } from './limits.js';
 import { parseCommands, runChecks } from './checks.js';
 
 function check(ok, message) {
   if (!ok) throw new Error(message);
 }
 const short = (s, n) => s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;
-const TOOLS = CONTROL.filter(name => name !== '.git');
 
 // The longest start of `text` that still fits in `room` once written as JSON.
 function fit(text, room) {
@@ -24,10 +24,12 @@ function fit(text, room) {
 
 // Everything that happens to files when a team writes code. Agents only edit.
 // BuildSpace checks, saves, tests and combines, and the user merges.
-export function createWork({ db, apiFor, locks = createLocks(), notify = () => {}, test = runChecks }) {
+export function createWork({ db, apiFor, locks = createLocks(), notify = () => {}, test = runChecks, busyIn = async () => null }) {
   const baselines = new Map(); // workspace -> its state before the current turn
+  const unsaved = new Map(); // workspace -> files its agent wrote that Git ignores
   const testing = new Map(); // workspace -> the last commit known to be good
   const stops = new Map(); // project -> running tests
+  const settled = new Set(); // workspaces known to hold nothing unproven
   const projectOf = id => {
     const p = db.listProjects().find(p => p.id === id);
     check(p, 'Project unavailable.');
@@ -38,7 +40,29 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
     check(w?.team, 'This agent has no workspace of its own.');
     return w;
   };
-  const tipOf = async w => testing.get(w.id) ?? await workspaceTip(w);
+  const tipOf = async w => testing.get(w.id) ?? (settled.has(w.id) ? null : await heldAt(w)) ?? await workspaceTip(w);
+  // The app closed, or something failed, while this workspace was being tested.
+  async function settle(id, w) {
+    if (testing.has(w.id) || settled.has(w.id)) return;
+    const good = await heldAt(w);
+    if (!good) { settled.add(w.id); return; }
+    const { edits, moved } = await resetTo(w, good);
+    await drop(w);
+    apiFor(id).note('tests-undone', { detail: w.name + (moved || edits.length ? ' (what was there is kept in Git)' : '') });
+  }
+  // Tests may only run on a commit that is written down as good.
+  async function hold(w, commit) {
+    settled.delete(w.id);
+    await holdAt(w, commit);
+    testing.set(w.id, commit);
+  }
+  async function drop(w) {
+    await letGo(w);
+    settled.add(w.id);
+  }
+  async function release(id, w) {
+    try { await locks.run(id, () => drop(w)); } finally { testing.delete(w.id); }
+  }
   function freeName(p, wanted) {
     const taken = new Set(p.workspaces.map(w => w.name.toLowerCase()));
     for (let i = 1; ; i++) {
@@ -52,14 +76,21 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
     const api = apiFor(id);
     const p = projectOf(id);
     const row = api.workspaces().find(o => o.run === run && o.kind === 'combined' && p.workspaces.some(w => w.id === o.id));
-    if (row || !create) return row ? spaceOf(p, row.id) : null;
+    if (row || !create) {
+      const w = row ? spaceOf(p, row.id) : null;
+      if (w && create) await settle(id, w);
+      return w;
+    }
     const objective = api.snapshot().runs.find(r => r.id === run).objective;
     const made = await createWorkspace(db, p, freeName(p, 'Team work: ' + short(objective.replace(/\s+/g, ' ').trim(), 40)),
       { team: space => api.addWorkspace(space, run, 'combined') });
     return spaceOf(projectOf(id), made.id);
   }
 
-  const stateOf = async w => ({ git: await sharedGitState(w), tools: await toolFiles(w, TOOLS) });
+  async function stateOf(w) {
+    const [git, tools, submodules, ignored] = await Promise.all([sharedGitState(w), toolFiles(w, controlFile), emptySubmodules(w), ignoredFiles(w)]);
+    return { git, tools, submodules, ignored };
+  }
 
   // What this turn changed that the approved plan doesn't cover.
   async function problems(p, w, view) {
@@ -74,8 +105,11 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
       for (const file of new Set([...before.tools.keys(), ...now.tools.keys()])) {
         if (before.tools.get(file) !== now.tools.get(file) && own(file)) found.push('it changed ' + file + ', which can control other tools');
       }
+      for (const [file, hash] of now.submodules) if (before.submodules.get(file) !== hash) found.push('it wrote ' + file + ' in a submodule, where BuildSpace can’t save it');
+      const written = [...now.ignored].filter(f => !before.ignored.has(f) && worthTelling(f));
+      unsaved.set(w.id, [...new Set([...unsaved.get(w.id) ?? [], ...written])]);
     }
-    for (const f of edits.filter(f => own(f.path))) {
+    for (const f of edits.filter(f => !f.incoming && own(f.path))) {
       if (controlFile(f.path)) found.push('it changed ' + f.path + ', which can control other tools');
       else if (f.path.endsWith('/')) found.push('it created a separate repository in ' + f.path);
       else if (f.kind !== 'deleted' && !insideRoot(w.root, f.path)) found.push('it linked ' + f.path + ' to a place outside its workspace');
@@ -85,7 +119,7 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
   }
 
   // Tests take minutes, so they never hold up the project's other Git work.
-  async function runTests(id, run, task, w, commit) {
+  async function runTests(id, run, task, w, commit) { // only while held
     const api = apiFor(id), tests = api.tests();
     if (tests.mode !== 'run') return null;
     const before = await sharedGitState(w);
@@ -96,8 +130,11 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
     try { result = await test(parseCommands(tests.commands), w.root, tests.minutes, stop.signal); }
     finally { stops.get(id).delete(stop); }
     try {
-      check(await sharedGitState(w) === before, 'The tests changed Git settings or the branch.');
-      await locks.run(id, () => resetTo(w, commit));
+      const after = await sharedGitState(w);
+      const { edits, moved, secrets } = await locks.run(id, () => resetTo(w, commit));
+      if (edits.length) result.output += '\nChanged while the tests ran, then put back (a copy is kept in Git): ' + edits.slice(0, 10).join(', ');
+      check(!secrets.length, 'The tests left ' + secrets.join(', ') + ' behind, which looks like it holds secrets. Delete it, or have Git ignore it.');
+      check(after === before, moved ? 'Something was committed while the tests ran. It is kept in Git, but not part of this work.' : 'The tests changed Git settings or the branch.');
     } catch (error) { result = { ...result, status: 'error', output: result.output + '\n' + error.message }; }
     api.addCheck({ run, task, workspace: w.id, commit, commands: tests.commands, ...result });
     return result;
@@ -116,20 +153,36 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
       const other = holding && holding !== t.id ? api.work(holding) : null;
       if (other?.workspace === w.id && !other.merged) api.saveWork(holding, { saved: left });
       api.holds(w.id, t.id);
-      api.saveWork(t.id, here ? { saved: from } : { workspace: w.id, start: tip, saved: tip, result: null, files: null, exam: null, problem: null });
+      api.saveWork(t.id, here ? { saved: from } : { workspace: w.id, start: tip, saved: tip, result: null, files: null, exam: null, merged: null, problem: null });
     } else if (job.problem?.kind) {
       const files = await bringIn(p, w, tip);
       if (files) api.saveWork(t.id, { start: tip, problem: { ...job.problem, files } });
     }
   }
 
+  // What the saved commands run at `commit`, so work that rewrites it is noticed.
+  async function rulesFor(w, commit, commands) {
+    let scripts;
+    try { scripts = JSON.parse(await fileAt(w, commit, 'package.json')).scripts; } catch { /* no package.json here */ }
+    return namedByTests(parseCommands(commands), scripts);
+  }
+
   const work = {
     locks,
     combining: id => locks.busy('combine:' + id),
+    testing: workspace => testing.has(workspace),
+    settle,
+    // After a restart, before anyone can build on something unproven.
+    async recover() {
+      for (const p of db.listProjects()) {
+        for (const w of p.workspaces.filter(w => w.team && workspacePresent(p, w))) await locks.run(p.id, () => settle(p.id, w)).catch(() => {});
+      }
+    },
     // Before asking the Sun for a plan that edits files.
     async ready(id) {
       const info = await inspectFolder(projectOf(id).path);
       check(info.isRepo && info.isRoot && info.hasCommits, 'Agents can only edit a project that is a Git repository with at least one commit.');
+      check((await git(projectOf(id).path, ['symbolic-ref', '-q', 'HEAD'])).code === 0, 'This project isn’t on a branch. Switch to one first, so the team’s work has somewhere to go.');
       check(info.hasIdentity, 'Set your Git name and email first, so saved work can carry them.');
     },
     async files(id) {
@@ -151,6 +204,7 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
     before: (id, run, t, agent) => locks.run(id, async () => {
       const w = spaceOf(projectOf(id), agent.workspace);
       check(!testing.has(w.id), 'Tests are still running in this workspace.');
+      await settle(id, w);
       if (t) await ready(id, run, t, w);
       baselines.set(w.id, await stateOf(w));
     }),
@@ -178,21 +232,48 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
         if (open.length) return { open };
         const commit = await commitWork(p, w, t.title + '\n\nBy ' + agent.name + ' (' + providerName(agent.provider) + ') in BuildSpace');
         await keepWork(w, t.id, commit);
-        const files = await changesBetween(w, job.start, commit), scripts = [];
+        const files = await changesBetween(w, job.start, commit), packages = [];
         for (const f of files.filter(f => /(^|\/)package\.json$/.test(f.path))) {
-          const [was, is] = await Promise.all([job.start, commit].map(async at => {
-            try { return JSON.stringify(JSON.parse(await fileAt(w, at, f.path)).scripts ?? {}); } catch { return null; }
-          }));
-          if (was !== is && f.kind !== 'added') scripts.push(f.path);
+          const [was, is] = await Promise.all([job.start, commit].map(at => fileAt(w, at, f.path).then(packageRules)));
+          if (was !== is && (f.kind !== 'added' || f.path === 'package.json')) packages.push(f.path);
         }
-        api.saveWork(t.id, { saved: commit, result: commit, files, exam: testChanges(files, scripts), problem: null });
-        testing.set(w.id, commit);
+        const exam = needsUser(files, { named: await rulesFor(w, job.start, api.tests().commands), packages });
+        // Named, so nobody takes a passing test for proof that these are saved.
+        const present = await ignoredFiles(w);
+        const ignored = [...new Set([...job.files.filter(f => f.kind === 'ignored').map(f => f.path), ...unsaved.get(w.id) ?? []])].filter(f => present.has(f));
+        unsaved.delete(w.id);
+        files.push(...ignored.slice(0, 50).map(path => ({ path, kind: 'ignored' })));
+        api.saveWork(t.id, { saved: commit, result: commit, files, exam, merged: null, problem: null });
+        if (files.length) await hold(w, commit);
         return { w, commit, changed: files.length > 0 };
       });
       if (saved.open) return 'These files still contain conflict markers: ' + saved.open.join(', ');
-      try { if (saved.changed) await runTests(id, run, t.id, saved.w, saved.commit); }
-      finally { testing.delete(saved.w.id); }
+      if (!saved.changed) return null;
+      try { await runTests(id, run, t.id, saved.w, saved.commit); }
+      finally { await release(id, saved.w); }
       return null;
+    },
+
+    // The result for this task's work with today's test commands. Runs them
+    // again if they changed, or if they could not finish before `since`.
+    async tested(id, run, taskId, since = 0) {
+      const api = apiFor(id), job = api.work(taskId);
+      if (!job?.result || !job.files.length || api.tests().mode !== 'run') return null;
+      const known = api.checkFor(job.result);
+      if (known && !(known.status === 'error' && known.created < since)) return known;
+      const w = await locks.run(id, async () => {
+        const p = projectOf(id), w = p.workspaces.find(w => w.id === job.workspace);
+        if (!w || testing.has(w.id) || baselines.has(w.id) || !workspacePresent(p, w)) return null;
+        await settle(id, w);
+        // Its agent moved on. The combined result is tested instead.
+        if (await workspaceTip(w) !== job.result || (await localEdits(w)).length) return null;
+        await hold(w, job.result);
+        return w;
+      });
+      if (!w) return null;
+      try { await runTests(id, run, taskId, w, job.result); }
+      finally { await release(id, w); }
+      return api.checkFor(job.result);
     },
 
     // What reviewers see: BuildSpace's own record, not the author's claims.
@@ -203,10 +284,12 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
       const tests = api.checkFor(job.result);
       const shown = {
         changedFiles: job.files.slice(0, 60), moreFiles: Math.max(0, job.files.length - 60) || undefined,
-        changesHowTestsRun: job.exam.length ? job.exam.slice(0, 20) : undefined,
+        onlyTheUserCanAccept: job.exam.length ? job.exam.slice(0, 20) : undefined,
+        existingTestsRewritten: changedTests(job.files).length ? changedTests(job.files).slice(0, 20) : undefined,
+        ignoredFiles: job.files.some(f => f.kind === 'ignored') ? 'Files marked ignored match .gitignore. They are not saved and will be missing from the result.' : undefined,
         tests: tests ? { status: tests.status, output: fit(tests.output.slice(-2500), 3000) } : job.files.length ? 'not run' : 'nothing changed',
       };
-      const patch = w && workspacePresent(p, w) && !job.files.some(f => looksSecret(f.path)) ? await patchBetween(w, job.start, job.result) : '';
+      const patch = w && workspacePresent(p, w) && !job.files.some(f => f.kind !== 'ignored' && looksSecret(f.path)) ? await patchBetween(w, job.start, job.result) : '';
       const diff = fit(patch, room - JSON.stringify(shown).length - 100);
       return { ...shown, diff, diffShortened: diff.length < patch.length || undefined };
     },
@@ -225,43 +308,61 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
     },
 
     // Combine one accepted task. The result is only kept if it merges cleanly
-    // and, joined with the rest, still passes the user's tests.
-    accept: (id, run, taskId) => locks.run('combine:' + id, async () => {
+    // and, joined with the rest, still passes the user's tests. `complete` marks
+    // the task done in the same step, so neither can happen without the other.
+    // The user may add work whose own tests failed. `strict` never does.
+    accept: (id, run, taskId, complete, strict = false) => locks.run('combine:' + id, async () => {
       const api = apiFor(id), job = api.work(taskId);
-      if (!job || job.merged) return { ok: true };
+      if (!job) { complete(); return { ok: true }; }
       check(job.result, 'This task has no saved work yet.');
-      const t = api.snapshot().tasks.find(t => t.id === taskId);
+      const now = () => api.snapshot().tasks.find(t => t.id === taskId), t = now();
       const fail = (kind, reason, files = []) => {
         api.saveWork(taskId, { problem: { kind, reason: reason.slice(0, 4000), files } });
         api.note('combine-' + kind, { run, task: taskId, agent: t.assignee, detail: reason.slice(0, 500) });
         return { ok: false, reason };
       };
       const { c, merged } = await locks.run(id, async () => {
-        const p = projectOf(id), c = await combined(id, run);
-        const merged = await combine(p, c, job.result, t.title);
-        testing.set(c.id, merged.before);
-        return { c, merged };
+        const p = projectOf(id), c = await combined(id, run), before = await workspaceTip(c);
+        if (job.merged && await contains(c.root, job.result, before)) return { c };
+        await hold(c, before);
+        try { return { c, merged: await combine(p, c, job.result, t.title) }; }
+        catch (error) {
+          testing.delete(c.id);
+          if (await workspaceTip(c).catch(() => null) === before) await drop(c);
+          throw error;
+        }
       });
+      if (!merged) { complete(); return { ok: true }; }
       let kept = false;
       try {
         if (merged.conflicts) return fail('conflict', 'This work clashes with work already accepted, in: ' + merged.conflicts.join(', '), merged.conflicts);
+        // Always tested here, even when the files match the agent's copy: only
+        // this one is free of ignored files that agent may have left around.
         const alone = api.checkFor(job.result);
-        let joined = api.checkFor(merged.head);
-        if (!joined && alone && await sameTree(c.root, merged.head, job.result)) {
-          joined = alone;
-          api.addCheck({ ...alone, commit: merged.head, run, task: taskId, workspace: c.id });
-        }
-        joined ??= job.files.length ? await runTests(id, run, taskId, c, merged.head) : null;
-        if (joined && joined.status !== 'passed' && alone?.status === 'passed') {
+        const joined = api.checkFor(merged.head) ?? (job.files.length ? await runTests(id, run, taskId, c, merged.head) : null);
+        if (joined && joined.status !== 'passed' && (strict || !alone || alone.status === 'passed')) {
           if (joined.status === 'error') return { ok: false, stopped: true, reason: 'The tests could not finish on the combined work.\n' + joined.output.slice(-1500) };
-          return fail('tests', 'The tests pass for this work alone but fail once it joins the accepted work.\n' + joined.output.slice(-3000));
+          const ignored = job.files.filter(f => f.kind === 'ignored').map(f => f.path);
+          return fail('tests', (alone?.status === 'passed' ? 'The tests pass in the agent’s own workspace but fail on the combined work.' : 'The tests fail on the combined work.') +
+            (ignored.length ? ' Git ignores these files, so they are missing from it: ' + ignored.slice(0, 10).join(', ') + '.' : '') + '\n' + joined.output.slice(-3000));
+        }
+        await locks.run(id, () => drop(c));
+        // Cancelled, reassigned or taken over while the tests ran.
+        const still = now();
+        if (still?.status !== 'review' || still.reconcile || api.work(taskId).result !== job.result) {
+          return { ok: false, gone: true, reason: 'This task changed while its tests ran, so its work was not added.' };
         }
         api.saveWork(taskId, { merged: merged.head, problem: null });
+        try { complete(); } catch (error) { api.saveWork(taskId, { merged: null }); throw error; }
         kept = true;
         return { ok: true };
       } finally {
-        if (!kept && merged.head) await locks.run(id, () => resetTo(c, merged.before));
-        testing.delete(c.id);
+        try {
+          if (!kept) await locks.run(id, async () => {
+            if (merged.head) await resetTo(c, merged.before, merged.head);
+            await drop(c);
+          });
+        } finally { testing.delete(c.id); }
       }
     }),
 
@@ -277,7 +378,11 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
       let removed = 0;
       for (const w of projectOf(id).workspaces.filter(w => w.team === 'agent')) {
         const p = projectOf(id);
-        if (!workspacePresent(p, w)) continue;
+        if (!workspacePresent(p, w) || testing.has(w.id) || await busyIn(p, w)) continue;
+        await settle(id, w);
+        // Its agent wrote files here that exist nowhere else. The user decides.
+        const ignored = await ignoredFiles(w);
+        if (api.snapshot().work.some(j => j.workspace === w.id && j.files.some(f => f.kind === 'ignored' && ignored.has(f.path)))) continue;
         const places = [await gitOk(p.path, ['rev-parse', 'HEAD'], 'Reading the project').then(s => s.trim())];
         for (const o of api.workspaces().filter(o => o.kind === 'combined')) {
           const c = p.workspaces.find(w => w.id === o.id);

@@ -92,3 +92,13 @@ Still needed are live provider and daemon behavior, trusted hook and real permis
 - [ ] Verify reopening an Antigravity session with `agy --resume <id>` from both the sidebar and Session history (reusing an open tab, close warning wording, app quit warning).
 - [ ] Merge `node scripts/antigravity-hook.mjs --config` into a scratch `hooks.json` and confirm real hook event payloads, non-blocking execution, and redaction in `buildspace-events/`.
 - [ ] Test on a real Mac: `agy` process matching via `ps`, `file://` URI matching, `agy --resume <id>` in login shell, and history filter/UI.
+
+## Teams that write code (2026-12-21)
+
+- [ ] With fresh approval, run `node spike/writing-probe.mjs --up-to-18-turns`. Confirm all three AIs write in their own workspace, tests run, work combines, and an edit outside the workspace or a command is asked for or refused.
+- [ ] In a throwaway project, run one objective in Approval-based and one in Autonomous from the real app. Check the alerts, the Requests tab, Allow once and Deny, the combined review and the merge.
+- [ ] Take control of a writing agent in the middle of a task, change something, release it, and check that the Sun is told and nothing is lost.
+- [ ] Close the app during a writing turn, during tests and during combining. Reopen it and check that work is kept and nothing resumes by itself.
+- [ ] Use a project with an install step, one with no tests and one with failing tests. Check the time limit stops a test that never ends, including its child processes.
+- [ ] Run out of included quota on one AI and check that the others carry on.
+- [ ] Repeat all of this on a real Mac.

@@ -38,6 +38,8 @@ const here = import.meta.dirname;
 const devEnv = (name) => (app.isPackaged ? undefined : process.env[name]);
 
 app.setName(PRODUCT_NAME);
+// Git runs inside folders agents write to. See trustedSearch.
+for (const [name, value] of Object.entries(platform.trustedSearch())) process.env[name] ??= value;
 
 // No outbound network, enforced (see CLAUDE.md). BuildSpace's own code never connects anywhere;
 // these also stop Chromium's built-in background traffic: proxy auto-detection (a "wpad" lookup on
@@ -288,7 +290,9 @@ const errText = (err) => String(err?.message ?? err);
 function registerIpc() {
   const locks = createLocks();
   teams = createTeamController({ db, monitor, managed: adapter.managed, locks, notify: teamAlert,
+    busyIn: async (p, w) => workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles),
     changed: id => send('team:changed', id) });
+  teams.work.recover().catch(err => log('checking team workspaces failed: ' + errText(err)));
   for (const method of ['read', 'act']) {
     ipcMain.handle('team:' + method, (event, id, input) => {
       if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
@@ -391,6 +395,7 @@ function registerIpc() {
   });
 
   const busyError = 'Another workspace operation is in progress. Try again in a moment.';
+  const testingError = 'Tests are running in this workspace. Try again when they are done.';
   function workspaceHandler(channel, fn) {
     ipcMain.handle(channel, async (_event, projectId, ...args) => {
       const p = projectById(projectId);
@@ -413,6 +418,7 @@ function registerIpc() {
   workspaceHandler('workspace:create', async (p, name) => ({ workspace: await createWorkspace(db, p, name) }));
   workspaceHandler('workspace:review', async (p, id) => {
     const w = owned(p, id);
+    if (w.team && workspacePresent(p, w)) await teams.work.settle(p.id, w);
     const report = await reviewWorkspace(p, w);
     // Results belong to one exact commit, so later edits make them out of date.
     const tests = w.team ? db.orchestration(p.id).checkFor(report.tip) : null;
@@ -421,7 +427,7 @@ function registerIpc() {
   });
   workspaceHandler('workspace:finish', async (p, id, options) => {
     const w = owned(p, id);
-    if (w.team === 'combined' && locks.busy('combine:' + p.id)) throw new Error('The team is adding work to this workspace. Try again when its tests are done.');
+    if (teams.work.testing(w.id) || (w.team === 'combined' && locks.busy('combine:' + p.id))) throw new Error('The team is adding work to this workspace. Try again when its tests are done.');
     return finishWorkspace(db, p, w, options, async () => {
       const sessions = await adapter.list();
       if (projectById(p.id)?.path !== p.path) throw new Error('Project changed.');
@@ -481,6 +487,7 @@ function registerIpc() {
     const src = fileRoot(projectId, sourceId);
     if (!src) return { ok: false, error: 'That copy of the project is gone.' };
     if (locks.busy(Number(projectId))) return { ok: false, error: busyError };
+    if (src.workspace && teams.work.testing(src.workspace.id)) return { ok: false, error: testingError };
     const seen = expected && Number.isFinite(expected.size) && Number.isFinite(expected.mtimeMs) ? { size: expected.size, mtimeMs: expected.mtimeMs } : null;
     return files.writeFile(src.root, String(rel ?? ''), text, seen, { force: force === true });
   });
@@ -522,6 +529,7 @@ function registerIpc() {
       const w = workspaceId == null ? null : owned(project, workspaceId);
       if (w) await verifyWorkspace(project, w);
       if (locks.busy(project.id)) return { ok: false, error: busyError };
+      if (w && teams.work.testing(w.id)) return { ok: false, error: testingError };
       const spec = { file: sh.file, args: sh.args, cwd: w?.root ?? project.path, env: sh.env };
       return { ok: true, termId: terminals.open(spec, { label: `shell ${project.name}`, kind: 'shell' }) };
     } catch (err) {
