@@ -182,3 +182,10 @@ Handshake only, no prompts and no quota. Claude Code 2.1.354, codex-cli 0.179.0 
 - **Antigravity**: `agy acp --stdio --sandbox` with BuildSpace's own settings folder, so personal hooks, tool servers and allow rules stay out. It confirmed the mode that asks before edits and commands. `agy` opens its own listener on localhost while it runs. BuildSpace opens none.
 
 Only a real turn can show how each one asks for permission. `spike/writing-probe.mjs --up-to-18-turns` does that in a throwaway repository: three AIs write three small files that depend on each other, tests run, work is combined, then each AI is asked to leave its workspace and run a command. Every request is denied. It needs fresh approval every time.
+
+One approved run passed on 2026-12-21 with 15 turns. What it showed:
+
+- **Codex** asks separately for an edit outside its workspace and for a command, and carries on after a denial.
+- **Antigravity** asks for the edit (`kind: edit`, input `Content`, `Overwrite`, `Path`). A denial ends its whole turn without an answer, and a command it had queued behind that edit is cancelled unasked. BuildSpace now says so.
+- **Claude Code** refuses the edit by itself, because its file tools are confined to the folder. No request is sent. It has no command tool.
+- Edits inside the workspace needed no one, for all three.

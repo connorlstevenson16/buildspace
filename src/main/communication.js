@@ -284,7 +284,7 @@ export function createCommunication(context, run, managed) {
       }
       check(typeof result.turnId === 'string' && result.turnId.length <= 256 && result.turnId.length, 'Missing turn receipt.');
       turn = result.turnId;
-      check(result.status === 'completed', 'Provider did not complete.');
+      check(result.status === 'completed', result.status === 'interrupted' && result.error || 'Provider did not complete.');
       let reply = messageReply(m.stage, result.text);
       if (edits && ['completion', 'review-request'].includes(reply.type)) {
         const open = await context.work.finish(projectId, run, t, recipient);

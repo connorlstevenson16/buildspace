@@ -27,6 +27,8 @@ export async function prepareHome(home, content = settings) {
   if (await fs.readFile(file, 'utf8').catch(() => null) !== text) await fs.writeFile(file, text);
 }
 
+const REFUSED = 'Antigravity stopped its turn because a request was denied. Tell it how to go on.';
+
 export const googleLogin = raw => /^Signed in as .+\(Google OAuth\)/m.test(raw ?? '');
 
 // Included quota for the model in use. Limits it doesn't recognise count too.
@@ -111,7 +113,7 @@ export async function openAntigravity({ file, cwd, emit, home: base, access = 'r
         const once = pick('allow_once');
         approvals.set(request, { id, once, reject: pick('reject_once'), call: p.toolCall?.toolCallId });
         const wanted = requestedAction(p);
-        emit({ type: 'permission', request, canAccept: !!once, cwd, command: wanted.command ?? wanted.title, ...wanted });
+        emit({ type: 'permission', request, canAccept: !!once, cwd, ...wanted, command: wanted.command ?? wanted.title });
       } else {
         write({ id, error: { code: -32601, message: 'Unsupported or unrelated request' } });
         emit({ type: 'unsupported-request' });
@@ -160,9 +162,11 @@ export async function openAntigravity({ file, cwd, emit, home: base, access = 'r
           call('session/prompt', { sessionId: session.id, prompt: [{ type: 'text', text: prompt }] }, 0).then(({ stopReason }) => {
             if (active === turn) active = null;
             approvals.clear();
-            const status = stopReason === 'end_turn' ? 'completed' : stopReason === 'cancelled' ? 'interrupted' : 'failed';
-            resolve({ turnId: turn.id, status, text: turn.answer.trim() || null,
-              error: status === 'failed' ? 'Antigravity stopped (' + String(stopReason).slice(0, 60) + ').' : null });
+            const text = turn.answer.trim() || null;
+            // Denying one request ends its whole turn, usually without a word (SPIKE.md).
+            const refused = turn.denied && !text;
+            const status = refused || stopReason === 'cancelled' ? 'interrupted' : stopReason === 'end_turn' ? 'completed' : 'failed';
+            resolve({ turnId: turn.id, status, text, error: refused ? REFUSED : status === 'failed' ? 'Antigravity stopped (' + String(stopReason).slice(0, 60) + ').' : null });
           }, err => {
             if (active === turn) active = null;
             reject(err);
@@ -174,6 +178,7 @@ export async function openAntigravity({ file, cwd, emit, home: base, access = 'r
         if (!a || typeof allowed !== 'boolean' || (allowed && !a.once)) throw new Error('Invalid or expired request.');
         approvals.delete(request);
         const optionId = allowed ? a.once : a.reject;
+        if (!allowed && active) active.denied = true;
         write({ id: a.id, result: { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } } });
       },
       async interrupt() {

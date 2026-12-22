@@ -422,6 +422,24 @@ test('Antigravity conversations keep reasoning private, ask through BuildSpace a
   await assert.rejects(chat.send('again'), /quota/);
 });
 
+test('denying an Antigravity request ends its turn, and says why', async t => {
+  const { open, transport, writes, cwd } = setup(t, 'antigravity');
+  const chat = await open(), turn = chat.send('test');
+  await untilSent(writes);
+  // The input fields a real write request carried on 2026-12-21. The rest is ACP v1.
+  transport.receive({ id: 60, method: 'session/request_permission', params: { sessionId: 'session',
+    toolCall: { toolCallId: 'c60', title: 'Write outside.txt', kind: 'edit', locations: [{ path: path.join(cwd, '..', 'outside.txt') }],
+      rawInput: { Content: 'hello', Overwrite: false, Path: path.join(cwd, '..', 'outside.txt') } },
+    options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] } });
+  assert.equal(chat.pending()[0].command, 'Write outside.txt');
+  await chat.decide(chat.pending()[0].request, false);
+  transport.receive({ id: transport.prompt, result: { stopReason: 'cancelled' } });
+  const result = await turn;
+  assert.equal(result.status, 'interrupted');
+  assert.match(result.error, /because a request was denied/);
+  assert.match(chat.transcript().lastText, /because a request was denied/);
+});
+
 test('Antigravity stops if its mode changes, and never starts beside project hooks', async t => {
   const { open, transport, writes, cwd } = setup(t, 'antigravity');
   const chat = await open();
