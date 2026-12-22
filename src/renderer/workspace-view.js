@@ -2,6 +2,7 @@ import { showModal } from './modal.js';
 
 export function createWorkspaceView({ h, openTerminal, showFiles }) {
   const api = window.buddy;
+  const opened = new Set(); // projects whose agents' copies are unfolded
   const note = (title, body) => showModal({ icon: 'i', title, body, actions: [{ label: 'OK' }] });
 
   async function create(project) {
@@ -48,7 +49,9 @@ export function createWorkspaceView({ h, openTerminal, showFiles }) {
     button.textContent = original;
     if (!document.getElementById('modal').hidden) return;
     if (!report.ok) return note('Could not review “' + w.name + '”', report.error);
-    const { files, preview, busy, blocked, ignored, uncommitted } = report;
+    const { files, preview, busy, blocked, ignored, uncommitted, tests } = report;
+    const tested = tests && (tests.stale ? 'Edited since it was last tested.' :
+      { passed: 'Your tests passed on exactly this result.', failed: 'Your tests failed on this result.', error: 'Your tests could not finish on this result.' }[tests.status]);
     const actions = [{ label: 'Keep workspace', initialFocus: true }];
     if (!busy) actions.push({ label: 'Discard…', value: 'discard' });
     if (!busy && !blocked) actions.push({
@@ -61,13 +64,16 @@ export function createWorkspaceView({ h, openTerminal, showFiles }) {
       body: [
         h('p', { class: 'workspace-branch' }, w.branch, '  →  ', report.base),
         files.length ? files.length + (files.length === 1 ? ' changed file' : ' changed files') : 'No file changes.',
+        w.team && files.length && (tested || 'Not tested.'),
+        tests?.output && h('details', {}, h('summary', {}, 'Test output'), h('pre', { class: 'workspace-diff' }, tests.output)),
         files.length && h('ul', { class: 'files' }, files.map(f =>
           h('li', {}, h('span', { class: 'tag' }, f.kind), f.path))),
         preview && h('pre', { class: 'workspace-diff' }, preview.split('\n').map(line =>
           h('span', { class: line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : '' }, line + '\n'))),
         preview.length >= 64000 && 'Preview shortened. Check the full changes in Files before merging.',
         busy || blocked || (uncommitted.length ? 'Merge commits all listed local edits on the workspace branch first.' : ''),
-        ignored.length ? 'Ignored files are excluded. The workspace will stay on disk after merging.' : 'A successful merge removes this workspace and its branch.',
+        w.team ? 'A successful merge removes this workspace and its branch' + (ignored.length ? ', together with its ignored files: ' + ignored.slice(0, 5).join(', ') + (ignored.length > 5 ? ' and ' + (ignored.length - 5) + ' more' : '') : '') + '.' :
+          ignored.length ? 'Ignored files are excluded. The workspace will stay on disk after merging.' : 'A successful merge removes this workspace and its branch.',
       ],
       actions,
     });
@@ -76,17 +82,22 @@ export function createWorkspaceView({ h, openTerminal, showFiles }) {
   }
 
   function section(project) {
-    const workspaces = project.workspaces ?? [];
+    const all = project.workspaces ?? [];
+    const workspaces = all.filter(w => w.team !== 'agent'), agents = all.filter(w => w.team === 'agent');
+    const line = w => h('div', { class: 'workspace-row' },
+      h('div', { class: 'workspace-title', title: w.root }, w.name),
+      h('div', { class: 'workspace-base', title: w.branch }, 'From ' + w.base),
+      h('div', { class: 'workspace-tools' },
+        h('button', { title: 'New terminal in ' + w.name, onclick: () => openTerminal(project.id, w) }, 'Terminal'),
+        h('button', { title: 'Browse ' + w.name, onclick: () => showFiles(project.id, w.id) }, 'Files'),
+        h('button', { title: 'Review changes in ' + w.name, onclick: e => review(project, w, e.currentTarget) }, 'Review')));
     return h('div', { class: 'workspaces', onclick: e => e.stopPropagation(), onkeydown: e => e.stopPropagation() },
       h('div', { class: 'workspace-head' }, 'Workspaces',
         h('button', { class: 'link', title: 'Create an isolated Git workspace', onclick: () => create(project) }, '＋ New workspace')),
-      workspaces.map(w => h('div', { class: 'workspace-row' },
-        h('div', { class: 'workspace-title', title: w.root }, w.name),
-        h('div', { class: 'workspace-base', title: w.branch }, 'From ' + w.base),
-        h('div', { class: 'workspace-tools' },
-          h('button', { title: 'New terminal in ' + w.name, onclick: () => openTerminal(project.id, w) }, 'Terminal'),
-          h('button', { title: 'Browse ' + w.name, onclick: () => showFiles(project.id, w.id) }, 'Files'),
-          h('button', { title: 'Review changes in ' + w.name, onclick: e => review(project, w, e.currentTarget) }, 'Review')))));
+      workspaces.map(line),
+      agents.length > 0 && h('details', { class: 'workspace-agents', open: opened.has(project.id) || undefined,
+        ontoggle: e => opened[e.currentTarget.open ? 'add' : 'delete'](project.id) },
+      h('summary', {}, 'Agents’ copies (' + agents.length + ')'), agents.map(line)));
   }
   return { section, review };
 }

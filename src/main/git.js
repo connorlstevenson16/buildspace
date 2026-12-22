@@ -315,14 +315,14 @@ export async function reviewTree(dir, tip) {
   }
 }
 
-export async function commitReviewed(dir, tip, tree, message, { hooks = false } = {}) {
+export async function commitReviewed(dir, tip, tree, message, { hooks = false, parents: expected = [tip] } = {}) {
   const read = async args => (await gitOk(dir, args, 'Checking reviewed content')).trim();
   if (await read(['write-tree']) !== tree || await read(['rev-parse', 'HEAD']) !== tip) {
     throw new Error('Content changed while staging. Review again.');
   }
-  await gitOk(dir, ['commit', '-m', message], 'Committing reviewed edits', { hooks });
+  await gitOk(dir, ['commit', ...(hooks ? [] : ['--no-gpg-sign']), '-m', message], 'Committing reviewed edits', { hooks });
   // A repository hook can restage during commit. Preserve the work for inspection.
   const [id, actual, parents] = (await read(['log', '-1', '--format=%H%n%T%n%P'])).split('\n');
-  if (actual !== tree || parents !== tip) throw new Error('Commit changed during Git hooks. Workspace kept. Review again.');
+  if (actual !== tree || parents !== expected.join(' ')) throw new Error('Commit changed during Git hooks. Workspace kept. Review again.');
   return id;
 }

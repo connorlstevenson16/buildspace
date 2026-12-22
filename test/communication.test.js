@@ -186,7 +186,7 @@ test('restart freezes in-flight work, never resends or acknowledges an abandoned
 test('v1 migration preserves historical records without routing them', async t => {
   const { user, worker, reopen, run, managed } = setup(t);
   user.message({ id: 'old', recipient: worker, type: 'question', content: 'old' });
-  const restored = reopen('DROP TABLE orch_requests; DROP TABLE orch_coordination; DROP TABLE orch_preferences; DROP TABLE orch_dispatch; DROP INDEX orch_one_delegation; PRAGMA user_version=1');
+  const restored = reopen('DROP TABLE orch_checks; DROP TABLE orch_tests; DROP TABLE orch_work; DROP TABLE orch_workspaces; DROP TABLE orch_requests; DROP TABLE orch_coordination; DROP TABLE orch_preferences; DROP TABLE orch_dispatch; DROP INDEX orch_one_delegation; PRAGMA user_version=1');
   assert.equal(restored.snapshot().messages[0].content, 'old');
   await assert.rejects(restored.communication(run, managed).deliver('old'));
 });

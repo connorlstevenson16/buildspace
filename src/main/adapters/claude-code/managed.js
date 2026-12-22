@@ -40,12 +40,14 @@ export function requestedAction({ tool_name: tool, input, decision_reason: reaso
 
 // The installed CLI reports manual mode as "default" on its control channel.
 // No unattended permission grants: what manual mode asks about reaches the
-// user's inbox and waits there. Restricted Read is the only exposed tool.
-export async function openClaude({ file, cwd, emit, connect = stdio, inspect = false, read = readCli }) {
+// user's inbox and waits there. Restricted Read is the only exposed tool, plus
+// file editing for an agent in its own workspace. Never a shell.
+const tools = { read: ['Read'], write: ['Read', 'Glob', 'Grep', 'Edit', 'Write'] };
+export async function openClaude({ file, cwd, emit, access = 'read', connect = stdio, inspect = false, read = readCli }) {
   if (!claudeLogin(await read(file, ['auth', 'status', '--json'], cwd))) throw new Error('Claude subscription unverified.');
   const id = randomUUID();
   const args = ['--safe-mode', '--restricted', '--strict-mcp-config', '--permission-mode', 'manual',
-    '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio', '--tools', 'Read', '-p', '--input-format', 'stream-json',
+    '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio', '--tools', tools[access].join(','), '-p', '--input-format', 'stream-json',
     '--output-format', 'stream-json', '--verbose', '--session-id', id];
   let active;
   let control;
@@ -97,7 +99,7 @@ export async function openClaude({ file, cwd, emit, connect = stdio, inspect = f
     }
     if (!active || frame.session_id !== id) return;
     if (frame.type === 'system' && frame.subtype === 'init') {
-      if (frame.permissionMode !== 'default' || frame.tools?.some(tool => tool !== 'Read')) return pipe.abort();
+      if (frame.permissionMode !== 'default' || frame.tools?.some(tool => !tools[access].includes(tool))) return pipe.abort();
       emit({ type: 'model', model: frame.model });
     }
     if (frame.type === 'assistant' && Array.isArray(frame.message?.content)) {

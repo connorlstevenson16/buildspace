@@ -214,7 +214,7 @@ async function trackedHooks(t) {
 
 test('hooks an agent edited never run while BuildSpace reviews, commits, merges or removes its work', async t => {
   const { db, p, w, ran, run } = await trackedHooks(t);
-  const mine = { ...w, agent: 'worker' };
+  const mine = { ...w, team: 'agent' };
   const { version } = await reviewWorkspace(p, mine);
   assert.deepEqual(await finishWorkspace(db, p, mine, { action: 'merge', version }, async () => {}), {});
   assert.equal(await fs.readFile(path.join(p.path, 'app.txt'), 'utf8').then(s => s.trim()), 'agent edit');

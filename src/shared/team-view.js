@@ -1,3 +1,22 @@
+// What an editing task has produced so far, in BuildSpace's own words.
+export function workStatus(t, data) {
+  const job = data.work?.find(w => w.task === t.id);
+  if (!job) return null;
+  const tests = job.result ? data.checks.findLast(c => c.commit_id === job.result) : null;
+  const count = job.files.length;
+  const line = [!job.result ? 'Edits files in its own workspace' : !count ? 'No files changed' : count + (count === 1 ? ' file changed' : ' files changed'),
+    !job.result || !count ? null : tests ? { passed: 'Tests passed', failed: 'Tests failed', error: 'Tests could not finish' }[tests.status] :
+      data.tests?.mode === 'none' ? 'No tests in this project' : t.status === 'working' ? 'Testing…' : 'Not tested',
+    job.merged ? 'Added to the team’s result' : job.problem ? { conflict: 'Clashes with accepted work', tests: 'Breaks the combined result' }[job.problem.kind] : null];
+  return { job, tests, line: line.filter(Boolean).join(' · ') };
+}
+
+// Why BuildSpace itself stopped an agent, until the user releases it.
+export function pausedReason(a, events) {
+  const last = a.manual ? events.findLast(e => e.agent === a.id && ['outside-limits', 'control-released'].includes(e.type)) : null;
+  return last?.type === 'outside-limits' ? last.detail : null;
+}
+
 export function agentState(a, run, tasks, deps) {
   if (a.manual) return 'Manual control';
   if (a.native) return a.status;
@@ -25,7 +44,7 @@ export function galaxy(project, data, pulses) {
   const byKey = new Map(project.sessions.map(s => [s.key, s]));
   function body(a) {
     const status = agentState(a, run, data.tasks, data.dependencies);
-    const appState = a.requests?.length || status === 'Blocked' ? 'needs-you' :
+    const appState = a.requests?.length || status === 'Blocked' || pausedReason(a, data.events ?? []) ? 'needs-you' :
       a.busy ? 'working' : status === 'Failed' ? 'failed' : !a.connected ? 'stopped' :
         status === 'Completed' ? 'done' : 'idle';
     return { ...byKey.get(a.session_key), key: a.session_key, agentId: a.id, name: a.name,

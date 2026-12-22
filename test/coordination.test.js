@@ -22,7 +22,7 @@ function setup(t, plan = proposal(), policy = 'autonomous') {
   let db = openDb(file);
   t.after(() => { db.close(); rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); });
   const project = db.addProject('demo', cwd);
-  const views = new Map(), sent = [];
+  const views = new Map(), sent = [], alerts = [];
   let opened = 0;
   const hooks = { overlap: 0, peak: 0 };
   const managed = {
@@ -63,7 +63,7 @@ function setup(t, plan = proposal(), policy = 'autonomous') {
   }) };
   const api = db.orchestration(project.id, monitor);
   api.changePolicy(policy, 0, true);
-  const teams = createTeamController({ db, managed, monitor, changed() {} });
+  const teams = createTeamController({ db, managed, monitor, changed() {}, notify: a => alerts.push(a) });
   const read = () => teams.read(project.id);
   const act = (action, args = {}) => teams.act(project.id, { action, confirmed: true,
     revision: read().revision, run: read().runs.find(r => !r.finished)?.id ?? null, ...args });
@@ -76,7 +76,7 @@ function setup(t, plan = proposal(), policy = 'autonomous') {
     db = openDb(file);
     return db.orchestration(project.id);
   }
-  return { cwd, hooks, sent, views, read, act, start, reopen, api };
+  return { cwd, hooks, sent, alerts, views, read, act, start, reopen, api };
 }
 
 test('new team, private bootstrap and independent channels lead to advisory review', async t => {
@@ -90,7 +90,7 @@ test('new team, private bootstrap and independent channels lead to advisory revi
   assert(sent[0].prompt.includes('Project convention'));
   assert(sent.some(s => s.prompt.includes('# Planet') && s.prompt.includes('reportsTo')));
   assert.equal(read().coordination.report, 'Consolidated results');
-  assert.deepEqual(read().tasks.map(t => t.status), ['review', 'review']);
+  assert.deepEqual(read().tasks.map(t => t.status), ['completed', 'completed']);
   assert.equal(read().runs[0].finished, null);
 });
 
@@ -113,16 +113,51 @@ test('approval mode provisions a moon after its parent and never dispatches a se
   assert.equal(sent.at(-1).key, 'channel2');
 });
 
-test('prerequisite evidence is delivered only after human acceptance and explicit continuation', async t => {
+test('in Autonomous the next task starts once the Sun approves, with an alert', async t => {
   const plan = proposal();
   plan.tasks.push(task('two', 'alice', ['one']));
-  const { start, act, read, sent } = setup(t, plan);
+  const { start, read, sent, alerts } = setup(t, plan);
   await start();
-  assert.deepEqual(read().tasks.map(t => t.status), ['review', 'pending']);
-  await act('accept', { task: read().tasks[0].id });
-  await act('schedule');
+  assert.deepEqual(read().tasks.map(t => t.status), ['completed', 'completed']);
   assert.equal(read().coordination.phase, 'review');
   assert(sent.some(s => s.body.prerequisites?.[0]?.summary === 'completion evidence'));
+  assert.deepEqual(alerts.map(a => a.title), ['Passed: one', 'Passed: two', 'demo: the team is finished']);
+  assert.equal(read().events.filter(e => e.type === 'auto-accepted').length, 2);
+  assert.equal(read().runs[0].finished, null);
+});
+
+test('in Approval-based a finished prerequisite waits for the user', async t => {
+  const plan = proposal();
+  plan.tasks.push(task('two', 'alice', ['one']));
+  const { start, act, read, api, sent, alerts } = setup(t, plan, 'approval');
+  await start();
+  await act('provision');
+  const [one, two] = read().tasks;
+  const step = () => act('deliver', { message: read().messages.at(-1).id });
+  await act('delegate', { task: one.id });
+  await step(); await step();
+  assert.equal(read().tasks[0].status, 'review');
+  assert.throws(() => api.pass(read().runs[0].id, read().coordination.epoch, one.id, 'x'), /off/);
+  await assert.rejects(act('delegate', { task: two.id }), /Prerequisites/);
+  await act('accept', { task: one.id });
+  await act('delegate', { task: two.id });
+  assert(sent.at(-1).body.prerequisites[0].summary.startsWith('completion'));
+  assert.equal(alerts.length, 0);
+});
+
+test('the Sun can send work back twice, then it waits for the user', async t => {
+  const { start, read, act, hooks, sent, alerts } = setup(t);
+  hooks.reply = body => ['completion', 'revision'].includes(body.kind) && body.from === 'analyst' ? '{"type":"revision-request","content":"Cite the file"}' :
+    body.kind === 'revision' ? '{"type":"completion","content":"Tried again"}' : undefined;
+  await start({ turns: 30 });
+  const work = sent.filter(s => s.body.kind === 'revision');
+  assert.equal(work.length, 2);
+  assert.equal(work[0].body.from, 'lead');
+  assert.equal(read().tasks[0].status, 'review');
+  assert.match(alerts.at(-1).body, /twice/);
+  const count = sent.length;
+  await act('schedule');
+  assert.equal(sent.length, count);
 });
 
 test('malformed, recursive, duplicate, unsupported and over-budget plans are rejected', () => {
@@ -163,7 +198,6 @@ test('restart pauses coordinated runs without redispatching waiting tasks', asyn
   const run = after.snapshot().runs[0];
   assert.equal(run.status, 'paused');
   assert.equal(after.coordination(run.id).report, 'Consolidated results');
-  after.user(run.id).transition(after.snapshot().tasks[0].id, 'completed');
   after.runState(run.id, 'completed', 'Reviewed offline');
   assert.equal(after.snapshot().runs[0].status, 'completed');
   assert.equal(sent.length, 5);
@@ -359,7 +393,7 @@ test('a question the planet cannot settle reaches the Sun and its answer returns
   const names = new Map(read().agents.map(a => [a.id, a.name]));
   const route = read().messages.map(m => m.type + ':' + (names.get(m.sender) ?? 'user') + '>' + (names.get(m.recipient) ?? 'user'));
   assert.deepEqual(route.slice(2, 6), ['question:helper>alice', 'question:alice>Lead', 'answer:Lead>helper', 'completion:helper>alice']);
-  assert.equal(read().tasks[0].status, 'review');
+  assert.equal(read().tasks[0].status, 'completed');
 });
 
 test('a turn finishing after a mode change keeps its result and continues where it stopped', async t => {

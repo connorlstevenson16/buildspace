@@ -139,6 +139,36 @@ const migrations = [`
     FOREIGN KEY(scope,run) REFERENCES orch_runs(scope,id)
   ) STRICT;
   CREATE INDEX orch_requests_open ON orch_requests(scope,status);
+`, `
+  -- Workspaces BuildSpace made for a team: one per writing agent and one where
+  -- accepted work is combined. The workspaces table still owns the folder.
+  CREATE TABLE orch_workspaces (
+    id TEXT PRIMARY KEY, scope TEXT NOT NULL, run TEXT, agent TEXT, task TEXT,
+    kind TEXT NOT NULL CHECK(kind IN ('agent','combined')), CHECK(kind='agent' OR run IS NOT NULL),
+    FOREIGN KEY(scope,run) REFERENCES orch_runs(scope,id),
+    FOREIGN KEY(scope,agent) REFERENCES orch_agents(scope,id)
+  ) STRICT;
+  -- One row per task that may change files. start, saved, result and merged are
+  -- commits. workspace is where the task was last worked on.
+  CREATE TABLE orch_work (
+    task TEXT PRIMARY KEY, scope TEXT NOT NULL, run TEXT NOT NULL,
+    workspace TEXT, start TEXT, saved TEXT, result TEXT, files TEXT, exam TEXT, merged TEXT, problem TEXT,
+    FOREIGN KEY(run,task) REFERENCES orch_tasks(run,id)
+  ) STRICT;
+`, `
+  -- The user's own test commands, and results that belong to one exact commit.
+  CREATE TABLE orch_tests (
+    scope TEXT PRIMARY KEY REFERENCES orch_projects,
+    mode TEXT NOT NULL CHECK(mode IN ('unset','run','none')),
+    commands TEXT NOT NULL, minutes INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE orch_checks (
+    seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, run TEXT NOT NULL, task TEXT, workspace TEXT NOT NULL,
+    commit_id TEXT NOT NULL, commands TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('passed','failed','error')),
+    output TEXT NOT NULL, duration INTEGER NOT NULL, created INTEGER NOT NULL,
+    FOREIGN KEY(run,task) REFERENCES orch_tasks(run,id)
+  ) STRICT;
+  CREATE INDEX orch_checks_commit ON orch_checks(scope,commit_id);
 `];
 
 export function migrateOrchestration(db, legacySchema) {

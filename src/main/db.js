@@ -58,7 +58,8 @@ export function openDb(file) {
   }
 
   const q = {
-    workspaces: db.prepare('SELECT id, name, root, branch, base FROM workspaces WHERE project_path = ? ORDER BY rowid'),
+    workspaces: db.prepare(`SELECT w.id, name, root, branch, base, o.kind AS team FROM workspaces w
+      LEFT JOIN orch_workspaces o ON o.id = w.id WHERE project_path = ? ORDER BY w.rowid`),
     saveWorkspace: db.prepare('INSERT INTO workspaces(id,project_path,name,root,branch,base) VALUES (?,?,?,?,?,?)'),
     forgetWorkspace: db.prepare('DELETE FROM workspaces WHERE id = ? AND project_path = ?'),
     listProjects: db.prepare('SELECT id, name, path, color FROM projects ORDER BY created_at'),
@@ -86,7 +87,7 @@ export function openDb(file) {
   return {
     observeSessions: projects => observeSessions(db, projects),
     orchestration: (projectId, monitor) => orchestration(db, projectId, monitor),
-    listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(w => ({ ...w })) })),
+    listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(({ team, ...w }) => team ? { ...w, team } : w) })),
     saveWorkspace: (projectPath, w) => q.saveWorkspace.run(w.id, projectPath, w.name, w.root, w.branch, w.base),
     forgetWorkspace: (projectPath, id) => q.forgetWorkspace.run(id, projectPath),
     addProject(name, path) {

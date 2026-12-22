@@ -15,6 +15,9 @@ import { managedCapabilities } from '../src/main/adapters/managed.js';
 import { claudeLogin, includedUsage as claudeUsage, claudeResult } from '../src/main/adapters/claude-code/managed.js';
 import { includedUsage, checkedThread, codexActivity } from '../src/main/adapters/codex/managed.js';
 import { googleLogin, includedUsage as agyUsage, checkedSession, settings } from '../src/main/adapters/antigravity/managed.js';
+import { writeSettings } from '../src/main/adapters/antigravity/managed.js';
+import { createWorkspace } from '../src/main/workspaces.js';
+import { execFileSync } from 'node:child_process';
 import { otherAgentIn } from '../src/main/finish.js';
 
 const frames = JSON.parse(readFileSync(new URL('../spike/fixtures/managed-turns.json', import.meta.url)));
@@ -67,8 +70,16 @@ test('reject API billing, unknown quotas, exhausted plans and credits', () => {
 test('reject directory changes, automatic reviewers, permissive policies and private activity', () => {
   const cwd = tmpdir();
   for (const change of [{ approvalsReviewer: 'auto_review' }, { approvalPolicy: 'never' }, { cwd: path.join(cwd, 'other') },
-    { sandbox: { type: 'workspaceWrite' } }, { sandbox: { type: 'readOnly', networkAccess: true } }, { modelProvider: 'other' }]) {
+    { sandbox: { type: 'workspaceWrite', networkAccess: false } }, { sandbox: { type: 'readOnly', networkAccess: true } }, { modelProvider: 'other' }]) {
     assert.throws(() => checkedThread({ ...thread, cwd, ...change }, cwd), /policy/);
+  }
+  // Writing is accepted only when Codex confirms this folder and nothing more.
+  const sandbox = { type: 'workspaceWrite', networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true, writableRoots: [] };
+  checkedThread({ ...thread, cwd, sandbox }, cwd, 'write');
+  checkedThread({ ...thread, cwd, sandbox: { ...sandbox, writableRoots: [cwd] } }, cwd, 'write');
+  for (const change of [{ type: 'dangerFullAccess' }, { networkAccess: true }, { networkAccess: undefined }, { excludeSlashTmp: false },
+    { excludeTmpdirEnvVar: undefined }, { writableRoots: [path.dirname(cwd)] }, { writableRoots: [cwd, 'C:/other'] }]) {
+    assert.throws(() => checkedThread({ ...thread, cwd, sandbox: { ...sandbox, ...change } }, cwd, 'write'), /policy/);
   }
   assert.equal(codexActivity({ type: 'reasoning', id: 'x', content: 'private' }), null);
   assert.equal(claudeResult({ ...frames.claude[1], permission_denials: [{}] }, 'session').status, 'completed');
@@ -86,7 +97,7 @@ function setup(t, provider = 'codex') {
   const writes = [];
   const transport = { usage: quota };
   function connect(file, args, dir, receive, ended) {
-    assert.equal(cwd, dir);
+    assert.equal(transport.cwd ?? cwd, dir);
     transport.receive = receive;
     transport.end = ended;
     transport.args = args;
@@ -104,7 +115,7 @@ function setup(t, provider = 'codex') {
           queueMicrotask(() => receive({ type: 'control_response', response: { request_id: frame.request_id, subtype: 'success', response } }));
         } else if (method && id != null) {
           const result = { initialize: {}, 'account/read': { account }, 'account/rateLimits/read': transport.usage,
-            'thread/start': { ...thread, cwd }, 'turn/start': { turn: { id: 'turn' } }, 'turn/interrupt': {} }[method];
+            'thread/start': { ...thread, cwd: dir, ...(frame.params?.sandbox === 'workspace-write' ? { sandbox: transport.sandbox } : {}) }, 'turn/start': { turn: { id: 'turn' } }, 'turn/interrupt': {} }[method];
           if (method.startsWith('session/') || provider === 'antigravity') {
             const reply = { initialize: agy.initialize, 'session/new': { ...agy.session, ...transport.session } }[method];
             if (method === 'session/prompt') transport.prompt = id;
@@ -168,7 +179,8 @@ test('owned thread is observable and enrollable, with no duplicate turns or comp
 });
 
 async function untilSent(writes) {
-  for (let i = 0; i < 5000; i++) {
+  // Workspace checks run real Git first, so wait by time, not by turns.
+  for (const end = Date.now() + 10000; Date.now() < end;) {
     if (writes.some(m => ['turn/start', 'session/prompt'].includes(m.method) || m.type === 'user')) return;
     await tick();
   }
@@ -245,6 +257,71 @@ test('Claude uses an owned manual stream, filters private blocks and validates s
   assert.equal(writes.filter(m => m.type === 'user').length, 1);
 });
 
+// What each AI sends when it wants to change files.
+const wantsEdit = {
+  codex(transport, cwd, id, files) {
+    const params = { threadId: 'thread', turnId: 'turn' };
+    transport.receive({ method: 'item/started', params: { ...params, item: { type: 'fileChange', id: 'f' + id, changes: files.map(f => ({ path: f, kind: { type: 'update', move_path: null }, diff: '' })) } } });
+    transport.receive({ id, method: 'item/fileChange/requestApproval', params: { ...params, itemId: 'f' + id, reason: null, grantRoot: null } });
+  },
+  'claude-code'(transport, cwd, id, files) {
+    transport.receive({ type: 'control_request', request_id: String(id), request: { subtype: 'can_use_tool', tool_name: 'Edit', input: { file_path: files[0] }, tool_use_id: 't' + id } });
+  },
+  antigravity(transport, cwd, id, files) {
+    transport.receive({ id, method: 'session/request_permission', params: { sessionId: 'session', toolCall: { toolCallId: 'c' + id, title: 'Edit', kind: 'edit', locations: files.map(path => ({ path })) },
+      options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] } });
+  },
+};
+for (const provider of Object.keys(wantsEdit)) {
+  test(provider + ' edits its own workspace freely and asks about everything else', async t => {
+    const { db, cwd, manager, options, transport, writes } = setup(t, provider);
+    const git = (...args) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+    git('init', '-b', 'main');
+    git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--allow-empty', '-m', 'start');
+    const project = () => db.listProjects()[0];
+    const own = await createWorkspace(db, project(), 'Mine');
+    const made = await createWorkspace(db, project(), 'Agent: x', { team: id => db.orchestration(options.projectId).addWorkspace(id, null, 'agent') });
+    t.after(() => { for (const w of [own, made]) rmSync(w.root, { recursive: true, force: true, maxRetries: 3 }); });
+    // Only a workspace BuildSpace made for an agent can be opened for writing.
+    for (const workspaceId of [null, own.id]) await assert.rejects(manager.open({ ...options, workspaceId, access: 'write' }), /workspace BuildSpace made/);
+    await assert.rejects(manager.open({ ...options, workspaceId: made.id, access: 'all' }), /workspace BuildSpace made/);
+    transport.cwd = made.root;
+    transport.sandbox = { type: 'workspaceWrite', networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true, writableRoots: [] };
+    const chat = await manager.open({ ...options, workspaceId: made.id, access: 'write' });
+    assert.equal(chat.capabilities.workspaceWrites, true);
+    const line = transport.args.join(' ');
+    assert.doesNotMatch(line, /skip-permissions|bypass|acceptEdits|accept-edits|danger|never|Bash|PowerShell/);
+    if (provider === 'claude-code') assert.match(line, /--permission-mode manual .*--tools Read,Glob,Grep,Edit,Write /);
+    if (provider === 'codex') assert.match(line, /network_access=false/);
+    if (provider === 'antigravity') {
+      const home = transport.args[transport.args.indexOf('--gemini-dir') + 1];
+      assert.equal(path.basename(home), 'write');
+      assert.deepEqual(JSON.parse(readFileSync(path.join(home, 'antigravity-cli', 'settings.json'))), writeSettings);
+      assert.deepEqual(writeSettings.permissions.ask, settings.permissions.deny);
+    }
+    const turn = chat.send('test');
+    turn.catch(() => {});
+    await untilSent(writes);
+    const answered = () => writes.at(-1).result?.decision ?? writes.at(-1).result?.outcome?.optionId ?? writes.at(-1).response?.response?.behavior;
+    const inside = path.join(made.root, 'src', 'a.js'), outside = path.join(cwd, 'a.js');
+    wantsEdit[provider](transport, cwd, 70, [inside]);
+    assert.match(answered(), /accept|yes|allow/);
+    assert.equal(chat.pending().length, 0);
+    assert.deepEqual(chat.snapshot().events.at(-1).paths, [inside]);
+    const before = writes.length;
+    for (const [i, file] of [outside, path.join(made.root, '.claude', 'settings.json'), path.join(made.root, '.git')].entries()) wantsEdit[provider](transport, cwd, 71 + i, [file]);
+    assert.equal(chat.pending().length, 3);
+    assert.equal(writes.length, before);
+    assert.deepEqual(chat.permitted(), []);
+    await chat.decide(chat.pending()[0].request, true);
+    assert.deepEqual(chat.permitted(), [outside]);
+    await chat.decide(chat.pending()[0].request, false);
+    assert.equal(chat.permitted().length, 1);
+    transport.end(0);
+    await assert.rejects(turn, /disconnected|unknown/i);
+  });
+}
+
 for (const provider of ['codex', 'claude-code', 'antigravity']) {
   test(provider + ' final authorization failure writes no prompt', async t => {
     const { open, writes } = setup(t, provider);
@@ -303,6 +380,7 @@ test('Antigravity conversations keep reasoning private, ask through BuildSpace a
   assert(transport.args.includes('--sandbox'));
   assert(!transport.args.some(a => /skip-permissions|accept-edits|^auto$/.test(a)));
   const home = transport.args[transport.args.indexOf('--gemini-dir') + 1];
+  assert.equal(path.basename(home), 'read');
   assert.deepEqual(JSON.parse(readFileSync(path.join(home, 'antigravity-cli', 'settings.json'))), settings);
   await assert.rejects(chat.send('/swarm'), /ordinary/);
   const turn = chat.send('test');

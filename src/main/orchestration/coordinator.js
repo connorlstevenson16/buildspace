@@ -9,7 +9,7 @@ function check(ok, message = 'Coordination paused. Review current state.') {
 
 // One pass starts only from the user's confirmation. It sends what that pass
 // creates, plus messages of the same run that were queued but never sent.
-export async function coordinate({ api, managed, project, input, lead, view, changed, create, contexts, running, clock }) {
+export async function coordinate({ api, managed, project, input, lead, view, changed, create, contexts, running, clock, work, notify }) {
   const id = project.id;
   const prefs = api.preferences();
   const fresh = input.action === 'plan';
@@ -30,12 +30,17 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
   const available = { ...limits, turns: limits.turns - (before?.used ?? 0),
     providers: allowedProviders(limits.providers).filter(p => !installed || installed.includes(p)) };
   check(available.providers.length, 'None of the chosen AIs is installed.');
+  if (asking && limits.edits) {
+    check(api.tests().mode !== 'unset', 'Save the test commands for this project, or choose that it has none, before agents edit files.');
+    await work.ready(id);
+  }
   check(!running.has(id), 'Another pass is already running.');
   const epoch = before?.epoch ?? 0;
   const team = initial.agents.filter(a => !a.retired && !a.native && !a.manual && a.id !== lead.id &&
     managed.find(id, a.session_key)?.disconnected === false);
   const usable = team.filter(a => a.parent === lead.id || team.some(p => p.id === a.parent && p.parent === lead.id))
-    .map(({ id, kind, parent, name, role, provider, model }) => ({ id, kind, parent, name, role, provider, model }));
+    .map(({ id, kind, parent, name, role, provider, model, session_key }) => ({ id, kind, parent, name, role, provider, model,
+      ...(limits.edits ? { canEdit: managed.find(project.id, session_key).capabilities?.workspaceWrites === true } : {}) }));
   const memory = initial.runs.filter(r => r.finished).slice(-3).map(r => ({
     objective: r.objective.slice(0, 500), status: r.status, summary: r.summary?.slice(0, 1000),
   }));
@@ -75,7 +80,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
       check(typeof objective === 'string' && objective.trim() && objective.length <= 6000, 'Invalid objective.');
       const files = fresh || input.paths ? await excerpts(view.cwd, input.paths) : contexts.get(run)?.files ?? [];
       const header = briefing(lead, null, prefs.policy, project.name, { files, memory });
-      prompt = planPrompt(header, objective, usable, available);
+      prompt = planPrompt(header, objective, usable, available, limits.edits ? await work.files(id) : null);
       check(api.preferences().revision === prefs.revision && api.snapshot().agents.some(a =>
         a.id === lead.id && a.generation === lead.generation && !a.retired));
       if (fresh) run = api.startRun({ lead: lead.id, objective }, limits);
@@ -108,6 +113,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
       check(c.phase === 'proposed' && c.proposal && !state().tasks.length);
       const { proposal } = c;
       const bindings = { ...c.bindings };
+      const editors = new Set(proposal.tasks.filter(t => t.edits).map(t => t.worker));
       const resolve = key => bindings[key] ?? key;
       const open = a => managed.find(id, a.session_key)?.disconnected === false;
       save('creating');
@@ -129,7 +135,8 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
         check(!team.some(a => a.name.trim().toLowerCase() === worker.name.trim().toLowerCase()),
           'Worker name already exists. Review team.');
         check(c.used < c.limits.turns, 'Turn budget exhausted.');
-        const member = await create({ name: worker.name, role: worker.role, parent, provider: worker.provider }, run, state);
+        const member = await create({ name: worker.name, role: worker.role, parent, provider: worker.provider,
+          edits: editors.has(worker.key) }, run, state);
         state();
         bindings[worker.key] = member;
         save('creating', { bindings });
@@ -138,6 +145,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
       for (const t of proposal.tasks) {
         const a = snapshot.agents.find(a => a.id === resolve(t.worker) && !a.manual && !a.native);
         check(a && open(a), 'A proposed worker is unavailable.');
+        check(!t.edits || managed.find(id, a.session_key).capabilities?.workspaceWrites, a.name + ' cannot edit files.');
       }
       save('ready');
       if (prefs.policy !== 'autonomous') return;
@@ -150,7 +158,10 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
       await schedule();
     }
     const s = state();
+    const edited = new Set(s.work.map(w => w.task));
     const complete = s.tasks.every(t => {
+      // Changed files count once they are accepted and combined, not before.
+      if (edited.has(t.id)) return t.status === 'completed';
       const last = s.messages.findLast(m => m.task === t.id);
       return t.status === 'completed' || (!t.reconcile && t.status === 'review' && last?.sender === lead.id &&
         !last.recipient && ['summary', 'review-result'].includes(last.type));
@@ -161,13 +172,17 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
       return;
     }
     save('summarizing');
-    const chars = Math.floor(25000 / s.tasks.length);
+    const chars = Math.floor((edited.size ? 12000 : 25000) / s.tasks.length);
     const author = t => s.agents.find(a => a.id === t.assignee);
     const reports = s.tasks.map(t => ({ worker: author(t)?.name, provider: author(t)?.provider, title: t.title.slice(0, Math.floor(chars / 5)),
       criteria: t.criteria?.slice(0, Math.floor(chars / 5)), evidence: t.summary?.slice(0, Math.floor(chars / 2)) }));
-    const report = await ask(reviewPrompt(briefing(lead, null, prefs.policy, project.name), objective, reports));
+    const header = briefing(lead, null, prefs.policy, project.name);
+    const room = 31000 - reviewPrompt(header, objective, reports).length;
+    const report = await ask(reviewPrompt(header, objective, reports, edited.size ? await work.overview(id, run, room) : undefined));
     check(report.length <= 32000, 'Summary too long.');
     save('review', { report });
+    notify({ project: id, kind: 'finished', key: lead.session_key, title: project.name + ': the team is finished',
+      body: edited.size ? 'Review the combined changes, then merge when you are happy.' : 'The Sun’s report is ready.' });
   } catch (error) {
     if (run && c) {
       try {
@@ -187,7 +202,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
   // Each agent holds one turn at a time. A slow turn only holds up work that
   // depends on it: everything else starts as soon as a slot is free.
   async function schedule() {
-    const broker = api.communication(run, managed, contexts.get(run), clock);
+    const broker = api.communication(run, managed, contexts.get(run), clock, work);
     const start = state();
     const generations = new Map(start.agents.map(a => [a.id, a.generation]));
     const held = new Set(start.tasks.filter(t => t.reconcile || t.finished).map(t => t.id));
@@ -198,6 +213,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
         Object.entries(JSON.parse(d.guards)).every(([agent, generation]) => generations.get(agent) === generation);
     }).map(m => m.id));
     const inflight = new Map();
+    const settling = new Map(), decided = new Set();
     let seen = start.events.at(-1)?.seq ?? 0;
     let failure;
     try {
@@ -234,6 +250,14 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
           }).finally(() => { channels.delete(channel); inflight.delete(recipient); changed(id); });
           inflight.set(recipient, { message, done });
         };
+        // The Sun has reviewed these. Testing the combination takes no turn.
+        for (const t of failure ? [] : jobs) {
+          const last = s.messages.findLast(m => m.task === t.id);
+          if (t.status !== 'review' || t.reconcile || settling.has(t.id) || last?.recipient !== null || last.sender !== lead.id || decided.has(last.id)) continue;
+          decided.add(last.id);
+          settling.set(t.id, decide(broker, t, last, s).then(next => { if (next) authorized.add(next); }, error => { failure ??= error; })
+            .finally(() => { settling.delete(t.id); changed(id); }));
+        }
         // Finish what is under way before handing out more work.
         let again = false;
         for (const mid of [...authorized]) {
@@ -259,13 +283,52 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
           if (slots < before) queued.add(a.id);
         }
         if (again) continue;
-        if (!inflight.size) break;
-        await Promise.race([...inflight.values()].map(j => j.done));
+        if (!inflight.size && !settling.size) break;
+        await Promise.race([...[...inflight.values()].map(j => j.done), ...settling.values()]);
       }
     } finally {
       // A stopped pass still waits for turns it already sent.
-      await Promise.all([...inflight.values()].map(j => j.done));
+      await Promise.all([...[...inflight.values()].map(j => j.done), ...settling.values()]);
     }
     if (failure) throw failure;
+  }
+
+  // Autonomous mode, once the Sun has answered. Approved work that also passes
+  // the user's tests is combined and the next task may start. Anything else goes
+  // back to its author at most twice, then waits for the user.
+  async function decide(broker, t, last, s) {
+    const alert = (kind, title, body) => notify({ project: id, kind, key: lead.session_key, title, body });
+    const author = s.agents.find(a => a.id === t.assignee);
+    let fix;
+    if (last.type === 'revision-request') fix = { content: last.content, from: lead.id };
+    else if (!['summary', 'review-result'].includes(last.type)) return null;
+    else {
+      const job = api.work(t.id), tested = job && api.checkFor(job.result);
+      const needsTests = job?.files.length && api.tests().mode === 'run';
+      if (needsTests && tested?.status === 'failed') fix = { type: 'correction', content: 'The tests failed on this work.\n' + tested.output.slice(-4000) };
+      else if (needsTests && tested?.status !== 'passed') return alert('needs-you', '“' + t.title + '” needs you', 'Its tests could not finish.'), null;
+      else if (job?.exam.length) return alert('needs-you', '“' + t.title + '” needs you', 'It changed how tests run or deleted some, so only you can accept it: ' + job.exam.slice(0, 3).join(', ')), null;
+      else {
+        const combined = job ? await work.accept(id, run, t.id) : { ok: true };
+        state();
+        if (combined.ok) {
+          const how = needsTests ? 'Tests and the Sun’s review passed.' : 'The Sun’s review passed.' + (job?.files.length ? ' This project has no tests.' : '');
+          api.pass(run, epoch, t.id, how);
+          broker.acknowledge(last.id);
+          alert('finished', 'Passed: ' + t.title, how);
+          return null;
+        }
+        if (combined.stopped) return alert('needs-you', '“' + t.title + '” needs you', 'Its tests could not finish on the combined work.'), null;
+        fix = { type: 'correction', content: combined.reason };
+      }
+    }
+    const rounds = s.messages.filter(m => m.task === t.id && (m.type === 'correction' || (m.type === 'revision' && m.sender))).length;
+    if (rounds >= 2 || c.limits.turns - c.used < 2 || !author || author.manual) {
+      alert('needs-you', '“' + t.title + '” needs you', rounds >= 2 ? 'It was sent back twice and still isn’t right.' : 'It needs changes, and nothing is left to send it back with.');
+      return null;
+    }
+    const next = broker.revise(t.id, fix.content, fix);
+    broker.acknowledge(last.id);
+    return next;
   }
 }

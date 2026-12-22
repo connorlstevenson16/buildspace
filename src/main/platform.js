@@ -119,6 +119,15 @@ export function shellCommandSpec(words, { platform = here, env = process.env } =
   return { file: sh.file, args: ['-l', '-c', line], env: sh.env };
 }
 
+// One of the user's saved test commands, exactly as they typed it. On a Mac it gets its own
+// process group, so stopping it also stops whatever it started.
+export function testCommand(command, { platform = here, env = process.env } = {}) {
+  if (isWindows(platform)) {
+    return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', '"' + command + '"'], options: { windowsVerbatimArguments: true } };
+  }
+  return { file: '/bin/sh', args: ['-c', command], options: { detached: true } };
+}
+
 // Ends a process that ignored a polite request. Resolves when the attempt was made (not when it's gone).
 export function forceStop(pid, { platform = here, run = execFile, kill = process.kill.bind(process), wait = 1500 } = {}) {
   if (isWindows(platform)) {

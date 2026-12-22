@@ -3,6 +3,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { verifyWorkspace } from '../workspaces.js';
+import { ownEdit } from '../orchestration/limits.js';
 import { executable } from './stdio.js';
 import { openClaude } from './claude-code/managed.js';
 import { openCodex } from './codex/managed.js';
@@ -14,12 +15,12 @@ const providers = new Map([
   ['antigravity', { program: 'agy', open: openAntigravity, prefix: 'antigravity-' }],
 ]);
 
-export function managedCapabilities(provider) {
+export function managedCapabilities(provider, access = 'read') {
   const supported = providers.has(provider);
   return {
     managed: supported, structured: supported, followUp: supported, interrupt: supported,
     approvalRequests: supported, resumeManaged: false, terminal: false,
-    workspaceWrites: false, nativeHelperControl: false,
+    workspaceWrites: supported && access === 'write', nativeHelperControl: false,
   };
 }
 
@@ -29,7 +30,7 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
   let closing = false;
   const home = data && path.join(data, 'antigravity');
 
-  async function prepare({ provider, projectId, workspaceId = null }) {
+  async function prepare({ provider, projectId, workspaceId = null, access = 'read' }) {
     const adapter = providers.get(provider);
     if (!adapter) throw new Error('Provider supports observation only.');
     const project = db.listProjects().find(p => p.id === projectId);
@@ -39,6 +40,9 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
     }
     const workspace = project.workspaces.find(w => w.id === workspaceId);
     if (workspaceId !== null && !workspace) throw new Error('Unknown project workspace.');
+    if (!['read', 'write'].includes(access) || (access === 'write' && workspace?.team !== 'agent')) {
+      throw new Error('Agents can only edit in a workspace BuildSpace made for them.');
+    }
     const cwd = workspace?.root ?? project.path;
     const initial = await stat(cwd, { bigint: true });
     if (!initial.isDirectory()) throw new Error('Project unavailable.');
@@ -74,7 +78,7 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
   }
 
   async function open(options) {
-    const { provider, projectId, workspaceId = null } = options;
+    const { provider, projectId, workspaceId = null, access = 'read' } = options;
     const { adapter, file, cwd, revalidate, scope } = await prepare(options);
     if (!file) throw new Error('Optional provider is unavailable.');
     const events = [];
@@ -85,7 +89,15 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
     const waiting = new Map();
     let latest = null;
     let model = null;
+    let session;
+    const permitted = new Set();
     function emit(event) {
+      // The approved plan covers edits in this agent's own folder. Everything
+      // else waits for the user.
+      if (event.type === 'permission' && access === 'write' && ownEdit(event, cwd)) {
+        session.decide(event.request, true);
+        event = { type: 'edit', paths: event.paths, action: event.action };
+      }
       if (event.type === 'disconnected') disconnected = true;
       if (event.type === 'model') model = event.model;
       if (event.type === 'permission') waiting.set(event.request, event);
@@ -100,7 +112,7 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
         try { listener(structuredClone(events.at(-1))); } catch { subscribers.delete(listener); }
       }
     }
-    const session = await adapter.open({ file, cwd, emit, connect, read, home });
+    session = await adapter.open({ file, cwd, emit, access, connect, read, home });
     try { await revalidate(); } catch (error) { session.close(); throw error; }
     const key = (adapter.prefix ?? '') + session.id;
     if (sessions.has(key) || disconnected) {
@@ -132,7 +144,9 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
           steps: events.filter(e => e.type === 'tool' || (e.type === 'item/completed' && e.item.type === 'commandExecution'))
             .map(e => ({ at: new Date(e.at).toISOString(), text: e.name ?? e.item.command, failed: e.item?.status === 'failed' })) };
       },
-      capabilities: managedCapabilities(provider),
+      capabilities: managedCapabilities(provider, access),
+      // Files outside the plan that the user allowed this agent to change.
+      permitted: () => [...permitted],
       get busy() { return busy; },
       get disconnected() { return disconnected; },
       pending: () => structuredClone([...waiting.values()]),
@@ -172,7 +186,9 @@ export function createManagedSessions(db, { resolve = executable, connect, read,
         if (!session.decide || disconnected) throw new Error('Approval unavailable.');
         await revalidate(true);
         if (closing) throw new Error('Conversation closing.');
+        const paths = waiting.get(request)?.paths;
         session.decide(request, allowed);
+        if (allowed) for (const file of paths ?? []) permitted.add(path.resolve(cwd, file));
         emit({ type: 'decision', request, allowed });
       },
       async interrupt() {

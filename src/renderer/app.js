@@ -98,6 +98,7 @@ const team = createTeamView({
     then();
   },
   browse: workspace => filesView.show(view.projectId, workspace ?? 'project'),
+  review: (...args) => workspaceView.review(...args),
 });
 
 // ---------- navigation ----------

@@ -292,7 +292,7 @@ export function orchestration(db, projectId, monitor) {
         const ids = new Map(c.proposal.tasks.map(t => [t.key, t.id]));
         for (const t of c.proposal.tasks) user.addTask({
           id: t.id, title: t.title, instructions: t.instructions, criteria: t.criteria,
-          assignee: c.bindings[t.worker] ?? t.worker, dependencies: t.dependsOn.map(k => ids.get(k)),
+          assignee: c.bindings[t.worker] ?? t.worker, dependencies: t.dependsOn.map(k => ids.get(k)), edits: t.edits === true,
         });
         available(agent(active().lead));
         exec("UPDATE orch_runs SET status='running',plan=?,updated=? WHERE id=?",
@@ -327,6 +327,8 @@ export function orchestration(db, projectId, monitor) {
       event('budget-extended', { run, detail: turns + ' turns, ' + minutes + ' minutes' });
     });
   }
+
+  const workRow = r => r && { ...r, files: r.files ? JSON.parse(r.files) : [], exam: r.exam ? JSON.parse(r.exam) : [], problem: r.problem ? JSON.parse(r.problem) : null };
 
   // Bind once in main. Command bodies never choose their actor. No provider
   // transport currently receives these methods.
@@ -368,7 +370,7 @@ export function orchestration(db, projectId, monitor) {
       event('dependency', { run, actor, task: id, detail: prerequisite });
     }
     return {
-      addTask({ id, title, description, instructions, criteria, priority = 0, assignee = null, dependencies = [] }) {
+      addTask({ id, title, description, instructions, criteria, priority = 0, assignee = null, dependencies = [], edits = false }) {
         return change(r => {
           planner(r);
           check(Number.isSafeInteger(priority) && Array.isArray(dependencies), 'Invalid task.');
@@ -379,6 +381,10 @@ export function orchestration(db, projectId, monitor) {
             optional(instructions), optional(criteria), priority, assignee, a?.workspace ?? null, Number(!actor && !!a), now, now);
           event('task-created', { run, actor, task: id });
           if (a) event('assigned', { run, actor, task: id, agent: a.id });
+          if (edits) {
+            check(!actor, 'Only an approved plan or the user can allow edits.');
+            exec('INSERT INTO orch_work(task,scope,run) VALUES(?,?,?)', id, scope, run);
+          }
           for (const p of dependencies) depend(id, p);
           return id;
         });
@@ -485,6 +491,17 @@ export function orchestration(db, projectId, monitor) {
       });
     }, coordination, checkpoint,
     reserveTurn: (run, epoch) => write(() => charge(run, epoch)),
+    // Autonomous mode only: the Sun approved this task, and main has checked
+    // the user's tests and combined the work. Never reachable from a reply.
+    pass(run, epoch, taskId, detail) {
+      write(() => {
+        check(preferences().policy === 'autonomous' && coordination(run)?.epoch === epoch && active()?.status === 'running', 'Automatic acceptance is off.');
+        const t = task(run, taskId), job = one('SELECT merged FROM orch_work WHERE task=?', taskId);
+        check(!t.reconcile && (!job || job.merged), 'This task needs a look first.');
+        commands(run, null, true).transition(taskId, 'completed');
+        event('auto-accepted', { run, task: taskId, agent: t.assignee, detail });
+      });
+    },
     extend, retire,
     clock(run, { spent, since }) {
       transaction(db, () => {
@@ -493,6 +510,49 @@ export function orchestration(db, projectId, monitor) {
           AND run IN (SELECT id FROM orch_runs WHERE scope=?)`, spent, since, run, scope);
       });
     },
+    // Files and Git. Only work.js calls these, never a provider reply.
+    workspaces: () => scope ? all('SELECT * FROM orch_workspaces WHERE scope=?', scope) : [],
+    addWorkspace: (id, run, kind) => write(() => {
+      check(run === null || one('SELECT 1 FROM orch_runs WHERE id=? AND scope=?', run, scope), 'Unknown run.');
+      exec('INSERT INTO orch_workspaces(id,scope,run,kind) VALUES(?,?,?,?)', id, scope, run, kind);
+      event('workspace-' + kind, { run, detail: id });
+    }),
+    holds: (id, taskId) => write(() => exec('UPDATE orch_workspaces SET task=? WHERE id=? AND scope=?', taskId, id, scope)),
+    claimWorkspace: (id, agentId) => write(() => exec("UPDATE orch_workspaces SET agent=? WHERE id=? AND scope=? AND kind='agent'", agent(agentId).id, id, scope)),
+    work: taskId => workRow(one('SELECT * FROM orch_work WHERE task=? AND scope=?', taskId, scope)),
+    saveWork(taskId, patch) {
+      transaction(db, () => {
+        verify();
+        for (const [name, value] of Object.entries(patch)) {
+          check(['workspace', 'start', 'saved', 'result', 'files', 'exam', 'merged', 'problem'].includes(name), 'Unknown field.');
+          exec('UPDATE orch_work SET ' + name + '=? WHERE task=? AND scope=?', value && typeof value === 'object' ? JSON.stringify(value) : value, taskId, scope);
+        }
+        if (patch.result) event('work-saved', { run: active()?.id, task: taskId, detail: patch.result });
+        if (patch.merged) event('work-combined', { run: active()?.id, task: taskId, detail: patch.merged });
+      });
+    },
+    note(type, detail) { transaction(db, () => { verify(); event(type, { run: active()?.id, ...detail }); }); },
+    tests: () => (scope && one('SELECT mode,commands,minutes FROM orch_tests WHERE scope=?', scope)) || { mode: 'unset', commands: '', minutes: 10 },
+    // Only the user's own form reaches this.
+    setTests({ mode, commands = '', minutes = 10 }) {
+      transaction(db, () => {
+        verify();
+        check(scope && ['run', 'none'].includes(mode) && typeof commands === 'string' && commands.length <= 4000 && !commands.includes('\0') &&
+          (mode === 'none' || commands.trim()) && Number.isSafeInteger(minutes) && minutes >= 1 && minutes <= 120, 'Enter the test commands and a time limit.');
+        exec(`INSERT INTO orch_tests(scope,mode,commands,minutes) VALUES(?,?,?,?)
+          ON CONFLICT(scope) DO UPDATE SET mode=excluded.mode,commands=excluded.commands,minutes=excluded.minutes`, scope, mode, commands.trim(), minutes);
+        event('tests-changed', { detail: mode === 'none' ? 'No tests' : commands.trim().slice(0, 500) });
+      });
+    },
+    addCheck({ run, task: taskId = null, workspace, commit, commands, status, output, duration }) {
+      transaction(db, () => {
+        verify();
+        exec('INSERT INTO orch_checks(scope,run,task,workspace,commit_id,commands,status,output,duration,created) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          scope, run, taskId, workspace, commit, commands, status, output, duration, Date.now());
+        event('tests-' + status, { run, task: taskId, detail: commit });
+      });
+    },
+    checkFor: commit => scope && commit ? one('SELECT * FROM orch_checks WHERE scope=? AND commit_id=? ORDER BY seq DESC LIMIT 1', scope, commit) : null,
     // The permission inbox. Recording a request grants nothing, and only the
     // user's own click reaches the provider with an answer.
     requested(id, { request, action, canAccept, ...detail }) {
@@ -543,20 +603,21 @@ export function orchestration(db, projectId, monitor) {
         event('notifications', { detail: value });
       });
     },
-    communication(run, managed, context = {}, clock = null) {
+    communication(run, managed, context = {}, clock = null, work = null) {
       check(verify() === 'orchestrated' && active()?.id === key(run), 'No active orchestration.');
       const revision = preferences().revision;
       const epoch = coordination(run)?.epoch;
       return createCommunication({
         scope, projectId, write, one, exec, agent, task, available, event,
-        projectName: project.name, policy: preferences().policy, context, clock,
+        projectName: project.name, policy: preferences().policy, context, clock, work,
+        job: id => workRow(one('SELECT * FROM orch_work WHERE task=? AND scope=?', id, scope)),
         charge: () => { if (epoch != null) charge(run, epoch); },
         prerequisites: id => all(`SELECT p.title,p.summary FROM orch_tasks p JOIN orch_dependencies d
           ON d.prerequisite=p.id WHERE d.task=? AND p.run=? AND p.status='completed'`, id, run),
         active: () => preferences().revision === revision && coordination(run)?.epoch === epoch ? active() : null,
         revise(taskId) {
           commands(run, null, true).transition(taskId, 'working');
-          exec("UPDATE orch_coordination SET phase='waiting',report=NULL WHERE run=?", run);
+          exec("UPDATE orch_coordination SET phase=CASE phase WHEN 'review' THEN 'waiting' ELSE phase END,report=NULL WHERE run=?", run);
         },
         transition: (id, actor, ...args) => commands(id, actor, true).transition(...args),
         ongoing: active,
@@ -611,7 +672,7 @@ export function orchestration(db, projectId, monitor) {
       return {
         agents: all('SELECT * FROM orch_agents WHERE scope=? AND retired IS NULL ORDER BY rowid', scope),
         runs: all('SELECT * FROM orch_runs WHERE scope=? AND id=?', scope, run),
-        tasks: rows('tasks'), messages: rows('messages'), events: rows('events', 'seq'),
+        tasks: rows('tasks'), messages: rows('messages'), events: rows('events', 'seq'), work: rows('work').map(workRow),
         dependencies: all('SELECT * FROM orch_dependencies WHERE run=?', run),
         dispatch: all('SELECT d.* FROM orch_dispatch d JOIN orch_messages m ON m.id=d.message WHERE m.run=? AND m.scope=? ORDER BY m.rowid', run, scope),
       };
@@ -626,6 +687,8 @@ export function orchestration(db, projectId, monitor) {
           WHERE m.scope=? ORDER BY m.rowid`, scope) : [],
         messages: rows('messages'), events: rows('events', 'seq'),
         requests: rows('requests').map(r => ({ ...r, detail: JSON.parse(r.detail) })),
+        work: rows('work').map(workRow), checks: rows('checks', 'seq').map(c => ({ ...c, output: c.output.slice(-4000) })), spaces: rows('workspaces'),
+        tests: (scope && one('SELECT mode,commands,minutes FROM orch_tests WHERE scope=?', scope)) || { mode: 'unset', commands: '', minutes: 10 },
       };
     },
   };

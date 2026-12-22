@@ -15,6 +15,8 @@ export const settings = {
   allowNonWorkspaceAccess: false,
   permissions: { deny: ['write_file(*)', 'command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)'] },
 };
+// In its own workspace each edit still asks, and BuildSpace answers for that folder only.
+export const writeSettings = { ...settings, permissions: { ask: settings.permissions.deny } };
 
 export async function prepareHome(home, content = settings) {
   if (!home) throw new Error('Antigravity settings folder unavailable.');
@@ -54,12 +56,13 @@ export function requestedAction(p) {
     detail: JSON.stringify(input).slice(0, 8000) };
 }
 
-export async function openAntigravity({ file, cwd, emit, home, connect = stdio, inspect = false, read = readCli }) {
+export async function openAntigravity({ file, cwd, emit, home: base, access = 'read', connect = stdio, inspect = false, read = readCli }) {
   // Antigravity runs a project's own hooks outside its sandbox.
   if (await fs.stat(path.join(cwd, '.agents', 'hooks.json')).then(() => true, () => false)) {
     throw new Error('This project has its own Antigravity hooks (.agents/hooks.json). They would run outside the limits BuildSpace sets.');
   }
-  await prepareHome(home);
+  const home = base && path.join(base, access);
+  await prepareHome(home, access === 'write' ? writeSettings : settings);
   if (!googleLogin(await read(file, ['login', '--status'], home))) throw new Error('Antigravity Google sign-in unverified.');
   const pending = new Map();
   const approvals = new Map();

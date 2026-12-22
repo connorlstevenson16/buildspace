@@ -4,6 +4,9 @@ import { stdio } from '../stdio.js';
 
 const args = ['app-server', '--stdio', '-c', 'forced_login_method="chatgpt"', '-c', 'analytics.enabled=false',
   '-c', 'features.hooks=false', '-c', 'features.multi_agent=false'];
+// Writing is limited to the one folder, without network or shared temp folders.
+const writing = ['network_access=false', 'exclude_tmpdir_env_var=true', 'exclude_slash_tmp=true', 'writable_roots=[]']
+  .flatMap(value => ['-c', 'sandbox_workspace_write.' + value]);
 const manual = { approvalPolicy: 'untrusted', approvalsReviewer: 'user' };
 
 export function includedUsage(account, usage) {
@@ -14,11 +17,17 @@ export function includedUsage(account, usage) {
     && [bucket.primary, bucket.secondary].every(w => !w || (Number.isFinite(w.usedPercent) && w.usedPercent < 100));
 }
 
-export function checkedThread(r, cwd) {
+function limited(sandbox, cwd, access) {
+  if (sandbox?.networkAccess !== false) return false;
+  return access === 'read' ? sandbox.type === 'readOnly' : sandbox.type === 'workspaceWrite' && sandbox.excludeTmpdirEnvVar === true &&
+    sandbox.excludeSlashTmp === true && (sandbox.writableRoots ?? []).every(root => path.relative(cwd, root) === '');
+}
+
+export function checkedThread(r, cwd, access = 'read') {
   if (typeof r?.thread?.id !== 'string' || !r.thread.id || r.modelProvider !== 'openai'
       || typeof r.cwd !== 'string' || path.relative(cwd, r.cwd) !== ''
       || r.approvalPolicy !== manual.approvalPolicy || r.approvalsReviewer !== manual.approvalsReviewer
-      || r.sandbox?.type !== 'readOnly' || r.sandbox.networkAccess !== false) {
+      || !limited(r.sandbox, cwd, access)) {
     throw new Error('Codex did not confirm the requested directory, provider and manual sandbox policy.');
   }
   return r.thread.id;
@@ -36,7 +45,7 @@ export function codexActivity(item) {
   return null;
 }
 
-export async function openCodex({ file, cwd, emit, connect = stdio, inspect = false }) {
+export async function openCodex({ file, cwd, emit, access = 'read', connect = stdio, inspect = false }) {
   const pending = new Map();
   const approvals = new Map();
   let sequence = 0;
@@ -44,7 +53,8 @@ export async function openCodex({ file, cwd, emit, connect = stdio, inspect = fa
   let active;
   let closed = false;
   let interrupting = false;
-  const pipe = connect(file, args, cwd, receive, () => {
+  const changes = new Map();
+  const pipe = connect(file, access === 'write' ? [...args, ...writing] : args, cwd, receive, () => {
     closed = true;
     for (const waiter of pending.values()) waiter.reject(new Error('Codex disconnected.'));
     pending.clear();
@@ -88,11 +98,14 @@ export async function openCodex({ file, cwd, emit, connect = stdio, inspect = fa
           ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
         const request = randomUUID();
         if ([...approvals.values()].some(a => a.id === id)) return;
-        const canAccept = method === 'item/commandExecution/requestApproval' && typeof p.command === 'string'
+        const files = changes.get(p.itemId);
+        const canAccept = method === 'item/fileChange/requestApproval' ? access === 'write' && !p.grantRoot && !!files?.length :
+          typeof p.command === 'string'
           && !!p.command && !p.networkApprovalContext && !p.additionalPermissions && p.cwd === cwd
           && (!p.availableDecisions || p.availableDecisions.includes('accept'));
         approvals.set(request, { id, canAccept, item: p.itemId });
-        emit({ type: 'permission', request, canAccept, action: method.includes('fileChange') ? 'edit' : 'command', command: p.command, reason: p.reason, cwd: p.cwd, item: p.itemId });
+        emit({ type: 'permission', request, canAccept, action: method.includes('fileChange') ? 'edit' : 'command', paths: files,
+          command: p.command ?? (files ? 'Change ' + files.join(', ') : undefined), reason: p.reason, cwd: p.cwd, item: p.itemId });
       } else {
         pipe.write({ id, error: { code: -32601, message: 'Unsupported or unrelated request' } });
         emit({ type: 'unsupported-request' });
@@ -110,11 +123,14 @@ export async function openCodex({ file, cwd, emit, connect = stdio, inspect = fa
       interrupting = false;
       active = null;
       approvals.clear();
+      changes.clear();
       const status = p.turn.status;
       turn.resolve({ turnId: turn.id, status: ['completed', 'interrupted', 'failed'].includes(status) ? status : 'unknown',
         text: turn.answer, error: status === 'failed' ? 'Codex turn failed.' : null });
     } else if (p.turnId === active.id && ['item/started', 'item/completed'].includes(method)) {
       const item = codexActivity(p.item);
+      if (p.item?.type === 'fileChange' && Array.isArray(p.item.changes)) changes.set(p.item.id,
+        p.item.changes.flatMap(c => [c?.path, c?.kind?.move_path]).filter(f => typeof f === 'string'));
       if (method === 'item/completed') {
         for (const [key, a] of approvals) if (a.item === p.item?.id) resolved(key);
         if (item?.type === 'agentMessage' && item.phase !== 'commentary') active.answer = item.text;
@@ -137,8 +153,8 @@ export async function openCodex({ file, cwd, emit, connect = stdio, inspect = fa
     pipe.write({ method: 'initialized' });
     await checkUsage();
     if (inspect) { pipe.close(); return; }
-    const r = await call('thread/start', { cwd, modelProvider: 'openai', ...manual, sandbox: 'read-only' });
-    threadId = checkedThread(r, cwd);
+    const r = await call('thread/start', { cwd, modelProvider: 'openai', ...manual, sandbox: access === 'write' ? 'workspace-write' : 'read-only' });
+    threadId = checkedThread(r, cwd, access);
     return {
       id: threadId, model: r.model,
       async send(prompt, revalidate, beforeWrite) {

@@ -46,6 +46,12 @@ export function createCommunication(context, run, managed) {
       view.key === a.session_key && !view.disconnected, 'Owned session unavailable.');
     return view;
   }
+  // A task that changes files needs an agent with a workspace of its own.
+  function editable(taskId, view) {
+    const edits = !!context.job(taskId);
+    check(!edits || (context.work && view.capabilities?.workspaceWrites), 'This agent cannot edit files. Choose one with its own workspace.');
+    return edits;
+  }
   function eligible(t) {
     check(!t.finished && !t.reconcile && t.assignee, 'Task needs reconciliation or is closed.');
     check(!one(`SELECT 1 FROM orch_dependencies d JOIN orch_tasks p ON p.id=d.prerequisite
@@ -98,15 +104,18 @@ export function createCommunication(context, run, managed) {
       return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'answer', content, replyTo: last.id });
     });
   }
-  function revise(taskId, content) {
+  // From the user, from the Sun's own review, or a correction from BuildSpace
+  // because the tests failed or the work clashed.
+  function revise(taskId, content, { from = null, type = 'revision' } = {}) {
     return write(() => {
+      check(['revision', 'correction'].includes(type) && (from === null || from === active()?.lead), 'Invalid revision.');
       running();
       const t = task(run, taskId);
       const worker = eligible(t);
       const last = one(`SELECT m.id,d.stage FROM orch_messages m JOIN orch_dispatch d ON d.message=m.id
         WHERE m.task=? ORDER BY m.rowid DESC LIMIT 1`, t.id);
       check(t.status === 'review' && last?.stage === 'inbox', 'Wait for the current review.');
-      return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'revision', content, replyTo: last.id });
+      return queue({ sender: from, recipient: worker.id, task: t.id, stage: 'work', type, content, replyTo: last.id });
     });
   }
   // Human-selected next attempt after an acknowledged blocker, or after a
@@ -123,7 +132,7 @@ export function createCommunication(context, run, managed) {
       const lost = ['failed', 'uncertain'].includes(last?.status) && ['delegate', 'work'].includes(last.stage);
       check((t.status === 'blocked' || (lost && t.status === 'pending')) && (lost || previous.id !== worker.id) &&
         worker.parent && !worker.manual && !previous.manual, 'No replaceable blocked assignment.');
-      channel(worker);
+      editable(taskId, channel(worker));
       check(lost || last?.stage === 'inbox', 'Wait for the blocker report.');
       exec(`UPDATE orch_tasks SET assignee=?,workspace=?,user_assigned=1,retries=retries+1,updated=?
         WHERE id=?`, worker.id, worker.workspace, Date.now(), taskId);
@@ -171,8 +180,8 @@ export function createCommunication(context, run, managed) {
       if (m.stage === 'delegate') check(worker.id === m.destination && worker.parent === m.recipient &&
         (t.status === 'pending' || (m.type === 'reassignment-request' && t.status === 'blocked')), 'Assignment changed.');
       if (m.stage === 'work') check(worker.id === m.recipient && (worker.parent === m.sender ||
-        (m.sender === r.lead && m.type === 'answer') || (m.sender === null && ['answer', 'revision'].includes(m.type))) &&
-        (status === 'sent' ? t.status === 'working' : m.type === 'revision' ? t.status === 'review' : ['pending', 'working', 'blocked'].includes(t.status)), 'Assignment changed.');
+        (m.sender === r.lead && ['answer', 'revision'].includes(m.type)) || (m.sender === null && ['answer', 'revision', 'correction'].includes(m.type))) &&
+        (status === 'sent' ? t.status === 'working' : ['revision', 'correction'].includes(m.type) ? t.status === 'review' : ['pending', 'working', 'blocked'].includes(t.status)), 'Assignment changed.');
     }
     return { view: channel(agent(m.recipient)), t, r };
   }
@@ -233,32 +242,54 @@ export function createCommunication(context, run, managed) {
     try {
       const { view, t, r } = write(() => validate(read(id), 'reserved'));
       const recipient = agent(m.recipient);
+      const edits = m.stage === 'work' && editable(t.id, view);
+      const guarded = context.work && view.capabilities?.workspaceWrites;
+      if (guarded) await context.work.before(projectId, run, edits ? t : null, recipient);
+      const job = t && context.job(t.id);
       const header = briefing(recipient, recipient.parent ? agent(recipient.parent) : null, context.policy,
-        context.projectName, m.task ? context.context : {});
-      const prompt = header + '\n' + messagePrompt(m.stage, {
+        context.projectName, m.task ? context.context : {}, edits);
+      const data = {
         prerequisites: t ? context.prerequisites(t.id).map(p => ({ title: p.title, summary: p.summary?.slice(0, 1500) })) : undefined,
         kind: m.type, content: m.content, role: agent(m.recipient).role,
-        from: m.sender ? agent(m.sender).role : 'local user',
+        from: m.sender ? agent(m.sender).role : m.type === 'correction' ? 'BuildSpace checks' : 'local user',
         submission: t && m.stage === 'report' && m.sender !== t.assignee ? t.summary : undefined,
         to: m.destination ? agent(m.destination).role : undefined,
         objective: m.stage === 'delegate' && r.lead === m.recipient ? r.objective : undefined,
         task: t ? { title: t.title, instructions: t.instructions, criteria: t.criteria, description: m.stage === 'work' ? t.description : undefined } : undefined,
-      });
+        clash: edits && job.problem?.files?.length ? job.problem.files.slice(0, 50) : undefined,
+      };
+      const compose = () => header + '\n' + messagePrompt(m.stage, data, { edits });
+      if (job?.result && context.work && ['report', 'peer'].includes(m.stage)) {
+        data.evidence = await context.work.evidence(projectId, t.id, 31000 - compose().length);
+      }
+      const prompt = compose();
       // This synchronous guard runs at the actual pipe write, after async
       // billing and workspace checks. Takeover during either invalidates it.
       context.clock?.begin(run, m.recipient);
-      const result = await view.send(prompt, () => write(() => {
-        const checked = validate(read(id), 'reserved');
-        check(checked.view === view, 'Provider channel changed.');
-        if (m.type === 'revision') context.revise(m.task);
-        else if (m.stage === 'work' && checked.t.status !== 'working') transition(run, agent(m.recipient), m.task, 'working');
-        context.charge();
-        mark(m, 'sent');
-      })).finally(() => context.clock?.end(run, m.recipient));
+      let sent = false, result;
+      try {
+        result = await view.send(prompt, () => write(() => {
+          const checked = validate(read(id), 'reserved');
+          check(checked.view === view, 'Provider channel changed.');
+          if (['revision', 'correction'].includes(m.type)) context.revise(m.task);
+          else if (m.stage === 'work' && checked.t.status !== 'working') transition(run, agent(m.recipient), m.task, 'working');
+          context.charge();
+          mark(m, 'sent');
+          sent = true;
+        }));
+      } finally {
+        context.clock?.end(run, m.recipient);
+        // Even a failed or interrupted turn may have changed files.
+        if (guarded && sent) await context.work.inspect(projectId, recipient, view);
+      }
       check(typeof result.turnId === 'string' && result.turnId.length <= 256 && result.turnId.length, 'Missing turn receipt.');
       turn = result.turnId;
       check(result.status === 'completed', 'Provider did not complete.');
-      const reply = messageReply(m.stage, result.text);
+      let reply = messageReply(m.stage, result.text);
+      if (edits && ['completion', 'review-request'].includes(reply.type)) {
+        const open = await context.work.finish(projectId, run, t, recipient);
+        if (open) reply = { type: 'blocker', content: 'BuildSpace check: ' + open + '\n' + reply.content };
+      }
       return settle(() => {
         const checked = validate(read(id), 'sent');
         check(checked.view === view, 'Provider channel changed.');

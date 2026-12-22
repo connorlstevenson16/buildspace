@@ -2,21 +2,21 @@ import { readFileSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { readFile } from '../files.js';
 
-const templates = new Map(['sun', 'planet', 'moon', 'communication', 'review', 'advice'].map(name =>
+const templates = new Map(['sun', 'planet', 'moon', 'communication', 'workspace', 'review', 'advice'].map(name =>
   [name, readFileSync(new URL('./instructions/' + name + '.md', import.meta.url), 'utf8').trim()]));
 
-export function briefing(agent, parent, policy, project, context = {}) {
+export function briefing(agent, parent, policy, project, context = {}, edits = false) {
   const role = templates.get(agent.kind);
   if (!role || (agent.kind !== 'sun' && agent.parent !== parent?.id)) throw new Error('Missing agent identity.');
-  return [templates.get('communication'), role, JSON.stringify({
+  return [templates.get(edits ? 'workspace' : 'communication'), role, JSON.stringify({
     project, policy, identity: { id: agent.id, kind: agent.kind, name: agent.name, role: agent.role,
       provider: agent.provider, model: agent.model, workspace: agent.workspace },
     reportsTo: parent ? { id: parent.id, name: parent.name, kind: parent.kind } : 'user', context,
   })].join('\n');
 }
 
-export function reviewPrompt(header, objective, reports) {
-  return [header, templates.get('review'), JSON.stringify({ objective, reports })].join('\n');
+export function reviewPrompt(header, objective, reports, combined) {
+  return [header, templates.get('review'), JSON.stringify({ objective, reports, combined })].join('\n');
 }
 
 export function advicePrompt(header, request) {

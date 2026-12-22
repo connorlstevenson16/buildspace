@@ -1,6 +1,7 @@
 import { coordinate } from './orchestration/coordinator.js';
 import { briefing, advicePrompt } from './orchestration/briefing.js';
 import { createClock } from './orchestration/clock.js';
+import { createWork } from './orchestration/work.js';
 import { timeLeft } from '../shared/budget.js';
 import { allowedProviders } from '../shared/providers.js';
 import { randomUUID } from 'node:crypto';
@@ -9,11 +10,12 @@ function requireState(ok, message = 'Project changed. Refresh and try again.') {
   if (!ok) throw new Error(message);
 }
 
-export function createTeamController({ db, managed, monitor, changed }) {
+export function createTeamController({ db, managed, monitor, changed, locks, notify = () => {}, test }) {
   const starting = new Set();
   const running = new Set();
   const contexts = new Map();
   const apiFor = id => db.orchestration(id, monitor);
+  const work = createWork({ db, apiFor, locks, notify, test });
   const clocks = new Map();
   function clockFor(id) {
     if (!clocks.has(id)) clocks.set(id, createClock({
@@ -32,6 +34,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
       if (!agent.connected) continue;
       agent.busy = view.busy;
       agent.model = view.model ?? agent.model;
+      agent.canEdit = view.capabilities?.workspaceWrites === true;
       agent.requests = view.pending();
       if (selected === agent.id) agent.conversation = view.snapshot().events;
     }
@@ -74,6 +77,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
         }
         owner.runState(current.id, stop ? 'cancelled' : 'paused');
         if (stop) contexts.delete(current.id);
+        if (stop) work.stopTests(project.id);
         if (stop) for (const member of snapshot.agents) {
           if (member.manual || member.retired || member.native) continue;
           const channel = managed.find(project.id, member.session_key);
@@ -88,17 +92,23 @@ export function createTeamController({ db, managed, monitor, changed }) {
     switch (input.action) {
       case 'mode': return api.changePolicy(input.policy, input.revision, input.confirmed);
       case 'notifications': return api.notifications(input.value);
+      case 'tests': confirmed(); return api.setTests(input);
       case 'take': return api.control(input.agent, true);
       case 'release': return api.control(input.agent, false, input.text);
       case 'send':
         confirmed();
         take('Direct user message');
         api.userEvent(agent.id, 'direct');
-        await view.sendDirect(input.text, () => {
+        // Your own instructions to an agent that edits get the same check after.
+        const guarded = view.capabilities?.workspaceWrites;
+        let sent = false;
+        if (guarded) await work.before(id, null, null, agent);
+        try { await view.sendDirect(input.text, () => {
           const current = api.snapshot().agents.find(a => a.id === agent.id);
           requireState(current?.manual && !current.retired &&
             current.generation === agent.generation + (agent.manual ? 0 : 1));
-        });
+          sent = true;
+        }); } finally { if (guarded && sent) await work.inspect(id, agent, view); }
         return;
       case 'interrupt':
         confirmed();
@@ -134,7 +144,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
       confirmed();
       const lead = team.find(a => a.id === (run?.lead ?? input.agent));
       return coordinate({ api, managed, project: db.listProjects().find(p => p.id === id), input, lead,
-        view: lead && managed.find(id, lead.session_key), changed, running, contexts, clock: clockFor(id),
+        view: lead && managed.find(id, lead.session_key), changed, running, contexts, clock: clockFor(id), work, notify,
         create: (worker, runId, validate) => act(id, { ...worker, run: runId, action: 'create',
           confirmed: true, revision: prefs.revision }, validate),
       });
@@ -174,11 +184,16 @@ export function createTeamController({ db, managed, monitor, changed }) {
           managed.find(id, parent.session_key)?.disconnected === false && (kind !== 'moon' || parent.kind === 'planet'), 'Choose an available parent.');
         requireState([input.name, input.role].every(s => typeof s === 'string' && s.trim() && s.length <= 120),
           'Enter a name and role.');
+        requireState(input.edits !== true || kind !== 'sun', 'The Sun plans and reviews. The agents below it edit.');
         starting.add(id);
         changed(id);
-        let chat;
+        let chat, space;
         try {
-          chat = await managed.open({ provider: input.provider, projectId: id, workspaceId: input.workspace ?? null });
+          if (input.edits === true) {
+            await work.ready(id);
+            space = await work.open(id, run?.id ?? null, input.name);
+          }
+          chat = await managed.open({ provider: input.provider, projectId: id, workspaceId: space?.id ?? input.workspace ?? null, access: space ? 'write' : 'read' });
           await monitor.poll();
           guard?.();
           requireState(api.preferences().revision === prefs.revision);
@@ -186,6 +201,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
             !a.manual && a.generation === parent.generation));
           const key = api.enroll({ kind, parent: parent?.id ?? null, sessionKey: chat.key,
             name: input.name, role: input.role, model: chat.model });
+          if (space) api.claimWorkspace(space.id, key);
           chat.observe(e => {
             const current = api.snapshot().runs.find(r => !r.finished)?.id;
             if (current) clockFor(id).waiting(current, key, chat.pending().length > 0);
@@ -199,6 +215,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
           return key;
         } catch (error) {
           chat?.close();
+          if (space) await work.drop(id, space);
           throw error;
         } finally { starting.delete(id); }
       }
@@ -207,6 +224,9 @@ export function createTeamController({ db, managed, monitor, changed }) {
         requireState(!starting.has(id) && !team.some(a => managed.find(id, a.session_key)?.busy), 'Finish active turns first.');
         api.retireTeam();
         for (const a of team) managed.find(id, a.session_key)?.close();
+        // Give closed sessions a moment to let go of their folders.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        await work.tidy(id);
         return;
       case 'objective': {
         confirmed();
@@ -231,28 +251,34 @@ export function createTeamController({ db, managed, monitor, changed }) {
     switch (input.action) {
       case 'task':
         requireState(agent?.parent && !agent.native && view && !view.disconnected, 'Choose a connected worker.');
+        requireState(input.edits !== true || view.capabilities?.workspaceWrites, 'This agent cannot edit files. Choose one with its own workspace.');
         return user.addTask({ id: randomUUID(), title: input.title, instructions: input.text,
           criteria: input.criteria || null, description: input.description || null, assignee: input.agent,
-          dependencies: input.dependencies ?? [] });
+          dependencies: input.dependencies ?? [], edits: input.edits === true });
       case 'assign':
         requireState(agent?.parent && !agent.native && view && !view.disconnected && !task?.reconcile);
+        requireState(!data.work.some(w => w.task === task?.id) || view.capabilities?.workspaceWrites, 'This agent cannot edit files. Choose one with its own workspace.');
         return user.assign(input.task, input.agent);
       case 'priority': return user.priority(input.task, input.priority);
       case 'cancelTask': confirmed(); return user.transition(input.task, 'cancelled');
-      case 'accept':
+      case 'accept': {
         confirmed();
-        requireState(task && !task.reconcile, 'Reconcile before accepting.');
+        requireState(task && task.status === 'review' && !task.reconcile, 'Reconcile before accepting.');
+        // Only accepted work joins the team's result.
+        const combined = await work.accept(id, run.id, task.id);
+        requireState(combined.ok, combined.reason);
         return user.transition(input.task, 'completed', input.text);
+      }
       case 'reconcile': return api.reconcile(run.id, input.task, input.text);
       case 'pause': return api.runState(run.id, 'paused');
-      case 'cancel': confirmed(); contexts.delete(run.id); return api.runState(run.id, 'cancelled');
+      case 'cancel': confirmed(); contexts.delete(run.id); work.stopTests(id); return api.runState(run.id, 'cancelled');
       case 'finish': confirmed(); api.runState(run.id, 'completed', input.text); contexts.delete(run.id); return;
       case 'resume': confirmed(); return api.runState(run.id, 'running', input.text);
       case 'ack': return api.communication(run.id, managed).acknowledge(input.message);
     }
     confirmed();
     if (cycle) requireState(cycle.used < cycle.limits.turns && timeLeft(cycle) > 0, 'Execution budget exhausted. Extend it to continue.');
-    const broker = api.communication(run.id, managed, contexts.get(run.id), clockFor(id));
+    const broker = api.communication(run.id, managed, contexts.get(run.id), clockFor(id), work);
     let message;
     switch (input.action) {
       case 'delegate':
@@ -272,7 +298,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
   }
 
   return {
-    read,
+    read, work, busy: id => running.has(id),
     async act(id, input) {
       try { return await act(id, input); }
       finally { changed(id); }

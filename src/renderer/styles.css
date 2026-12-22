@@ -695,3 +695,5 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .workspace-diff { max-height: 30vh; overflow: auto; padding: 12px; border-radius: 10px; background: var(--bg); font: 12px/1.55 Consolas, monospace; }
 .workspace-diff .added { color: #86efac; }
 .workspace-diff .removed { color: #fda4af; }
+.workspace-agents { margin-top: 10px; }
+.workspace-agents summary { color: var(--text-2); font-size: 12px; cursor: pointer; }

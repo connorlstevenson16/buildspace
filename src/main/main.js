@@ -1,4 +1,5 @@
 import { createTeamController } from './team.js';
+import { createLocks } from './locks.js';
 import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace } from './workspaces.js';
 import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
@@ -88,6 +89,7 @@ let monitor = null;
 let db = null;
 let terminals = null;
 let finisher = null;
+let teams = null;
 let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
 let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
 // Claude Code sessions can be started, stopped and merged; Codex and Antigravity sessions are
@@ -284,7 +286,8 @@ const projectById = (id) => db.listProjects().find((p) => p.id === Number(id)) ?
 const errText = (err) => String(err?.message ?? err);
 
 function registerIpc() {
-  const teams = createTeamController({ db, monitor, managed: adapter.managed,
+  const locks = createLocks();
+  teams = createTeamController({ db, monitor, managed: adapter.managed, locks, notify: teamAlert,
     changed: id => send('team:changed', id) });
   for (const method of ['read', 'act']) {
     ipcMain.handle('team:' + method, (event, id, input) => {
@@ -387,20 +390,17 @@ function registerIpc() {
     return { ok: true };
   });
 
-  const working = new Set();
   const busyError = 'Another workspace operation is in progress. Try again in a moment.';
   function workspaceHandler(channel, fn) {
     ipcMain.handle(channel, async (_event, projectId, ...args) => {
       const p = projectById(projectId);
       if (!p) return { ok: false, error: 'Unknown project.' };
-      if (working.has(p.id)) return { ok: false, error: busyError };
-      working.add(p.id);
+      if (locks.busy(p.id)) return { ok: false, error: busyError };
       try {
-        return { ok: true, ...await fn(p, ...args) };
+        return { ok: true, ...await locks.run(p.id, () => fn(p, ...args)) };
       } catch (err) {
         return { ok: false, error: errText(err) };
       } finally {
-        working.delete(p.id);
         await monitor.refresh();
       }
     });
@@ -414,10 +414,14 @@ function registerIpc() {
   workspaceHandler('workspace:review', async (p, id) => {
     const w = owned(p, id);
     const report = await reviewWorkspace(p, w);
-    return { ...report, busy: workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles) };
+    // Results belong to one exact commit, so later edits make them out of date.
+    const tests = w.team ? db.orchestration(p.id).checkFor(report.tip) : null;
+    return { ...report, tests: tests && { status: tests.status, output: tests.output.slice(-4000), stale: report.uncommitted.length > 0 },
+      busy: workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles) };
   });
   workspaceHandler('workspace:finish', async (p, id, options) => {
     const w = owned(p, id);
+    if (w.team === 'combined' && locks.busy('combine:' + p.id)) throw new Error('The team is adding work to this workspace. Try again when its tests are done.');
     return finishWorkspace(db, p, w, options, async () => {
       const sessions = await adapter.list();
       if (projectById(p.id)?.path !== p.path) throw new Error('Project changed.');
@@ -476,7 +480,7 @@ function registerIpc() {
   ipcMain.handle('files:write', async (_e, projectId, sourceId, rel, text, expected, force) => {
     const src = fileRoot(projectId, sourceId);
     if (!src) return { ok: false, error: 'That copy of the project is gone.' };
-    if (working.has(Number(projectId))) return { ok: false, error: busyError };
+    if (locks.busy(Number(projectId))) return { ok: false, error: busyError };
     const seen = expected && Number.isFinite(expected.size) && Number.isFinite(expected.mtimeMs) ? { size: expected.size, mtimeMs: expected.mtimeMs } : null;
     return files.writeFile(src.root, String(rel ?? ''), text, seen, { force: force === true });
   });
@@ -517,7 +521,7 @@ function registerIpc() {
     try {
       const w = workspaceId == null ? null : owned(project, workspaceId);
       if (w) await verifyWorkspace(project, w);
-      if (working.has(project.id)) return { ok: false, error: busyError };
+      if (locks.busy(project.id)) return { ok: false, error: busyError };
       const spec = { file: sh.file, args: sh.args, cwd: w?.root ?? project.path, env: sh.env };
       return { ok: true, termId: terminals.open(spec, { label: `shell ${project.name}`, kind: 'shell' }) };
     } catch (err) {
@@ -633,7 +637,7 @@ function registerIpc() {
       const w = workspaceFor(found.session.cwd, found.project);
       if (w) await verifyWorkspace(found.project, w);
       return await openSession(key, { monitor: lookup, terminals, adapter,
-        folderExists: dir => !working.has(found.project.id) && existsSync(dir) });
+        folderExists: dir => !locks.busy(found.project.id) && existsSync(dir) });
     } catch (err) {
       return { ok: false, error: errText(err) };
     }
@@ -826,18 +830,41 @@ app.whenReady().then(() => {
 
 // ---- Desktop alerts: only for real changes, only when you're not already looking at the app ----
 let lastStates = null;
+const windowFocused = () => Boolean(win?.isFocused()) && !devEnv('BUDDY_ALERT_WHEN_FOCUSED'); // dev switch for testing
+function showAlert({ title, body }, key, prefs) {
+  const n = new Notification({ title, body: body.slice(0, 300), silent: !prefs['alerts.sound'], icon: ICON });
+  n.on('click', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    send('focus-session', key);
+  });
+  n.show();
+  cleanStrayShortcutSoon();
+  win?.flashFrame(true);
+  log(`alert: ${title}`);
+}
+// A team's own news: work that passed, needs you or was paused.
+function teamAlert({ project, kind, key, title, body }) {
+  const prefs = readSettings(db);
+  if (db.orchestration(project).preferences().notifications === 'inspect' || !shouldAlert({ kind }, prefs, windowFocused())) return;
+  showAlert({ title, body }, key, prefs);
+}
 function alertOnChanges(snap) {
   const next = sessionStates(snap);
   if (lastStates) {
     const prefs = readSettings(db);
-    const focused = Boolean(win?.isFocused()) && !devEnv('BUDDY_ALERT_WHEN_FOCUSED'); // dev switch for testing
+    const focused = windowFocused();
     for (const ev of transitions(lastStates, next)) {
       const project = snap.projects.find(p => p.sessions.some(s => s.key === ev.key));
       if (project && adapter.managed.find(project.id, ev.key)) {
         const api = db.orchestration(project.id);
         const { notifications } = api.preferences();
         const lead = api.snapshot().agents.some(a => !a.retired && a.kind === 'sun' && a.session_key === ev.key);
-        if (ev.kind === 'finished' && (notifications === 'inspect' || (!lead && notifications !== 'all'))) continue;
+        // While a team works by itself it reports results, not every turn.
+        if (ev.kind === 'finished' && (notifications === 'inspect' ||
+            (notifications !== 'all' && (!lead || teams?.busy(project.id))))) continue;
         if (ev.kind === 'needs-you' && (notifications === 'inspect' ||
             (notifications === 'sun' && !lead && !adapter.managed.find(project.id, ev.key).pending().length))) continue;
       }
@@ -845,19 +872,7 @@ function alertOnChanges(snap) {
         log(`alert skipped by settings: ${ev.kind} ${ev.name}`);
         continue;
       }
-      const { title, body } = describe(ev);
-      const n = new Notification({ title, body, silent: !prefs['alerts.sound'], icon: ICON });
-      n.on('click', () => {
-        if (!win) return;
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-        send('focus-session', ev.key);
-      });
-      n.show();
-      cleanStrayShortcutSoon();
-      win?.flashFrame(true);
-      log(`alert: ${title}`);
+      showAlert(describe(ev), ev.key, prefs);
     }
   }
   lastStates = next;
@@ -880,6 +895,7 @@ async function captureForDev(out, js) {
 app.on('window-all-closed', () => {
   adapter.managed?.shutdown();
   terminals?.closeAll();
+  teams?.work.stopTests();
   monitor?.stop();
   db?.close();
   app.quit();
