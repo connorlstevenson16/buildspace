@@ -114,7 +114,7 @@ Neither project's main branch was touched.
 | Orchestrator | Verified | Rehearsed | Tested |
 | Agent | Verified | Verified | Tested |
 | Opens a subagent | Tested | Rehearsed | Tested |
-| Hears news by itself | Verified | Verified | Not supported by the provider |
+| Hears news by itself | Verified | Verified | Not built yet. Its guide describes a way, see 17 |
 | Permission question shows on its row | Verified | Verified | Not verified |
 | Edits its own copy without asking | Verified | Verified | Its own settings decide |
 | Runs commands without asking | Only `buildspace` | Inside its sandbox | Its own settings decide |
@@ -123,7 +123,7 @@ Neither project's main branch was touched.
 
 ## 15. Limits of the providers and subscriptions
 
-- Claude Code asks before most commands. Antigravity can't be woken once it stops.
+- Claude Code asks before most commands.
 - BuildSpace can't see how much quota is left. It only notices when an AI says it ran out.
 - If extra usage is turned on at Claude, or Codex credits were bought, going past a plan's limit can use them. BuildSpace can't see or block that.
 - Codex asks once to trust three `buildspace` hooks, and again if an update changes them.
@@ -141,6 +141,7 @@ Neither project's main branch was touched.
 
 - **Partly built:** walking away for an hour, see 13. Agents that only read still get a copy of their own.
 - **Not shown:** when you switch a Claude Code terminal to auto mode, BuildSpace doesn't say so.
+- **Antigravity isn't equal yet.** It was left out of the live tests because the brief's scenario named Claude Code and Codex, and nobody was asked about adding it. BuildSpace can't wake it, and may not show its permission questions on its row. An earlier version of this report said its maker offers no way to wake it. That was wrong: its bundled guide describes `agentapi send-message`, which queues a message for a conversation. Whether BuildSpace can use that safely still has to be checked.
 - **Awaiting real use:** subagents, Codex as the orchestrator, Antigravity in any role, solving a clash between two real agents, and noticing changes that merge cleanly but break each other.
 - **Not looked at during the live tests:** the galaxy. Its lines and signals come from real relationships and messages, and are covered by tests.
 - **Mac:** written, never run on one.
@@ -177,7 +178,8 @@ Checked in the real app without a team: several terminals, `claude` and `codex` 
 
 ## 20. Ready for Phase 8?
 
-**Not yet.** The parts Phase 8 needs are there and held up: rules, messages, tasks, recovery and your control over all of it. Two things should come first:
+**Not yet.** The parts Phase 8 needs are there and held up: rules, messages, tasks, recovery and your control over all of it. Three things should come first:
 
-1. **Decide what Claude Code agents may do without asking.** An improvement loop that stops every few minutes isn't useful, and one that asks nothing isn't safe.
-2. **Use it on real work for a while**, including a clash between two agents and at least one subagent.
+1. **Bring Antigravity level with the other two**, and test it live as an agent and as the orchestrator.
+2. **Decide what Claude Code agents may do without asking.** An improvement loop that stops every few minutes isn't useful, and one that asks nothing isn't safe.
+3. **Use it on real work for a while**, including a clash between two agents and at least one subagent.

@@ -229,7 +229,7 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
 - **Codex** hooks used: `UserPromptSubmit`, `Stop` (can keep the turn going) and `PermissionRequest` (only reports; it never answers). Trust is asked once per hook text.
 - **Codex** `resume` with `--add-dir` ends with "Cannot confirm --add-dir in the current workspace before resuming". `-c sandbox_workspace_write.writable_roots=['…']` works.
 - **Codex** with any `-c` option runs inside its own terminal instead of the shared background server, and says so under "1 warning" (F2). So its hooks see that terminal's environment, and closing the terminal ends its work. `codex queue` still reaches it. `codex --help` calls `-c` deprecated: check it again with each new version.
-- **Antigravity**: no documented way to wake an idle session.
+- **Antigravity**: no command-line option to wake an idle session. Its bundled guides (automation, conversations) do describe `agentapi send-message --as-user`, which queues a message for a conversation. It needs a local server address and token that Antigravity only gives to commands its agent runs, and `--as-user` would make the text look like the user's own. Not tried yet. Any use has to keep that token out of BuildSpace and mark the message as BuildSpace's.
 
 ### What an agent may do without asking
 
