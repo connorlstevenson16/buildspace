@@ -125,7 +125,7 @@ Confirming a merge commits listed local edits on the workspace branch before mer
 
 ## Finding a session
 
-Claude Code and Codex sessions show the task name above the provider and status. Select a sidebar row to go to its terminal when available. Select a planet for details. Right-click a row or planet for session actions, including rename and review. Renaming a session changes its BuildSpace label and leaves the original shell name intact.
+Claude Code and Codex sessions show the task name above the provider and status. Select a sidebar row to go to its terminal when available. Select an agent for details. Right-click a row or planet for session actions, including rename and review. Renaming a session changes its BuildSpace label and leaves the original shell name intact.
 
 **Needs permission** means you should review a request in the terminal. **Ready for review** means the task has finished. Mark it reviewed to clear the amber indicator.
 
@@ -176,15 +176,15 @@ Hook delivery and question detection depend on the Codex version. Live approval,
 
 ## Working with a team of AI agents
 
-Optional. Projects start in **Manual**, where nothing below applies. Claude Code, Codex and Antigravity are equals here: any of them can lead (the Sun) or work (planets and their moons), in any mix.
+Optional. Projects start in **Manual**, where nothing below applies. Claude Code, Codex and Antigravity are equals here: any of them can be the orchestrator, an agent or a subagent, in any mix.
 
 1. Open a project and choose **Approval-based** or **Autonomous** in the header. Manual projects continue to work without a provider.
-2. Open **Team**, choose **Add Sun** and select an installed, signed-in Claude Code, Codex or Antigravity CLI. Existing terminal sessions stay independent.
-3. Choose **New objective** on the Sun and say what you want built, fixed or reviewed. Under **Files**, choose whether agents may edit or only read. Save your test commands here too, one per line, including any install step. To run a script from the project folder on Windows, write `.\test.bat`. Optionally enter project-relative paths such as README.md, AGENTS.md and src/cache.js on separate lines. Only select material you are comfortable sharing with all participating providers. Each selected file contributes up to 3,500 characters. No repository changes are needed.
-4. Choose the AIs the Sun can use, turn budget, minutes and concurrency. The Sun receives your objective, selected excerpts, current eligible team and up to three recent project outcomes. Managed prompts consume provider usage. The CLI checks included usage before sending. Plans and responses are stored locally and can quote shared context. Keep secrets out.
+2. Open **Team**, choose **Add orchestrator** and select an installed, signed-in Claude Code, Codex or Antigravity CLI. Existing terminal sessions stay independent.
+3. Choose **New objective** on the orchestrator and say what you want built, fixed or reviewed. Under **Files**, choose whether agents may edit or only read. Save your test commands here too, one per line, including any install step. To run a script from the project folder on Windows, write `.\test.bat`. Optionally enter project-relative paths such as README.md, AGENTS.md and src/cache.js on separate lines. Only select material you are comfortable sharing with all participating providers. Each selected file contributes up to 3,500 characters. No repository changes are needed.
+4. Choose the AIs the orchestrator can use. There is no budget to set: BuildSpace pauses a team after 100 turns or two hours of work and asks before going on. The orchestrator receives your objective, selected excerpts, current eligible team and up to three recent project outcomes. Managed prompts consume provider usage. The CLI checks included usage before sending. Plans and responses are stored locally and can quote shared context. Keep secrets out.
 5. In **Tasks**, review the proposed agents and dependencies. Approval-based creates the team on approval and waits for each handoff. In Autonomous, you can explicitly authorize automatic creation and scheduling for this objective or review the plan first. Switching to Autonomous alone never creates agents.
-6. Approving a plan lets each editing agent change files freely in its own copy of the project. Anything else it wants waits under **Requests** until you allow or deny it, or is refused by the AI's own limits. The Sun can advise, but only you decide.
-7. After each task BuildSpace saves the work, runs your test commands and shows the changed files. In Approval-based you accept each task. In Autonomous, work that passes the tests and the Sun's review moves on, and you get an alert. Work that changes how tests run, what gets installed or what AI tools are told always waits for you.
+6. Approving a plan lets each editing agent change files freely in its own copy of the project. Anything else it wants waits under **Requests** until you allow or deny it, or is refused by the AI's own limits. The orchestrator can advise, but only you decide.
+7. After each task BuildSpace saves the work, runs your test commands and shows the changed files. In Approval-based you accept each task. In Autonomous, work that passes the tests and the orchestrator's review moves on, and you get an alert. Work that changes how tests run, what gets installed or what AI tools are told always waits for you.
 8. Accepted work is combined in a separate workspace. Clashes and failed tests go back to the agent that wrote the code. Choose **Review and merge** to see one combined diff with its test result. Your own branch changes only when you merge.
 9. Inspect agents, take control or pause at any time. Finish the run yourself when you're happy. Closing BuildSpace ends managed conversations. On restart, inspect saved results before starting further work.
 

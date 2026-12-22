@@ -18,7 +18,7 @@ describe('teams that write code', { concurrency: 2 }, () => {
     assert.equal(s.read().coordination.phase, 'review');
     assert.deepEqual(s.read().tasks.map(t => t.status), ['completed', 'completed']);
     assert.deepEqual(s.alerts.map(a => a.title), ['Passed: one', 'Passed: two', 'demo: the team is finished']);
-    assert.match(s.alerts[0].body, /Tests and the Sun’s review passed/);
+    assert.match(s.alerts[0].body, /Tests and the orchestrator’s review passed/);
     // The Sun judged BuildSpace's own record, not only the author's words.
     const { evidence } = s.sent.find(x => x.body.evidence).body;
     assert.deepEqual(evidence.changedFiles, [{ path: 'one.txt', kind: 'added' }]);

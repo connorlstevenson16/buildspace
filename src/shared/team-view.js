@@ -1,3 +1,6 @@
+// What each saved kind is called on screen and in instructions to the AIs.
+export const kindName = { sun: 'Orchestrator', planet: 'Agent', moon: 'Subagent' };
+
 // What an editing task has produced so far, in BuildSpace's own words.
 export function workStatus(t, data) {
   const job = data.work?.find(w => w.task === t.id);

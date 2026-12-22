@@ -86,9 +86,9 @@ test('new team, private bootstrap and independent channels lead to advisory revi
   await start({ paths: 'README.md', turns: 8 });
   assert.equal(hooks.peak, 2);
   assert.equal(read().coordination.used, 8);
-  assert(sent[0].prompt.includes('# Sun'));
+  assert(sent[0].prompt.includes('# Orchestrator'));
   assert(sent[0].prompt.includes('Project convention'));
-  assert(sent.some(s => s.prompt.includes('# Planet') && s.prompt.includes('reportsTo')));
+  assert(sent.some(s => s.prompt.includes('# Agent') && s.prompt.includes('reportsTo')));
   assert.equal(read().coordination.report, 'Consolidated results');
   assert.deepEqual(read().tasks.map(t => t.status), ['completed', 'completed']);
   assert.equal(read().runs[0].finished, null);
@@ -109,7 +109,7 @@ test('approval mode provisions a moon after its parent and never dispatches a se
   await act('delegate', { task: read().tasks[0].id });
   assert.equal(sent.length, 2);
   await act('deliver', { message: read().messages.at(-1).id });
-  assert(sent.at(-1).prompt.includes('# Moon'));
+  assert(sent.at(-1).prompt.includes('# Subagent'));
   assert.equal(sent.at(-1).key, 'channel2');
 });
 
@@ -171,6 +171,9 @@ test('malformed, recursive, duplicate, unsupported and over-budget plans are rej
   ]) assert.throws(() => parsePlan(JSON.stringify({ ...proposal(), ...patch }), [], limits));
   assert.throws(() => parsePlan(JSON.stringify(proposal()), [], { ...limits, turns: 4 }));
   assert.throws(() => bounds({ automatic: true }, 'approval'));
+  // Nobody sets these, but a team that never settles still stops.
+  assert.deepEqual([bounds({}, 'autonomous').turns, bounds({}, 'autonomous').minutes], [100, 120]);
+  assert.equal(parsePlan(JSON.stringify({ ...proposal(), agents: [{ ...agent('alice'), parent: 'orchestrator' }] }), [], limits).agents[0].parent, 'sun');
   assert.throws(() => bounds({ concurrency: Infinity }, 'autonomous'));
 });
 
@@ -232,7 +235,7 @@ test('clarification loops consume the budget once and never silently restart', a
   assert.equal(sent.length, 5);
   assert.equal(read().coordination.used, 5);
   assert.equal(read().tasks[0].status, 'blocked');
-  await assert.rejects(act('deliver', { message: read().messages.at(-1).id }), /budget/);
+  await assert.rejects(act('deliver', { message: read().messages.at(-1).id }), /safety stop/);
   assert.equal(sent.length, 5);
 });
 
@@ -286,13 +289,13 @@ test('blocked work remains assigned until user confirms a replacement and no old
   assert.equal(sent.length, 10);
 });
 
-test('switching modes while the Sun plans keeps the objective and its agents', async t => {
+test('switching modes while the orchestrator plans keeps the objective and its agents', async t => {
   const { start, hooks, act, api, read, sent } = setup(t);
   let first = true;
   hooks.after = async body => {
     if (body.team && first) { first = false; api.changePolicy('approval', api.preferences().revision, true); }
   };
-  await assert.rejects(start(), /paused/);
+  await assert.rejects(start({ turns: 12 }), /paused/);
   assert.equal(read().coordination.phase, 'interrupted');
   await act('mode', { policy: 'autonomous' });
   assert.equal(sent.length, 1);
@@ -336,13 +339,13 @@ test('a worker that closed before starting is replaced when the team is finished
   assert.equal(read().tasks[0].assignee, alices[1].id);
 });
 
-test('waiting for the user is free, agent time is limited and only the user extends it', async t => {
+test('waiting for the user is free, a long run stops and only the user keeps it going', async t => {
   const { start, act, api, read, hooks } = setup(t, proposal(), 'approval');
   const real = Date.now;
   let skip = 0;
   Date.now = () => real() + skip;
   t.after(() => { Date.now = real; });
-  await start();
+  await start({ turns: 12, minutes: 15 });
   skip += 3 * 60 * 60000;
   await act('provision');
   hooks.after = async () => { skip += 16 * 60000; };
@@ -351,7 +354,7 @@ test('waiting for the user is free, agent time is limited and only the user exte
   assert(read().coordination.spent >= 16 * 60000);
   assert.equal(read().coordination.since, null);
   const next = { message: read().messages.at(-1).id };
-  await assert.rejects(act('deliver', next), /Extend/);
+  await assert.rejects(act('deliver', next), /safety stop/);
   await assert.rejects(act('extend', { turns: 0, minutes: 10, confirmed: false }), /confirmation/);
   for (const bad of [{ turns: 0, minutes: 0 }, { turns: -1, minutes: 5 }, { turns: 501, minutes: 0 }])
     await assert.rejects(act('extend', bad));

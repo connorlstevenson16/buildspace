@@ -104,7 +104,7 @@ export function createCommunication(context, run, managed) {
       return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'answer', content, replyTo: last.id });
     });
   }
-  // From the user, from the Sun's own review, or a correction from BuildSpace
+  // From the user, from the orchestrator's own review, or a correction from BuildSpace
   // because the tests failed or the work clashed.
   function revise(taskId, content, { from = null, type = 'revision' } = {}) {
     return write(() => {
@@ -217,7 +217,7 @@ export function createCommunication(context, run, managed) {
     if (m.stage === 'compose') return queue({ ...packet, recipient: m.destination, stage: 'peer' });
     if (m.stage === 'peer') return queue({ ...packet, recipient: m.destination ?? m.sender, stage: 'report' });
     // An open question or blocker is answered by whoever above the worker can:
-    // its parent first, then the Sun. Only what neither can settle reaches the user.
+    // its parent first, then the orchestrator. Only what neither can settle reaches the user.
     if (m.stage === 'report' && t?.status === 'blocked' && ['question', 'blocker'].includes(m.type) &&
         reply.type === 'answer' && (agent(t.assignee).parent === actor.id || actor.id === r.lead)) {
       return queue({ ...packet, recipient: t.assignee, stage: 'work' });

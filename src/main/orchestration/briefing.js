@@ -1,6 +1,7 @@
 import { readFileSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { readFile } from '../files.js';
+import { kindName } from '../../shared/team-view.js';
 
 const templates = new Map(['sun', 'planet', 'moon', 'communication', 'workspace', 'review', 'advice'].map(name =>
   [name, readFileSync(new URL('./instructions/' + name + '.md', import.meta.url), 'utf8').trim()]));
@@ -9,9 +10,9 @@ export function briefing(agent, parent, policy, project, context = {}, edits = f
   const role = templates.get(agent.kind);
   if (!role || (agent.kind !== 'sun' && agent.parent !== parent?.id)) throw new Error('Missing agent identity.');
   return [templates.get(edits ? 'workspace' : 'communication'), role, JSON.stringify({
-    project, policy, identity: { id: agent.id, kind: agent.kind, name: agent.name, role: agent.role,
+    project, policy, identity: { id: agent.id, kind: kindName[agent.kind].toLowerCase(), name: agent.name, role: agent.role,
       provider: agent.provider, model: agent.model, workspace: agent.workspace },
-    reportsTo: parent ? { id: parent.id, name: parent.name, kind: parent.kind } : 'user', context,
+    reportsTo: parent ? { id: parent.id, name: parent.name, kind: kindName[parent.kind].toLowerCase() } : 'user', context,
   })].join('\n');
 }
 

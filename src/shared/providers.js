@@ -1,5 +1,5 @@
-// The AIs that can join a team. They are equals: any of them can be the Sun, a
-// planet or a moon. Mixing them gives different perspectives, not fixed jobs.
+// The AIs that can join a team. They are equals: any of them can be the orchestrator,
+// an agent or a subagent. Mixing them gives different perspectives, not fixed jobs.
 export const teamProviders = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];
 export const providerIds = teamProviders.map(([id]) => id);
 export const providerName = id => teamProviders.find(([p]) => p === id)?.[1] ?? id;

@@ -310,7 +310,7 @@ export function orchestration(db, projectId, monitor) {
     const c = coordination(run);
     check(c && c.epoch === epoch && active()?.id === run && ['planning','running'].includes(active().status),
       'Stale coordination.');
-    check(timeLeft(c) > 0 && c.used < c.limits.turns, 'Execution budget exhausted. Extend it to continue.');
+    check(timeLeft(c) > 0 && c.used < c.limits.turns, 'Paused by the safety stop. Choose Keep going to continue.');
     exec('UPDATE orch_coordination SET used=used+1 WHERE run=?', run);
     event('turn-reserved', { run });
   }
@@ -491,7 +491,7 @@ export function orchestration(db, projectId, monitor) {
       });
     }, coordination, checkpoint,
     reserveTurn: (run, epoch) => write(() => charge(run, epoch)),
-    // Autonomous mode only: the Sun approved this task, and main has checked
+    // Autonomous mode only: the orchestrator approved this task, and main has checked
     // the user's tests and combined the work. Never reachable from a reply.
     pass(run, epoch, taskId, detail) {
       write(() => {

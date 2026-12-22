@@ -20,7 +20,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
   const before = fresh ? null : api.coordination(run);
   const existing = initial.runs.find(r => r.id === run && r.lead === lead?.id && !r.finished);
   check(!running.has(id) && view && !view.disconnected && !view.busy && !lead.manual && lead.kind === 'sun',
-    'A connected, available Sun is required.');
+    'A connected, available orchestrator is required.');
   check(fresh ? !run : before && existing);
   check(input.action !== 'replan' || (existing.status === 'planning' && ['interrupted', 'proposed'].includes(before.phase)),
     'This plan has already started.');
@@ -55,7 +55,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
       s.runs.some(r => ['planning', 'running'].includes(r.status)) &&
       s.agents.some(a => a.id === lead.id && a.generation === lead.generation && !a.manual) &&
       managed.find(id, lead.session_key) === view && !view.disconnected);
-    check(timeLeft(c) > 0, 'Time budget used. Extend it to continue.');
+    check(timeLeft(c) > 0, 'Paused by the safety stop. Choose Keep going to continue.');
     return s;
   }
   function save(phase, patch) {
@@ -70,7 +70,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
     try {
       const result = await view.send(prompt, () => { state(); api.reserveTurn(run, epoch); });
       state();
-      check(result.status === 'completed' && result.turnId && result.text?.trim(), 'No completed Sun response.');
+      check(result.status === 'completed' && result.turnId && result.text?.trim(), 'No completed orchestrator response.');
       return result.text;
     } finally { channels.delete(view); clock.end(run, lead.id); }
   }
@@ -135,7 +135,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
         check(team.some(a => a.id === parent && !a.manual));
         check(!team.some(a => a.name.trim().toLowerCase() === worker.name.trim().toLowerCase()),
           'Worker name already exists. Review team.');
-        check(c.used < c.limits.turns, 'Turn budget exhausted.');
+        check(c.used < c.limits.turns, 'Paused by the safety stop. Choose Keep going to continue.');
         const member = await create({ name: worker.name, role: worker.role, parent, provider: worker.provider,
           edits: editors.has(worker.key) }, run, state);
         state();
@@ -168,7 +168,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
         !last.recipient && ['summary', 'review-result'].includes(last.type));
     });
     if (!complete || c.used >= c.limits.turns) {
-      save('waiting', { reason: c.used >= c.limits.turns ? 'Turn budget exhausted. Extend it to continue.' :
+      save('waiting', { reason: c.used >= c.limits.turns ? 'Paused by the safety stop. Choose Keep going to continue.' :
         'Review reports, accept prerequisites or resolve outstanding messages before continuing.' });
       return;
     }
@@ -183,7 +183,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
     check(report.length <= 32000, 'Summary too long.');
     save('review', { report });
     notify({ project: id, kind: 'finished', key: lead.session_key, title: project.name + ': the team is finished',
-      body: edited.size ? 'Review the combined changes, then merge when you are happy.' : 'The Sun’s report is ready.' });
+      body: edited.size ? 'Review the combined changes, then merge when you are happy.' : 'The orchestrator’s report is ready.' });
   } catch (error) {
     if (run && c) {
       try {
@@ -251,7 +251,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
           }).finally(() => { channels.delete(channel); inflight.delete(recipient); changed(id); });
           inflight.set(recipient, { message, done });
         };
-        // The Sun has reviewed these. Testing the combination takes no turn.
+        // The orchestrator has reviewed these. Testing the combination takes no turn.
         for (const t of failure ? [] : jobs) {
           const last = s.messages.findLast(m => m.task === t.id);
           if (t.status !== 'review' || t.reconcile || settling.has(t.id) || last?.recipient !== null || last.sender !== lead.id || decided.has(last.id)) continue;
@@ -294,7 +294,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
     if (failure) throw failure;
   }
 
-  // Autonomous mode, once the Sun has answered. Approved work that also passes
+  // Autonomous mode, once the orchestrator has answered. Approved work that also passes
   // the user's tests is combined and the next task may start. Anything else goes
   // back to its author at most twice, then waits for the user.
   async function decide(broker, t, last, s) {
@@ -312,7 +312,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
       else if (job?.exam.length) return alert('needs-you', '“' + t.title + '” needs you', 'It changed files that decide how tests, installs or AI tools behave, so only you can accept it: ' + job.exam.slice(0, 3).join(', ')), null;
       else {
         const rewritten = job ? changedTests(job.files) : [];
-        const how = (needsTests ? 'Tests and the Sun’s review passed.' : 'The Sun’s review passed.' + (job?.files.length ? ' This project has no tests.' : '')) +
+        const how = (needsTests ? 'Tests and the orchestrator’s review passed.' : 'The orchestrator’s review passed.' + (job?.files.length ? ' This project has no tests.' : '')) +
           (rewritten.length ? ' It also changed existing tests: ' + rewritten.slice(0, 3).join(', ') + '.' : '');
         const complete = () => { state(); api.pass(run, epoch, t.id, how); };
         const combined = job ? await work.accept(id, run, t.id, complete, true) : (complete(), { ok: true });

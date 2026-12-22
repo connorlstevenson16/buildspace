@@ -178,7 +178,7 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
         for (const w of p.workspaces.filter(w => w.team && workspacePresent(p, w))) await locks.run(p.id, () => settle(p.id, w)).catch(() => {});
       }
     },
-    // Before asking the Sun for a plan that edits files.
+    // Before asking the orchestrator for a plan that edits files.
     async ready(id) {
       const info = await inspectFolder(projectOf(id).path);
       check(info.isRepo && info.isRoot && info.hasCommits, 'Agents can only edit a project that is a Git repository with at least one commit.');
@@ -294,7 +294,7 @@ export function createWork({ db, apiFor, locks = createLocks(), notify = () => {
       return { ...shown, diff, diffShortened: diff.length < patch.length || undefined };
     },
 
-    // The whole team's result so far, for the Sun's final report.
+    // The whole team's result so far, for the orchestrator's final report.
     async overview(id, run, room) {
       const api = apiFor(id), w = await combined(id, run, false);
       if (!w || !workspacePresent(projectOf(id), w)) return undefined;

@@ -1,5 +1,5 @@
 import { showModal } from './modal.js';
-import { agentState, galaxy, feed, inbox, requestTitle, requestStatus, workStatus, pausedReason } from '../shared/team-view.js';
+import { kindName, agentState, galaxy, feed, inbox, requestTitle, requestStatus, workStatus, pausedReason } from '../shared/team-view.js';
 import { timeLeft } from '../shared/budget.js';
 import { teamProviders, providerMixes, providerName as label, reviewedBy } from '../shared/providers.js';
 
@@ -129,27 +129,27 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
     const policy = mode.value;
     mode.value = data().policy;
     const more = policy === 'autonomous';
-    const explain = more ? 'Agents hand work to each other within the budget you set. Work that passes your tests and the Sun’s review moves on, and you get an alert. Merging into your branch always waits for you.' :
+    const explain = more ? 'Agents hand work to each other by themselves. Work that passes your tests and the orchestrator’s review moves on, and you get an alert. Merging into your branch always waits for you.' :
       policy === 'manual' ? 'Suspend delegation. Existing sessions stay open.' : 'Review every handoff before it goes to a provider.';
     act('mode', { policy }, more || active() ? 'Change project mode?' : null,
       explain + ' Switching pauses a running plan. Already sent turns may finish. Check their results before resuming.');
   };
   $('team-open').onclick = () => panel.hidden ? open() : (hide(), render());
   function create(parent) {
-    const kind = !parent ? 'Sun' : parent.kind === 'sun' ? 'planet' : 'moon';
+    const kind = kindName[!parent ? 'sun' : parent.kind === 'sun' ? 'planet' : 'moon'].toLowerCase();
     const spaces = [['', 'Project folder'], ...(project.workspaces ?? []).map(w => [w.id, w.name])];
     act('create', { parent: parent?.id }, 'Add ' + kind + '?',
       'Open a new conversation with your local subscription login. No prompt is sent yet.', {
         provider: ['Provider', select(teamProviders)],
-        name: field('Name', kind === 'Sun' ? 'Sun' : ''),
-        role: field('Role', kind === 'Sun' ? 'Lead reviewer' : ''),
+        name: field('Name', parent ? '' : kindName.sun),
+        role: field('Role', parent ? '' : 'Plans and reviews'),
         ...(parent ? { edits: ['Files', select([['no', 'Reads only'], ['yes', 'Edits freely in its own copy of the project']])] } : {}),
         workspace: [parent ? 'Working directory, when it only reads' : 'Working directory', select(spaces)],
       });
   }
   function roster() {
     const lead = sun();
-    const prefs = select([['sun', 'Sun only'], ['important', 'Sun and important events'],
+    const prefs = select([['sun', 'Orchestrator only'], ['important', 'Orchestrator and important events'],
       ['all', 'All agent alerts'], ['inspect', 'Manual inspection']], data().notifications);
     prefs.onchange = () => act('notifications', { value: prefs.value });
     return [
@@ -159,17 +159,17 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
           button('Stop all runs', () => act('stopAll', {}, 'Stop all runs?',
             'Cancel all enabled project runs and interrupt their managed turns. Manual projects, manual takeovers and ordinary terminals stay open.', {}, true))),
       note(manual() ? 'Manage terminals yourself. Switch modes above to start a team.' :
-        turns() + ' Choose New objective to let the Sun propose a team and plan.'),
+        turns() + ' Choose New objective to let the orchestrator propose a team and plan.'),
       data().starting && note('Opening conversation…'),
-      !manual() && !lead && !data().starting && button('Add Sun', () => create(), 'primary-sm'),
+      !manual() && !lead && !data().starting && button('Add orchestrator', () => create(), 'primary-sm'),
       lead && button(independent ? 'Show team orbits' : 'Show all sessions', () => {
         independent = !independent;
         render();
         draw();
       }),
       lead && section('Conversations'),
-      team().map(a => button(a.kind + '  ·  ' + title(a) + '  /  ' + status(a), () => inspect(a.id), 'team-item ' + a.kind)),
-      !manual() && lead && !data().starting && row(lead.connected && !lead.manual && button('Add planet', () => create(lead)),
+      team().map(a => button(kindName[a.kind] + '  ·  ' + title(a) + '  /  ' + status(a), () => inspect(a.id), 'team-item ' + a.kind)),
+      !manual() && lead && !data().starting && row(lead.connected && !lead.manual && button('Add agent', () => create(lead)),
         !active() && button('Retire team', () => act('retire', {}, 'Retire team?',
           'Close all idle managed conversations and keep their task and message history. Agents’ copies of the project are removed, with any packages installed in them, but only when everything in them is already combined or merged. The rest stays under Workspaces. Release manual control first.', {}, true))),
       !manual() && [section('Tests'), note({ unset: 'No test commands saved yet. Agents need them before they edit, or your word that there are none.',
@@ -192,7 +192,7 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
     args.minutes = Number(args.limit);
     args.mode = args.commands ? 'run' : 'none';
   };
-  // Your decision on one exact action. The Sun can only add advice.
+  // Your decision on one exact action. The orchestrator can only add advice.
   function request(r) {
     const a = agent(r.agent), d = r.detail, waiting = r.status === 'pending', lead = sun();
     const exact = [d.command, d.paths?.length && !d.paths.every(p => d.command?.includes(p)) && d.paths.join('\n')].filter(Boolean).join('\n') || r.action;
@@ -201,12 +201,12 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
       note([requestStatus[r.status], new Date(r.decided ?? r.created).toLocaleString()].join(' · ')),
       block(exact), d.cwd && note('In ' + d.cwd), d.reason && note('Its reason: ' + d.reason),
       d.detail && d.detail !== '{}' && h('details', {}, h('summary', {}, 'Full request · ' + r.id.slice(0, 6)), block(d.detail)),
-      r.advice && h('details', { open: true }, h('summary', {}, 'The Sun\u2019s advice · ' + r.id.slice(0, 6)), block(r.advice)),
+      r.advice && h('details', { open: true }, h('summary', {}, 'The orchestrator\u2019s advice · ' + r.id.slice(0, 6)), block(r.advice)),
       waiting && row(button('Deny', () => act('decision', { ...args, allowed: false, confirmed: true })),
         r.can_accept === 1 && button('Allow once', () => act('decision', { ...args, allowed: true }, 'Allow this once?',
           [(a?.name ?? 'This agent') + ' will do exactly this:', exact, d.cwd].filter(Boolean).join('\n'), {}, true)),
         !manual() && !r.advice && lead && lead.id !== r.agent && lead.connected && !lead.busy && !lead.manual &&
-          button('Ask the Sun', () => act('advise', args, 'Ask the Sun for advice?', 'Uses one subscription turn. The Sun can explain and recommend. Only you decide.')),
+          button('Ask the orchestrator', () => act('advise', args, 'Ask the orchestrator for advice?', 'Uses one subscription turn. The orchestrator can explain and recommend. Only you decide.')),
         a && page !== 'Agent' && button('Open agent', () => inspect(a.id))),
       waiting && r.can_accept !== 1 && note('This can only be denied. Take control of the agent if you want it done.'));
   }
@@ -226,7 +226,7 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
     const parent = agent(a.parent);
     const session = project.sessions.find(s => s.key === a.session_key);
     return [
-      section(a.kind + ' · ' + status(a)), h('strong', {}, title(a)), note([a.role, a.model].filter(Boolean).join(' · ')),
+      section(kindName[a.kind] + ' · ' + status(a)), h('strong', {}, title(a)), note([a.role, a.model].filter(Boolean).join(' · ')),
       parent && button('Parent · ' + parent.name, () => inspect(parent.id)),
       inbox(data(), a.kind === 'sun' ? null : a.id).waiting.map(request),
       block(a.cwd), button('Files & Git changes', () => browse(a.workspace)),
@@ -242,12 +242,12 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
       a.connected && !a.busy && button('Close session', () => act('close', args, 'Close session?',
         'Ends this conversation. Managed sessions cannot reconnect yet.', {}, true))),
       !manual() && !a.retired && !a.manual && a.connected && row(
-        a.kind === 'planet' && button('Add moon', () => create(a)),
+        a.kind === 'planet' && button('Add subagent', () => create(a)),
         a.kind === 'sun' && !active() && !a.busy && objective(a),
         active()?.status === 'running' && siblings.length > 0 && exchange('Discuss', 'discuss', args, {
           to: ['Teammate', select(choices(siblings))], text: text('Topic'),
         })),
-      team().filter(b => b.parent === a.id).map(b => button(b.kind + ' · ' + b.name, () => inspect(b.id), 'team-item')),
+      team().filter(b => b.parent === a.id).map(b => button(kindName[b.kind] + ' · ' + b.name, () => inspect(b.id), 'team-item')),
       session?.subagents?.map(sub => h('details', {}, h('summary', {}, 'Native helper · ' + sub.description),
         block(JSON.stringify(sub, null, 2)))),
       data().tasks.filter(t => t.assignee === a.id).map(t => button(t.title + ' · ' + t.status,
@@ -261,17 +261,13 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
   }
 
   function objective(a) {
-    const budget = (name, value, max) => [name, h('input', { type: 'number', min: 1, max, value })];
     return row(button('New objective', () => act('plan', { agent: a.id }, 'Give the team an objective?',
-      'Uses subscription turns. The Sun receives your objective, recent summaries, the project’s file names and the excerpts you choose. Agents that edit each get their own copy of the project. ' + testsNote + ' Nothing reaches your branch until you merge it.', {
+      'Uses subscription turns. The orchestrator receives your objective, recent summaries, the project’s file names and the excerpts you choose. Agents that edit each get their own copy of the project. ' + testsNote + ' Nothing reaches your branch until you merge it.', {
         text: text('Objective'),
         edits: ['Files', select([['yes', 'Agents may edit, each in its own copy'], ['no', 'Read and report only']])],
         ...testFields(),
         paths: text('Optional relative paths, one per line. First 3,500 characters each.'),
-        providers: ['AIs the Sun can use', select(providerMixes())],
-        turns: budget('Total turns including planning and review', 20, 500),
-        minutes: budget('Minutes of agent work', 30, 240),
-        concurrency: budget('Simultaneous scheduled turns', 2, 16),
+        providers: ['AIs the orchestrator can use', select(providerMixes())],
         ...(data().policy === 'autonomous' ? { automatic: ['New agents and execution', select([
           ['no','Ask me to approve the plan first'], ['yes','Authorize this plan to create agents and run automatically'],
         ])] } : {}),
@@ -280,23 +276,22 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
         const tests = { ...args };
         asTests(id, tests);
         await bridge.teamAct(id, { action: 'tests', mode: tests.mode, commands: tests.commands, minutes: tests.minutes, confirmed: true, ...request });
-      }), 'primary-sm'), button('Plan manually', () => act('objective', { agent: a.id }, 'Ask the Sun for a plan?',
+      }), 'primary-sm'), button('Plan manually', () => act('objective', { agent: a.id }, 'Ask the orchestrator for a plan?',
       'Send one subscription prompt. Use the response to define and approve tasks yourself.', { text: text('Objective') })));
   }
   function coordination(r, c) {
     const plan = c.proposal;
-    const minutes = Math.ceil(timeLeft(c) / 60000), idle = !manual() && !data().coordinating;
-    const canRun = idle && c.used < c.limits.turns && minutes > 0;
+    const idle = !manual() && !data().coordinating;
+    // A built-in stop, so agents that keep answering each other can't run on unseen.
+    const stopped = c.used >= c.limits.turns || timeLeft(c) <= 0;
+    const canRun = idle && !stopped;
     const autonomous = data().policy === 'autonomous';
-    const budget = (c.limits.turns - c.used) + ' turns and ' + minutes + ' minutes of agent work left';
     const name = key => agent(c.bindings[key] ?? key)?.name ??
-      plan?.agents.find(a => a.key === key)?.name ?? (key === 'sun' ? 'Sun' : key);
+      plan?.agents.find(a => a.key === key)?.name ?? (key === 'sun' ? kindName.sun : key);
     return [
-      section('Coordination \u00b7 ' + c.phase), note(budget + ' \u00b7 ' + c.limits.concurrency + ' parallel. Time stops while agents wait for you.'),
-      !manual() && button('Add budget', () => act('extend', {}, 'Add to this budget?', 'More turns use more of your included subscription quota.', {
-        turns: ['More turns', h('input', { type: 'number', min: 0, max: 500, value: 10 })],
-        minutes: ['More minutes', h('input', { type: 'number', min: 0, max: 240, value: 15 })],
-      })),
+      section('Coordination \u00b7 ' + c.phase), note(c.used + (c.used === 1 ? ' turn used so far.' : ' turns used so far.')),
+      stopped && !manual() && button('Keep going', () => act('extend', { turns: 100, minutes: 120 }, 'Keep going?',
+        'BuildSpace paused this team after ' + c.used + ' turns so it can’t run on unseen. Continue if the work looks right.'), 'primary-sm'),
       c.reason && note(c.reason), c.report && block(c.report),
       c.phase === 'proposed' && plan && [
         section('Proposed team and tasks'),
@@ -307,14 +302,14 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
         canRun && button(Object.keys(c.bindings).length ? 'Finish creating team' : autonomous ? 'Approve and run' : 'Approve and create team', () =>
           act('provision', {}, 'Approve this plan?', 'Open up to ' + plan.agents.length + ' managed conversations. Workers already open are kept. ' +
             (plan.tasks.some(t => t.edits) ? 'Agents with editing tasks change files freely in their own copies, and your test commands run there. ' : '') +
-            (autonomous ? 'Start eligible tasks. ' + budget : 'Review each handoff separately.')), 'primary-sm'),
+            (autonomous ? 'Work starts right away.' : 'Review each handoff separately.')), 'primary-sm'),
       ],
       canRun && r.status === 'planning' && ['proposed','interrupted'].includes(c.phase) &&
-        button(c.phase === 'proposed' ? 'Ask for a different plan' : 'Ask the Sun again', () => act('replan', {}, 'Ask for a new plan?',
-          'Keeps this objective and its open agents. Uses one Sun turn. ' + budget + '.')),
+        button(c.phase === 'proposed' ? 'Ask for a different plan' : 'Ask the orchestrator again', () => act('replan', {}, 'Ask for a new plan?',
+          'Keeps this objective and its open agents. Uses one turn.')),
       canRun && r.status === 'running' && ['waiting','ready','interrupted'].includes(c.phase) &&
         button(autonomous ? 'Continue schedule' : 'Request final review', () => act(autonomous ? 'schedule' : 'summarize', {},
-          'Continue this plan?', autonomous ? budget : 'One Sun turn once reports are ready.')),
+          'Continue this plan?', autonomous ? 'Starts every task that is ready.' : 'One turn once reports are ready.')),
     ];
   }
   function plan(r) {
@@ -330,8 +325,8 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
       section('Objective · ' + r.status), block(r.objective), r.plan && block(r.plan),
       c && coordination(r, c),
       combined(r),
-      button('Open Sun conversation', () => inspect(r.lead)),
-      planning && !workers.length && note('Add a planet before assigning work.'),
+      button('Open orchestrator', () => inspect(r.lead)),
+      planning && !workers.length && note('Add an agent before assigning work.'),
       !manual() && row(
         planning && workers.length > 0 && button('Add task', () => act('task', {}, 'Add task?', 'Only the worker receives the private description.', {
           title: field('Title'), agent: ['Assign to', select(choices(workers))], text: text('Instructions'),
@@ -459,7 +454,7 @@ export function createTeamView({ h, render, enter, browse, navigate, review }) {
     const r = active();
     const content = !d ? [note('Reading team…')] : page === 'Agent' ? conversation(agent(selected)) :
       page === 'Activity' ? activity() : page === 'Requests' ? requests() : page === 'Tasks' ? [
-        ...(r ? plan(r) : [sun()?.connected && !manual() ? objective(sun()) : note('Connect a Sun to submit an objective.')]),
+        ...(r ? plan(r) : [sun()?.connected && !manual() ? objective(sun()) : note('Add an orchestrator to submit an objective.')]),
         d.runs.filter(run => run.finished).reverse().map(run => h('details', { open: focus?.run === run.id || undefined },
           h('summary', {}, run.status + ' · ' + run.objective), block(run.plan), block(run.summary), combined(run),
           d.tasks.filter(t => t.run === run.id).map(t => taskCard(t, false, [])),

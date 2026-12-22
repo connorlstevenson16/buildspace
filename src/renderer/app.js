@@ -888,7 +888,7 @@ function renderEmpty(project, vproject) {
     card = h('div', { class: 'empty-card' },
       emptyArt(),
       h('h2', {}, 'No sessions here yet'),
-      h('p', {}, 'Run any CLI in a terminal. Claude Code, Codex and Antigravity sessions appear here as planets.'),
+      h('p', {}, 'Run any CLI in a terminal. Claude Code, Codex and Antigravity sessions appear here.'),
       h('button', { class: 'primary', onclick: () => newTerminalFor(project.id) }, '＋ New terminal'));
   }
   empty.hidden = !card;

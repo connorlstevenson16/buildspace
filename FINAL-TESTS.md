@@ -98,7 +98,7 @@ Still needed are live provider and daemon behavior, trusted hook and real permis
 - [x] Run `node spike/writing-probe.mjs --up-to-18-turns` with approval. Passed 2026-12-21 in 15 turns. Any further run needs fresh approval.
 - [ ] Check that an Antigravity command request reaches the Requests tab. In that run it was cancelled together with a denied edit.
 - [ ] In a throwaway project, run one objective in Approval-based and one in Autonomous from the real app. Check the alerts, the Requests tab, Allow once and Deny, the combined review and the merge.
-- [ ] Take control of a writing agent in the middle of a task, change something, release it, and check that the Sun is told and nothing is lost.
+- [ ] Take control of a writing agent in the middle of a task, change something, release it, and check that the orchestrator is told and nothing is lost.
 - [ ] Close the app during a writing turn, during tests and during combining. Reopen it and check that work is kept and nothing resumes by itself.
 - [ ] Use a project with an install step, one with no tests and one with failing tests. Check the time limit stops a test that never ends, including its child processes.
 - [ ] Run out of included quota on one AI and check that the others carry on.

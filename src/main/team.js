@@ -155,7 +155,7 @@ export function createTeamController({ db, managed, monitor, changed, locks, not
       const lead = team.find(a => a.kind === 'sun');
       const channel = lead && managed.find(id, lead.session_key);
       requireState(request && request.agent !== lead?.id, 'This request is no longer open.');
-      requireState(channel && !channel.disconnected && !channel.busy && !lead.manual, 'The Sun is busy or unavailable. Decide yourself or try again shortly.');
+      requireState(channel && !channel.disconnected && !channel.busy && !lead.manual, 'The orchestrator is busy or unavailable. Decide yourself or try again shortly.');
       const asker = team.find(a => a.id === request.agent);
       const task = data.tasks.find(t => t.id === request.task);
       const { text, status } = await channel.send(advicePrompt(briefing(lead, null, prefs.policy, db.listProjects().find(p => p.id === id).name),
@@ -165,7 +165,7 @@ export function createTeamController({ db, managed, monitor, changed, locks, not
           a.id === lead.id && a.generation === lead.generation && !a.manual), 'This request is no longer open.');
         if (cycle && ['planning', 'running'].includes(run.status)) api.reserveTurn(run.id, api.coordination(run.id).epoch);
       });
-      requireState(status === 'completed' && text, 'The Sun gave no advice.');
+      requireState(status === 'completed' && text, 'The orchestrator gave no advice.');
       api.advised(request.id, text);
       return;
     }
@@ -184,7 +184,7 @@ export function createTeamController({ db, managed, monitor, changed, locks, not
           managed.find(id, parent.session_key)?.disconnected === false && (kind !== 'moon' || parent.kind === 'planet'), 'Choose an available parent.');
         requireState([input.name, input.role].every(s => typeof s === 'string' && s.trim() && s.length <= 120),
           'Enter a name and role.');
-        requireState(input.edits !== true || kind !== 'sun', 'The Sun plans and reviews. The agents below it edit.');
+        requireState(input.edits !== true || kind !== 'sun', 'The orchestrator plans and reviews. The agents below it edit.');
         starting.add(id);
         changed(id);
         let chat, space;
@@ -281,7 +281,7 @@ export function createTeamController({ db, managed, monitor, changed, locks, not
       case 'ack': return api.communication(run.id, managed).acknowledge(input.message);
     }
     confirmed();
-    if (cycle) requireState(cycle.used < cycle.limits.turns && timeLeft(cycle) > 0, 'Execution budget exhausted. Extend it to continue.');
+    if (cycle) requireState(cycle.used < cycle.limits.turns && timeLeft(cycle) > 0, 'Paused by the safety stop. Choose Keep going to continue.');
     const broker = api.communication(run.id, managed, contexts.get(run.id), clockFor(id), work);
     let message;
     switch (input.action) {
