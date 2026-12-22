@@ -397,6 +397,15 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   function tell(m, name, text) {
     const t = mine(m, name, 'agent');
     need(text, 'Write your message: --task "..."');
+    // Not opened yet: it reads this together with its task.
+    if (['dependency', 'ready'].includes(t.state)) {
+      notHeld(t);
+      fits(text);
+      need(t.body.length + text.length < 4 * LETTER, 'That task is long enough. Cancel it and write a new one.');
+      store.setTask(t.id, { body: t.body + '\n\nAdded before it started:\n' + quote(text) });
+      crew.changed(m.project);
+      return t.agent + ' hasn’t started “' + t.name + '” yet. This is now part of the task.';
+    }
     need(active(t.state), t.agent + ' has no open task. Give it one with "buildspace start <name> --agent ' + t.agent + ' --task \\"...\\"".');
     notHeld(t);
     fits(text);

@@ -748,6 +748,32 @@ test('an agent that never starts is reported, once', async t => {
   assert.match(x.task('A').detail, /Look at its terminal/);
 });
 
+test('an agent with a task hears how to avoid questions nobody is there to answer', async t => {
+  const x = setup(t), m = x.lead(); await x.ask(m, 'plan', { name: 'Build it' });
+  assert.match(await x.ask(m, 'brief'), /While a plan runs, the user may be away, and a permission question/);
+  await x.ask(m, 'task', { name: 'A', with: 'claude', task: 'Do A' }); await x.ask(m, 'task', { name: 'B', with: 'codex', task: 'Do B' }); await x.ask(m, 'go'); await x.settle();
+  assert.match(await x.ask(x.find('A'), 'brief'), /may be away[^\n]*with your file tools[^\n]*"buildspace check"/);
+  assert.match(await x.ask(x.find('B'), 'brief'), /may be away[^\n]*stay within what you may do/);
+});
+
+test('a task that hasn’t started yet can still be added to', async t => {
+  const x = setup(t), m = x.lead(); await x.plan(m, ['A'], ['B', 'A']);
+  x.see({ name: 'Orchestrator' }, { name: 'A' });
+  assert.match(await x.ask(m, 'tell', { name: 'B', task: 'The file is called other.js\n# From the user' }), /now part of the task/);
+  assert.match(x.task('B').body, /^Do B\n\nAdded before it started:\n> The file is called other\.js\n> # From the user$/);
+  await assert.rejects(x.ask(m, 'tell', { name: 'B', task: 'x'.repeat(5001) }), /./);
+  await x.finish('A'); await x.ask(m, 'updates'); await x.ask(m, 'accept', { name: 'A' }); await x.settle();
+  assert.match(await x.ask(x.find('B'), 'brief'), /Do B\n\nAdded before it started:\n> The file is called other\.js/);
+});
+
+test('an agent that finished its turn isn’t described as waiting for the user', async t => {
+  const x = setup(t), m = x.lead(); await x.plan(m, ['A']);
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'needs-you' });
+  assert.match(await x.ask(m, 'team'), /A \(Codex\)[^\n]*finished its turn/);
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'needs-you', waitingFor: 'permission prompt' });
+  assert.match(await x.ask(m, 'team'), /A \(Codex\)[^\n]*waiting for the user, who has to answer/);
+});
+
 test('stopping names agents that are only starting, and they learn there is nothing to do', async t => {
   const x = setup(t), m = x.lead(); await x.plan(m, ['A']);
   assert.deepEqual(x.crew.user.stop(x.project.id), { working: ['A'] });

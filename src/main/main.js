@@ -1076,7 +1076,12 @@ async function captureForDev(out, js) {
   app.quit();
 }
 
-app.on('window-all-closed', () => {
+// Quitting directly (Cmd+Q with nothing open, or a script) never reports "all windows closed", so
+// both ways end here. A terminal left open would keep the app waiting for it forever.
+let shutDown = false;
+function shutdown() {
+  if (shutDown) return;
+  shutDown = true;
   adapter.managed?.shutdown();
   crew?.shutdown(); // before the terminals go, so this doesn't look like every agent crashed
   terminals?.closeAll();
@@ -1084,5 +1089,9 @@ app.on('window-all-closed', () => {
   teams?.work.stopTests();
   monitor?.stop();
   db?.close();
+}
+app.on('will-quit', shutdown);
+app.on('window-all-closed', () => {
+  shutdown();
   app.quit();
 });

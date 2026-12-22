@@ -278,12 +278,13 @@ Checked offline with the real programs, a fake key and a stand-in server (SPIKE.
 
 ### Result (2026-12-22)
 
-Steps 7.5.1 to 7.5.9 are built. 7.5.10, the live scenarios, needs the owner's OK and hasn't run.
+Steps 7.5.1 to 7.5.9 are built. The owner allowed the live scenarios (7.5.10) on 2026-12-22. Results are in FINAL-TESTS.md.
 
 - **Tests**: 470 of 470 on Windows, up from 399. The AIs in them are stand-ins.
 - **Rehearsals**: whole objectives in the real app with the real Claude Code and Codex programs, talking to a local stand-in server instead of an account. The list is in FINAL-TESTS.md. They prove the plumbing, not how well real AIs plan or code.
 - **Independent review** of the first version: 22 findings, 6 of them serious, among them running a command through a crafted message, accepting work that wasn't tested, and one AI's text passing for the user's decision. All are fixed, each with a test.
 - **Found by rehearsing**: Codex refuses `--add-dir` when continuing a conversation, so agents stayed silent after a restart. A question could close itself. The orchestrator could answer an agent that was waiting for the user's permission. An agent that was just starting when the user pressed Stop was still told to begin. A half-written plan was forgotten after a restart. All fixed.
+- **Found with real AIs**: the orchestrator couldn't add to a task that hadn't started, an agent that had finished its turn was described as waiting for the user, quitting without the window's close button could hang, and Claude Code agents asked permission for shell commands they didn't need. The first three are fixed. Agents are now told what doesn't need a question; no permission was loosened.
 - **Database**: version 12 adds `crew_rules`, `crew_goals`, `crew_tasks`, `crew_asks`, `crew_mail`, `crew_control` and `crew_log`. Existing data isn't changed.
 
 ### Limits that remain

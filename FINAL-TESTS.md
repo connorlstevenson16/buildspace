@@ -170,12 +170,12 @@ Checked offline in the real app on Windows, with the real Claude Code and Codex 
 - [x] Close BuildSpace in the middle, reopen, resume. Same conversations, nothing done twice.
 - [x] The project's own branch is untouched in all of these.
 
-With real AIs, each needs the owner's OK because it uses quota:
+With real AIs, on Windows, authorized by the owner on 2026-12-22. Claude Code 2.1.355 as the orchestrator and one agent, Codex 0.179.0 as the other. A tip calculator in a throwaway project, 15 AI replies. A script typed the user's messages and clicked. The owner answered trust and permission questions.
 
 - [ ] **A** Autonomous: the small app with frontend, backend, database, tests and docs, split between Claude Code and Codex, reviewed and tested.
-- [ ] **B** Approval-based: a smaller objective. Say no once, and check that no stays no, also through `buildspace`.
-- [ ] **C** Watch an agent, take control, give it a different instruction, return it.
-- [ ] **D** Close and reopen BuildSpace in the middle.
+- [x] **B** Approval-based: a plan was refused, and nothing opened. A changed plan was approved, and its agents opened. That the same plan can't be asked for twice is covered by tests, not by this run.
+- [x] **C** Took control of the Codex agent and gave it an extra task. The orchestrator said it couldn't send it anything meanwhile. After the return it read the new version, asked for the outstanding change, checked it and accepted it.
+- [x] **D** BuildSpace ended without closing properly while an agent was starting. After reopening it was paused with nothing running. **Resume** went on, nothing was done twice, and the objective finished with 13 passing tests. The main branch was untouched.
 - [ ] **E** Ordinary terminals, files, Git changes and independent agents without an orchestrator.
 - [ ] Antigravity as an agent and as the orchestrator. It can't be woken.
 - [ ] Everything above on a real Mac.
