@@ -1,0 +1,21 @@
+{
+  "agents": [
+    {
+      "key": "analyst",
+      "name": "Cache Boundary Analyst",
+      "role": "Analyze",
+      "provider": "codex",
+      "parent": "sun"
+    }
+  ],
+  "tasks": [
+    {
+      "key": "analysis",
+      "worker": "analyst",
+      "title": "Diagnose cache TTL boundary comparison",
+      "instructions": "Trace TESTTRACE. Include this exact trace ID in your report. Read-only: use no tools, make no edits, run no tests. Use only this supplied README.md evidence: 'Trace TESTTRACE. Single monotonic clock in seconds. Write at 1000, TTL 60, expiry 1060. No refresh or rounding. Valid for age < 60. Reads at 1059 HIT, 1060 HIT, 1061 MISS. Current comparison age <= 60.' Scope strictly to the comparison and one proposed boundary test. (1) Compute the age at each read and compare the observed result with the result required by the stated validity rule. (2) Identify which read is wrong and explain how the current comparison causes it. (3) State the minimal corrected comparison as a proposal only. (4) Propose a boundary test covering reads at 1059, 1060 and 1061 with expected results. Quote the README text supporting each claim. No source code was supplied, so flag that the implementation itself is unseen, and do not claim that any fix was applied or any test was run.",
+      "criteria": "Report contains the exact trace ID TESTTRACE; gives ages 59, 60 and 61 with observed versus required results; identifies the mismatching read and its cause in the comparison, with README quotes; proposes a minimal comparison correction; specifies a boundary test with expected results for 1059, 1060 and 1061; labels the fix and test as proposed and unverified; notes that source code was not supplied; stays within the comparison and boundary test scope.",
+      "dependsOn": []
+    }
+  ]
+}

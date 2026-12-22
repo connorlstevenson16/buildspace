@@ -95,7 +95,8 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
       });
       if (!ok || id !== project?.id) return;
       for (const [key, [, el]] of Object.entries(fields)) {
-        if (key === 'priority') args[key] = el.valueAsNumber;
+        if (key === 'automatic') args[key] = el.value === 'yes';
+        else if (['turns','minutes','concurrency','priority'].includes(key)) args[key] = el.valueAsNumber;
         else if (key === 'workspace') args[key] = el.value || null;
         else args[key] = el.multiple ? Array.from(el.selectedOptions, o => o.value) : el.value.trim();
       }
@@ -106,9 +107,11 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     try {
       const result = bridge.teamAct(id, { ...args, action, ...request });
       schedule(id);
+      if (action === 'plan') open('Tasks');
       const key = await result;
       if (id !== project?.id) return;
       await refresh(id);
+
       if (id === project?.id && action === 'create' && !panel.hidden) inspect(key);
     } catch (error) {
       if (id === project?.id) { failure = error.message; if (panel.hidden) open(); else draw(); }
@@ -124,7 +127,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     const policy = mode.value;
     mode.value = data().policy;
     const more = policy === 'autonomous';
-    const explain = more ? 'Allow up to four handoffs per exchange you start. No automatic hiring, writing, merging or continuous work.' :
+    const explain = more ? 'Use bounded handoffs. Each new coordinated objective asks separately before automatic team creation. No edits or continuous work.' :
       policy === 'manual' ? 'Suspend delegation. Existing sessions stay open.' : 'Review every handoff before it goes to a provider.';
     act('mode', { policy }, more || active() ? 'Change project mode?' : null,
       explain + ' Switching pauses a running plan. Already sent turns may finish. Check their results before resuming.');
@@ -153,7 +156,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
           button('Stop all runs', () => act('stopAll', {}, 'Stop all runs?',
             'Cancel all enabled project runs and interrupt their managed turns. Manual projects, manual takeovers and ordinary terminals stay open.', {}, true))),
       note(manual() ? 'Manage terminals yourself. Switch modes above to start a team.' :
-        turns() + ' Add the team yourself. No automatic creation or continuous runs.'),
+        turns() + ' Choose New objective to let the Sun propose a team and plan. No edits or continuous runs.'),
       data().starting && note('Opening conversation…'),
       !manual() && !lead && !data().starting && button('Add Sun', () => create(), 'primary-sm'),
       lead && button(independent ? 'Show team orbits' : 'Show all sessions', () => {
@@ -212,8 +215,45 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
   }
 
   function objective(a) {
-    return button('New objective', () => act('objective', { agent: a.id }, 'Ask the Sun for a plan?',
-      'Send one subscription prompt. Use the response to define and approve tasks yourself.', { text: text('Objective') }), 'primary-sm');
+    const budget = (name, value, max) => [name, h('input', { type: 'number', min: 1, max, value })];
+    return row(button('New objective', () => act('plan', { agent: a.id }, 'Coordinate a read-only objective?',
+      'Uses subscription turns. The Sun receives recent project objectives and summaries. Selected excerpts go to the Sun and assigned sessions. Only include files safe to share. No edits or commands.', {
+        text: text('Objective'),
+        paths: text('Optional relative paths, one per line. First 3,500 characters each.'),
+        providers: ['Worker providers', select([['both','Claude Code and Codex'], ['codex','Codex'], ['claude-code','Claude Code']])],
+        turns: budget('Total turns including planning and review', 12, 500),
+        minutes: budget('Minutes from submission', 15, 240),
+        concurrency: budget('Simultaneous scheduled turns', 2, 16),
+        ...(data().policy === 'autonomous' ? { automatic: ['New agents and execution', select([
+          ['no','Ask me to approve the plan first'], ['yes','Authorize this plan to create agents and run automatically'],
+        ])] } : {}),
+      }), 'primary-sm'), button('Plan manually', () => act('objective', { agent: a.id }, 'Ask the Sun for a plan?',
+      'Send one subscription prompt. Use the response to define and approve tasks yourself.', { text: text('Objective') })));
+  }
+  function coordination(r, c) {
+    const plan = c.proposal;
+    const canRun = !manual() && !data().coordinating && c.used < c.limits.turns && Date.now() < c.deadline;
+    const autonomous = data().policy === 'autonomous';
+    const budget = (c.limits.turns - c.used) + ' turns remaining until ' + new Date(c.deadline).toLocaleTimeString();
+    const name = key => agent(c.bindings[key] ?? key)?.name ??
+      plan?.agents.find(a => a.key === key)?.name ?? (key === 'sun' ? 'Sun' : key);
+    return [
+      section('Coordination \u00b7 ' + c.phase), note(budget + ' \u00b7 ' + c.limits.concurrency + ' parallel'),
+      c.reason && note(c.reason), c.report && block(c.report),
+      c.phase === 'proposed' && plan && [
+        section('Proposed team and tasks'),
+        plan.agents.map(a => block([a.name, label(a.provider), a.role, 'Reports to ' + name(a.parent)].join(' \u00b7 '))),
+        plan.tasks.map(t => h('article', { class: 'team-card' }, h('strong', {}, t.title),
+          note(name(t.worker)), block(t.instructions), block(t.criteria),
+          t.dependsOn.length > 0 && note('Requires ' + t.dependsOn.map(k => plan.tasks.find(x => x.key === k).title).join(', ')))),
+        canRun && button(autonomous ? 'Approve and run' : 'Approve and create team', () =>
+          act('provision', {}, 'Approve this plan?', 'Open ' + plan.agents.length + ' new managed conversations. ' +
+            (autonomous ? 'Start eligible tasks. ' + budget : 'Review each handoff separately.')), 'primary-sm'),
+      ],
+      canRun && r.status === 'running' && ['waiting','ready','interrupted'].includes(c.phase) &&
+        button(autonomous ? 'Continue schedule' : 'Request final review', () => act(autonomous ? 'schedule' : 'summarize', {},
+          'Continue this plan?', autonomous ? budget : 'One Sun turn once reports are ready.')),
+    ];
   }
   function plan(r) {
     const workers = team().filter(a => a.parent && a.connected && !a.manual);
@@ -221,9 +261,12 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     const deps = select(tasks.map(t => [t.id, t.title]));
     deps.multiple = true;
     const running = !manual() && r.status === 'running';
-    const planning = !manual() && r.status === 'planning';
+    const c = data().coordination;
+    const offline = !manual() && r.status === 'paused' && c?.phase === 'review';
+    const planning = !c && !manual() && r.status === 'planning';
     return [
       section('Objective · ' + r.status), block(r.objective), r.plan && block(r.plan),
+      c && coordination(r, c),
       button('Open Sun conversation', () => inspect(r.lead)),
       planning && !workers.length && note('Add a planet before assigning work.'),
       !manual() && row(
@@ -235,15 +278,16 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
         planning && tasks.length > 0 && button('Approve plan', () => act('resume', {}, 'Approve plan?',
           'Each exchange starts with your click.', { text: text('Plan', tasks.map(t => t.title).join('\n')) }), 'primary-sm'),
         running && button('Pause', () => act('pause', {})),
-        ['paused', 'blocked'].includes(r.status) && button('Resume', () => act('resume', {}, 'Resume plan?', 'Review outstanding messages before explicitly continuing an exchange.')),
-        running && tasks.length > 0 && tasks.every(t => t.status === 'completed') && button('Finish', () =>
-          act('finish', {}, 'Finish run?', 'Save your review.', { text: text('Final summary') })),
+        sun()?.connected && ['paused', 'blocked'].includes(r.status) && button('Resume', () => act('resume', {}, 'Resume plan?', 'Review outstanding messages before explicitly continuing an exchange.')),
+        (running || offline) && tasks.length > 0 && tasks.every(t => t.status === 'completed') && button('Finish', () =>
+          act('finish', {}, 'Finish run?', 'Save your review.', { text: text('Final summary', c?.report ?? '') })),
         button('Cancel run', () => act('cancel', {}, 'Cancel run?', 'Cancel outstanding tasks and stop further delivery. Interrupt already running turns separately.', {}, true))),
-      tasks.map(t => taskCard(t, running, workers)), section('Exchange history'),
+      tasks.map(t => taskCard(t, running, workers, offline)), section('Exchange history'),
       messages(data().messages.filter(m => m.run === r.id)),
     ];
   }
-  function taskCard(t, running, workers) {
+  function taskCard(t, running, workers, offline = false) {
+    const replacements = workers.filter(a => a.id !== t.assignee);
     const a = agent(t.assignee), args = { task: t.id };
     const dependencies = data().dependencies.filter(d => d.task === t.id)
       .map(d => data().tasks.find(p => p.id === d.prerequisite));
@@ -264,7 +308,10 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
           exchange('Delegate', 'delegate', args),
         !manual() && workers.length > 0 && !delegated && t.status === 'pending' && button('Reassign', () => act('assign', args,
           'Reassign task?', t.title, { agent: ['Worker', select(choices(workers), t.assignee)] })),
-        running && t.status === 'review' && !t.reconcile && button('Accept result', () => act('accept', args,
+        running && !t.reconcile && t.status === 'blocked' && replacements.length > 0 &&
+          data().messages.findLast(m => m.task === t.id)?.recipient === null &&
+          exchange('Replace worker', 'replace', args, { agent: ['Replacement worker', select(choices(replacements))] }),
+        (running || offline) && t.status === 'review' && !t.reconcile && button('Accept result', () => act('accept', args,
           'Accept result?', 'Mark this task complete. No Git changes will be merged.')),
         !manual() && !t.finished && button('Cancel task', () => act('cancelTask', args, 'Cancel task?', t.title, {}, true))));
   }

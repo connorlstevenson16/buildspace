@@ -1,3 +1,4 @@
+import { briefing } from './orchestration/briefing.js';
 import { randomUUID } from 'node:crypto';
 import { messagePrompt, messageReply } from './message-protocol.js';
 
@@ -92,6 +93,27 @@ export function createCommunication(context, run, managed) {
       return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'revision', content, replyTo: last.id });
     });
   }
+  // Human-selected replacement after an acknowledged blocker. A unique
+  // reply_to records the decision without replaying the original attempt.
+  function reassign(taskId, workerId) {
+    return write(() => {
+      running();
+      const t = task(run, taskId);
+      const previous = eligible(t);
+      const worker = agent(workerId);
+      check(t.status === 'blocked' && previous.id !== worker.id && worker.parent &&
+        !worker.manual && !previous.manual, 'No replaceable blocked assignment.');
+      channel(worker);
+      const last = one(`SELECT m.id,d.stage FROM orch_messages m JOIN orch_dispatch d ON d.message=m.id
+        WHERE m.task=? ORDER BY m.rowid DESC LIMIT 1`, t.id);
+      check(last?.stage === 'inbox', 'Wait for the blocker report.');
+      exec(`UPDATE orch_tasks SET assignee=?,workspace=?,user_assigned=1,retries=retries+1,updated=?
+        WHERE id=?`, worker.id, worker.workspace, Date.now(), taskId);
+      event('reassigned', { run, task: taskId, agent: worker.id, detail: previous.id });
+      return queue({ recipient: worker.parent, destination: worker.id, task: taskId,
+        type: 'reassignment-request', stage: 'delegate', content: t.summary ?? t.title, replyTo: last.id });
+    });
+  }
   function discuss({ id, from, to, topic }) {
     return write(() => {
       running();
@@ -122,7 +144,7 @@ export function createCommunication(context, run, managed) {
       const worker = eligible(t);
       check(guards[worker.id] !== undefined, 'Assignment changed.');
       if (m.stage === 'delegate') check(worker.id === m.destination && worker.parent === m.recipient &&
-        t.status === 'pending', 'Assignment changed.');
+        t.status === (m.type === 'reassignment-request' ? 'blocked' : 'pending'), 'Assignment changed.');
       if (m.stage === 'work') check(worker.id === m.recipient && (worker.parent === m.sender || (m.sender === null && ['answer', 'revision'].includes(m.type))) &&
         (status === 'sent' ? t.status === 'working' : m.type === 'revision' ? t.status === 'review' : ['pending', 'working', 'blocked'].includes(t.status)), 'Assignment changed.');
     }
@@ -180,7 +202,11 @@ export function createCommunication(context, run, managed) {
     let turn = null;
     try {
       const { view, t, r } = write(() => validate(read(id), 'reserved'));
-      const prompt = messagePrompt(m.stage, {
+      const recipient = agent(m.recipient);
+      const header = briefing(recipient, recipient.parent ? agent(recipient.parent) : null, context.policy,
+        context.projectName, m.task ? context.context : {});
+      const prompt = header + '\n' + messagePrompt(m.stage, {
+        prerequisites: t ? context.prerequisites(t.id).map(p => ({ title: p.title, summary: p.summary?.slice(0, 1500) })) : undefined,
         kind: m.type, content: m.content, role: agent(m.recipient).role,
         from: m.sender ? agent(m.sender).role : 'local user',
         to: m.destination ? agent(m.destination).role : undefined,
@@ -194,6 +220,7 @@ export function createCommunication(context, run, managed) {
         check(checked.view === view, 'Provider channel changed.');
         if (m.type === 'revision') context.revise(m.task);
         else if (m.stage === 'work' && checked.t.status !== 'working') transition(run, agent(m.recipient), m.task, 'working');
+        context.charge();
         mark(m, 'sent');
       }));
       check(typeof result.turnId === 'string' && result.turnId.length <= 256 && result.turnId.length, 'Missing turn receipt.');
@@ -223,7 +250,7 @@ export function createCommunication(context, run, managed) {
   }
 
   return {
-    delegate, discuss, followUp, revise, deliver,
+    delegate, discuss, followUp, revise, reassign, deliver,
     async relay(id, limit = 3) {
       check(Number.isInteger(limit) && limit >= 1 && limit <= 6, 'Invalid exchange limit.');
       for (let i = 0; id && i < limit; i++) {

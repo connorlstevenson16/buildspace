@@ -1,0 +1,83 @@
+import { randomUUID } from 'node:crypto';
+
+function requirePlan(ok, reason) {
+  if (!ok) throw new Error(reason);
+}
+const string = (s, limit) => typeof s === 'string' && s.length <= limit && s.trim() && !s.includes('\0');
+const key = s => typeof s === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(s) &&
+  !['sun', 'constructor', 'prototype'].includes(s);
+const fields = (obj, names) => obj && !Array.isArray(obj) && typeof obj === 'object' &&
+  Object.keys(obj).length === names.length && names.every(k => Object.hasOwn(obj, k));
+
+export function bounds(input, policy) {
+  const { turns = 12, minutes = 15, concurrency = 2, providers = 'both', automatic = false } = input;
+  for (const [value, max] of [[turns, 500], [minutes, 240], [concurrency, 16]]) {
+    requirePlan(Number.isSafeInteger(value) && value >= 1 && value <= max, 'Invalid execution budget.');
+  }
+  requirePlan(['both', 'codex', 'claude-code'].includes(providers), 'Invalid worker provider.');
+  requirePlan(typeof automatic === 'boolean' && (!automatic || policy === 'autonomous'),
+    'Automatic provisioning requires explicit autonomous mode.');
+  return { turns, minutes, concurrency, providers, automatic };
+}
+
+export function planPrompt(header, objective, team, limits) {
+  const prompt = [header,
+    'Propose a read-only analysis plan. Return only a JSON object with exactly this shape:',
+    '{"agents":[{"key":"analyst","name":"Analyst","role":"Analyze","provider":"codex","parent":"sun"}],"tasks":[{"key":"analysis","worker":"analyst","title":"Assess","instructions":"Analyze supplied evidence","criteria":"Cite evidence","dependsOn":[]}]}',
+    'Use lower-case local keys starting with a letter. No extra fields. Reuse a listed worker by its exact id instead of declaring it. Declare only new workers. Parent is sun or a planet key or id. A moon cannot have children. Each new worker must have work or a working child. Use only the allowed worker providers. Both means codex or claude-code.',
+    'Each planet task costs at least three turns, a moon task four. Reserve one turn each for planning and final review. Use independent tasks where possible. Dependencies reference task keys. No file edits or running tests. Ask for evidence in task instructions.',
+    JSON.stringify({ objective, team, limits })].join('\n');
+  requirePlan(prompt.length <= 32000, 'Planning context too large.');
+  return prompt;
+}
+
+export function parsePlan(raw, team, limits) {
+  requirePlan(string(raw, 30000), 'Plan missing or too large.');
+  let plan;
+  try { plan = JSON.parse(raw); } catch { throw new Error('Expected a JSON plan.'); }
+  requirePlan(fields(plan, ['agents', 'tasks']) && Array.isArray(plan.agents) && Array.isArray(plan.tasks) &&
+    plan.tasks.length, 'Invalid plan structure.');
+  const allowed = p => ['codex', 'claude-code'].includes(p) && (limits.providers === 'both' || limits.providers === p);
+  const workers = new Map(team.map(a => [a.id, a]));
+  const names = new Set(team.map(a => a.name.toLowerCase()));
+  const fresh = new Map();
+  for (const a of plan.agents) {
+    requirePlan(fields(a, ['key', 'parent', 'name', 'role', 'provider']) && key(a.key) && !fresh.has(a.key) &&
+      !workers.has(a.key) && allowed(a.provider) && string(a.role, 120) && string(a.name, 120) &&
+      !names.has(a.name.trim().toLowerCase()), 'Invalid or duplicate proposed worker.');
+    fresh.set(a.key, a);
+    names.add(a.name.trim().toLowerCase());
+  }
+  for (const a of fresh.values()) {
+    requirePlan(a.parent === 'sun' || workers.get(a.parent)?.kind === 'planet' ||
+      fresh.get(a.parent)?.parent === 'sun', 'Invalid helper parent or excessive depth.');
+  }
+  const remaining = new Map(), used = new Set();
+  let minimum = 2;
+  for (const t of plan.tasks) {
+    requirePlan(fields(t, ['key', 'worker', 'title', 'instructions', 'criteria', 'dependsOn']) &&
+      key(t.key) && !remaining.has(t.key) && string(t.title, 300) && string(t.instructions, 4000) &&
+      string(t.criteria, 1500) && Array.isArray(t.dependsOn) && t.dependsOn.every(key) &&
+      new Set(t.dependsOn).size === t.dependsOn.length, 'Invalid task or duplicate key.');
+    const a = fresh.get(t.worker) ?? workers.get(t.worker);
+    requirePlan(a && allowed(a.provider) && a.kind !== 'sun', 'Unknown or disallowed worker.');
+    used.add(t.worker);
+    used.add(a.parent);
+    minimum += (a.kind ? a.kind === 'moon' : a.parent !== 'sun') ? 4 : 3;
+    remaining.set(t.key, t);
+  }
+  requirePlan([...fresh.keys()].every(k => used.has(k)), 'Unused worker requested.');
+  requirePlan(minimum <= limits.turns, 'Plan exceeds turn budget.');
+  const tasks = [], done = new Set();
+  while (remaining.size) {
+    const before = remaining.size;
+    for (const [id, task] of remaining) {
+      if (!task.dependsOn.every(k => done.has(k))) continue;
+      tasks.push({ ...task, id: randomUUID() });
+      done.add(id);
+      remaining.delete(id);
+    }
+    requirePlan(before > remaining.size, 'Missing or circular prerequisite.');
+  }
+  return { agents: plan.agents.sort((a, b) => Number(b.parent === 'sun') - Number(a.parent === 'sun')), tasks, minimum };
+}

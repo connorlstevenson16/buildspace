@@ -113,6 +113,14 @@ const migrations = [`
     notifications TEXT NOT NULL DEFAULT 'important' CHECK(notifications IN ('sun','important','all','inspect')),
     revision INTEGER NOT NULL DEFAULT 0
   ) STRICT;
+`, `
+  CREATE TABLE orch_coordination (
+    run TEXT PRIMARY KEY REFERENCES orch_runs,
+    limits TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+    deadline INTEGER NOT NULL, proposal TEXT, bindings TEXT NOT NULL DEFAULT '{}',
+    phase TEXT NOT NULL DEFAULT 'planning', reason TEXT, report TEXT,
+    epoch INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
 `];
 
 export function migrateOrchestration(db, legacySchema) {
@@ -128,6 +136,12 @@ export function migrateOrchestration(db, legacySchema) {
     // The running desktop instance owns the database. Startup only records
     // abandoned attempts. There is no automatic dispatch on open.
     db.exec(`
+      INSERT INTO orch_events(scope,run,type,detail,created)
+        SELECT r.scope,r.id,'coordination-interrupted','restart',CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        FROM orch_runs r JOIN orch_coordination c ON c.run=r.id WHERE r.finished IS NULL AND c.phase IN ('planning','creating','scheduling','summarizing');
+      UPDATE orch_runs SET status='paused' WHERE status='running' AND id IN (SELECT run FROM orch_coordination);
+      UPDATE orch_coordination SET phase='interrupted',reason='Restarted. Inspect saved work before starting a fresh run.',epoch=epoch+1
+        WHERE run IN (SELECT id FROM orch_runs WHERE finished IS NULL) AND phase IN ('planning','creating','scheduling','summarizing');
       INSERT INTO orch_events(scope,run,agent,task,message,type,created)
       SELECT m.scope,m.run,m.recipient,m.task,m.id,
         CASE d.status WHEN 'sent' THEN 'delivery-uncertain' ELSE 'delivery-failed' END,

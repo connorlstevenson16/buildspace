@@ -39,7 +39,7 @@ export function orchestration(db, projectId, monitor) {
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(r => ({ ...r }));
   const exec = (sql, ...args) => db.prepare(sql).run(...args);
-  const project = one('SELECT path,created_at FROM projects WHERE id=?', projectId);
+  const project = one('SELECT name,path,created_at FROM projects WHERE id=?', projectId);
   check(project, 'Unknown project.');
   const current = () => one('SELECT * FROM orch_projects WHERE project=?', projectId);
   let scope = current()?.scope;
@@ -114,6 +114,12 @@ export function orchestration(db, projectId, monitor) {
 
   // Only a user action can expand authority. Keep the original configure()
   // strict for non-interactive callers. A switch never resumes work.
+  function invalidatePass(run) {
+    exec(`UPDATE orch_coordination SET epoch=epoch+1, phase=CASE
+      WHEN phase IN ('planning','creating','scheduling','summarizing') THEN 'interrupted'
+      ELSE phase END WHERE run=?`, run);
+  }
+
   function changePolicy(policy, revision, confirmed) {
     const next = transaction(db, () => {
       const prev = preferences();
@@ -127,6 +133,7 @@ export function orchestration(db, projectId, monitor) {
       exec(`INSERT INTO orch_preferences(scope,autonomous,revision) VALUES(?,?,1)
         ON CONFLICT(scope) DO UPDATE SET autonomous=excluded.autonomous,revision=revision+1`, id, Number(policy === 'autonomous'));
       const r = scope && active();
+      if (r) invalidatePass(r.id);
       if (r?.status === 'running') {
         exec("UPDATE orch_runs SET status='paused',updated=? WHERE id=?", Date.now(), r.id);
         event('run-paused', { run: r.id, detail: 'mode change' });
@@ -175,7 +182,7 @@ export function orchestration(db, projectId, monitor) {
     });
   }
 
-  function startRun({ id = randomUUID(), lead, objective }) {
+  function startRun({ id = randomUUID(), lead, objective }, limits) {
     return write(mode => {
       check(mode === 'orchestrated', 'Continuous execution requires future budget controls.');
       const sun = agent(lead);
@@ -184,6 +191,8 @@ export function orchestration(db, projectId, monitor) {
       const now = Date.now();
       exec(`INSERT INTO orch_runs(id,scope,lead,objective,mode,status,created,updated)
         VALUES(?,?,?,?,?,'planning',?,?)`, key(id), scope, lead, text(objective), mode, now, now);
+      if (limits) exec('INSERT INTO orch_coordination(run,limits,deadline) VALUES(?,?,?)',
+        id, JSON.stringify(limits), now + limits.minutes * 60000);
       event('planning', { run: id, agent: lead });
       return id;
     });
@@ -226,8 +235,10 @@ export function orchestration(db, projectId, monitor) {
   function runState(id, status, detail) {
     write(() => {
       const r = active();
-      check(r && r.id === id && runEdges[r.status]?.includes(status), 'Invalid run transition.');
+      const archive = r?.status === 'paused' && status === 'completed' && coordination(id)?.phase === 'review';
+      check(r && r.id === id && (archive || runEdges[r.status]?.includes(status)), 'Invalid run transition.');
       const closing = !runEdges[status];
+      if (status !== 'running') invalidatePass(id);
       if (status === 'completed') {
         const tasks = all('SELECT status FROM orch_tasks WHERE run=?', id);
         check(tasks.length && tasks.every(t => t.status === 'completed'), 'Incomplete tasks.');
@@ -248,6 +259,48 @@ export function orchestration(db, projectId, monitor) {
         status === 'completed' ? text(detail) : null, status === 'failed' ? text(detail) : null, id);
       event('run-' + status, { run: id });
     });
+  }
+
+  function coordination(run) {
+    verify();
+    const row = run && one(`SELECT c.* FROM orch_coordination c JOIN orch_runs r ON c.run=r.id
+      WHERE c.run=? AND r.scope=?`, run, scope);
+    if (!row) return null;
+    return { ...row, proposal: JSON.parse(row.proposal), limits: JSON.parse(row.limits), bindings: JSON.parse(row.bindings) };
+  }
+
+  // Main-only. Model output never selects an operation, binding or budget.
+  function checkpoint(run, epoch, phase, patch = {}) {
+    return write(() => {
+      const c = coordination(run);
+      check(c && c.epoch === epoch && active()?.id === run, 'Coordination interrupted.');
+      if (phase === 'ready') {
+        check(active().status === 'planning' && c.phase === 'creating', 'Unexpected plan state.');
+        const user = commands(run, null, true);
+        const ids = new Map(c.proposal.tasks.map(t => [t.key, t.id]));
+        for (const t of c.proposal.tasks) user.addTask({
+          id: t.id, title: t.title, instructions: t.instructions, criteria: t.criteria,
+          assignee: c.bindings[t.worker] ?? t.worker, dependencies: t.dependsOn.map(k => ids.get(k)),
+        });
+        available(agent(active().lead));
+        exec("UPDATE orch_runs SET status='running',plan=?,updated=? WHERE id=?",
+          c.proposal.tasks.map(t => t.title).join('\n'), Date.now(), run);
+        event('run-running', { run });
+      }
+      exec('UPDATE orch_coordination SET phase=?,proposal=?,bindings=?,report=?,reason=? WHERE run=?',
+        phase, JSON.stringify(patch.proposal ?? c.proposal), JSON.stringify(patch.bindings ?? c.bindings),
+        patch.report ?? c.report, patch.reason ?? null, run);
+      event('coordination-' + phase, { run, detail: patch.reason ?? null });
+    });
+  }
+
+  function charge(run, epoch) {
+    const c = coordination(run);
+    check(c && c.epoch === epoch && active()?.id === run && ['planning','running'].includes(active().status),
+      'Stale coordination.');
+    check(Date.now() < c.deadline && c.used < c.limits.turns, 'Execution budget exhausted.');
+    exec('UPDATE orch_coordination SET used=used+1 WHERE run=?', run);
+    event('turn-reserved', { run });
   }
 
   // Bind once in main. Command bodies never choose their actor. No provider
@@ -337,7 +390,9 @@ export function orchestration(db, projectId, monitor) {
         change(r => {
           const t = task(run, id);
           check(taskEdges[t.status]?.includes(status), 'Invalid task transition.');
-          check(status === 'cancelled' ? !actor : r.status === 'running', 'User cancellation or running plan required.');
+          const offline = !actor && r.status === 'paused' && status === 'completed' && !t.reconcile &&
+            coordination(run)?.phase === 'review';
+          check(status === 'cancelled' ? !actor : offline || r.status === 'running', 'User cancellation or running plan required.');
           if (actor) {
             check(!t.reconcile, 'Reconcile with the user first.');
             check(actor === t.assignee && ['working', 'blocked', 'review', 'failed'].includes(status)
@@ -394,6 +449,14 @@ export function orchestration(db, projectId, monitor) {
 
   return {
     mode: verify, preferences, changePolicy,
+    suspendPlanning(run) {
+      write(() => {
+        check(active()?.id === run && active().status === 'planning' && coordination(run), 'No planning pass.');
+        invalidatePass(run);
+        event('coordination-interrupted', { run, detail: 'User paused planning' });
+      });
+    }, coordination, checkpoint,
+    reserveTurn: (run, epoch) => write(() => charge(run, epoch)),
     userEvent(id, type, detail) {
       transaction(db, () => {
         verify();
@@ -411,13 +474,21 @@ export function orchestration(db, projectId, monitor) {
         event('notifications', { detail: value });
       });
     },
-    communication(run, managed) {
+    communication(run, managed, context = {}) {
       check(verify() === 'orchestrated' && active()?.id === key(run), 'No active orchestration.');
       const revision = preferences().revision;
+      const epoch = coordination(run)?.epoch;
       return createCommunication({
         scope, projectId, write, one, exec, agent, task, available, event,
-        active: () => preferences().revision === revision ? active() : null,
-        revise: taskId => commands(run, null, true).transition(taskId, 'working'),
+        projectName: project.name, policy: preferences().policy, context,
+        charge: () => { if (epoch != null) charge(run, epoch); },
+        prerequisites: id => all(`SELECT p.title,p.summary FROM orch_tasks p JOIN orch_dependencies d
+          ON d.prerequisite=p.id WHERE d.task=? AND p.run=? AND p.status='completed'`, id, run),
+        active: () => preferences().revision === revision && coordination(run)?.epoch === epoch ? active() : null,
+        revise(taskId) {
+          commands(run, null, true).transition(taskId, 'working');
+          exec("UPDATE orch_coordination SET phase='waiting',report=NULL WHERE run=?", run);
+        },
         transition: (id, actor, ...args) => commands(id, actor, true).transition(...args),
       }, run, managed);
     },

@@ -1,3 +1,5 @@
+import { coordinate } from './orchestration/coordinator.js';
+import { briefing } from './orchestration/briefing.js';
 import { randomUUID } from 'node:crypto';
 
 function requireState(ok, message = 'Project changed. Refresh and try again.') {
@@ -6,6 +8,8 @@ function requireState(ok, message = 'Project changed. Refresh and try again.') {
 
 export function createTeamController({ db, managed, monitor, changed }) {
   const starting = new Set();
+  const running = new Set();
+  const contexts = new Map();
   const apiFor = id => db.orchestration(id, monitor);
   const read = (id, selected) => {
     const api = apiFor(id);
@@ -20,10 +24,11 @@ export function createTeamController({ db, managed, monitor, changed }) {
       agent.requests = view.pending();
       if (selected === agent.id) agent.conversation = view.snapshot().events;
     }
-    return { ...data, ...api.preferences(), starting: starting.has(id) };
+    const coordination = api.coordination(data.runs.find(r => !r.finished)?.id);
+    return { ...data, ...api.preferences(), coordination, coordinating: running.has(id), starting: starting.has(id) };
   };
 
-  async function act(id, input) {
+  async function act(id, input, guard) {
     const api = apiFor(id);
     const prefs = api.preferences();
     const data = api.snapshot();
@@ -48,8 +53,16 @@ export function createTeamController({ db, managed, monitor, changed }) {
         if (owner.mode() !== 'orchestrated') continue;
         const snapshot = owner.snapshot();
         const current = snapshot.runs.find(r => !r.finished);
-        if (!current || (!stop && current.status !== 'running')) continue;
+        if (!current) continue;
+        if (!stop && current.status !== 'running') {
+          if (current.status === 'planning' && running.has(project.id) && owner.coordination(current.id)) {
+            owner.suspendPlanning(current.id);
+            changed(project.id);
+          }
+          continue;
+        }
         owner.runState(current.id, stop ? 'cancelled' : 'paused');
+        if (stop) contexts.delete(current.id);
         if (stop) for (const member of snapshot.agents) {
           if (member.manual || member.retired || member.native) continue;
           const channel = managed.find(project.id, member.session_key);
@@ -100,6 +113,21 @@ export function createTeamController({ db, managed, monitor, changed }) {
         return;
     }
     requireState(enabled, 'Enable orchestration first.');
+    const cycle = api.coordination(run?.id);
+    if (['plan', 'provision', 'schedule', 'summarize'].includes(input.action)) {
+      confirmed();
+      const lead = team.find(a => a.id === (run?.lead ?? input.agent));
+      return coordinate({ api, managed, project: db.listProjects().find(p => p.id === id), input, lead,
+        view: lead && managed.find(id, lead.session_key), changed, running, contexts,
+        create: (worker, runId, validate) => act(id, { ...worker, run: runId, action: 'create',
+          confirmed: true, revision: prefs.revision }, validate),
+      });
+    }
+    if (running.has(id) && !guard) requireState(['cancel','pause','priority','cancelTask','ack'].includes(input.action),
+      'Wait for this pass to finish, or pause it.');
+    if (cycle && !guard && run.status === 'planning') requireState(input.action === 'cancel', 'Approve or cancel the proposed plan.');
+    if (cycle && ['assign', 'replace'].includes(input.action)) requireState(cycle.limits.providers === 'both' ||
+      cycle.limits.providers === agent?.provider, 'Provider outside the approved plan.');
     switch (input.action) {
       case 'create': {
         confirmed();
@@ -116,6 +144,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
         try {
           chat = await managed.open({ provider: input.provider, projectId: id, workspaceId: input.workspace ?? null });
           await monitor.poll();
+          guard?.();
           requireState(api.preferences().revision === prefs.revision);
           if (parent) requireState(api.snapshot().agents.some(a => a.id === parent.id && !a.retired &&
             !a.manual && a.generation === parent.generation));
@@ -144,7 +173,7 @@ export function createTeamController({ db, managed, monitor, changed }) {
         requireState(typeof input.text === 'string' && input.text.trim() && input.text.length < 31500, 'Invalid objective.');
         const key = api.startRun({ lead: agent.id, objective: input.text });
         // A planning conversation is advisory. No model output is executable.
-        await view.send('Propose a read-only plan for this objective. Do not perform the work or use tools.\n' + input.text,
+        await view.send(briefing(agent, null, prefs.policy, db.listProjects().find(p => p.id === id).name) + '\nPropose a read-only plan for this objective. Do not perform the work or use tools.\n' + input.text,
           () => {
             const current = api.snapshot();
             requireState(api.preferences().revision === prefs.revision &&
@@ -174,19 +203,21 @@ export function createTeamController({ db, managed, monitor, changed }) {
         return user.transition(input.task, 'completed', input.text);
       case 'reconcile': return api.reconcile(run.id, input.task, input.text);
       case 'pause': return api.runState(run.id, 'paused');
-      case 'cancel': confirmed(); return api.runState(run.id, 'cancelled');
-      case 'finish': confirmed(); return api.runState(run.id, 'completed', input.text);
+      case 'cancel': confirmed(); contexts.delete(run.id); return api.runState(run.id, 'cancelled');
+      case 'finish': confirmed(); api.runState(run.id, 'completed', input.text); contexts.delete(run.id); return;
       case 'resume': confirmed(); return api.runState(run.id, 'running', input.text);
       case 'ack': return api.communication(run.id, managed).acknowledge(input.message);
     }
     confirmed();
-    const broker = api.communication(run.id, managed);
+    if (cycle) requireState(cycle.used < cycle.limits.turns && Date.now() < cycle.deadline, 'Execution budget exhausted.');
+    const broker = api.communication(run.id, managed, contexts.get(run.id));
     let message;
     switch (input.action) {
       case 'delegate':
         requireState(task);
         message = broker.delegate(task.id);
         break;
+      case 'replace': message = broker.reassign(input.task, input.agent); break;
       case 'revise': message = broker.revise(input.task, input.text); break;
       case 'follow': message = broker.followUp(input.message, input.text); break;
       case 'discuss': message = broker.discuss({ id: randomUUID(), from: input.agent, to: input.to, topic: input.text }); break;
@@ -194,7 +225,8 @@ export function createTeamController({ db, managed, monitor, changed }) {
       default: throw new Error('Unknown action.');
     }
     changed(id);
-    await broker.relay(message, prefs.policy === 'autonomous' ? 4 : 1);
+    const turns = prefs.policy === 'autonomous' ? 4 : 1;
+    await broker.relay(message, cycle ? Math.min(turns, cycle.limits.turns - cycle.used) : turns);
   }
 
   return {

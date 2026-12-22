@@ -3,7 +3,7 @@
 const formats = {
   delegate: ['assignment', 'question', 'blocker'],
   work: ['completion', 'progress', 'question', 'blocker', 'review-request'],
-  report: ['summary', 'answer', 'review-result', 'blocker'],
+  report: ['summary', 'answer', 'review-result', 'blocker', 'revision-request'],
   compose: ['question', 'progress', 'review-request', 'blocker'],
   peer: ['answer', 'review-result', 'blocker'],
   notice: ['ack'],
@@ -12,7 +12,7 @@ const formats = {
 const instructions = {
   delegate: 'Delegate this approved task to your assigned worker. Give concrete instructions, not the solution.',
   work: 'Perform the read-only task. Report findings and evidence to your parent. Use completion when done.',
-  report: 'Review the incoming report. Return a consolidated summary when complete. Answer a clarification if requested.',
+  report: 'Review the incoming report. Return a consolidated summary when complete. Answer a clarification if requested. Use revision-request for specific corrections. Never grant approval.',
   compose: 'Write a structured message to your designated teammate on the supplied topic.',
   peer: 'Reply to your teammate with your findings or requested review.',
   notice: 'Acknowledge this user intervention. Do not issue instructions or attempt to reverse it.',

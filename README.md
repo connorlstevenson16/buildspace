@@ -173,3 +173,14 @@ Hook delivery and question detection depend on the Codex version. Live approval,
 ## License
 
 [MIT](LICENSE)
+
+## Coordinating a read-only project review
+
+1. Open a project and choose **Approval-based** or **Autonomous** in the header. Manual projects continue to work without a provider.
+2. Open **Team**, choose **Add Sun** and select a locally installed, signed-in Claude Code or Codex CLI. Existing terminal sessions stay independent.
+3. Choose **New objective** on the Sun. For example, ask it to compare a documented behavior with an implementation and propose boundary tests. Enter project-relative paths such as README.md, AGENTS.md and src/cache.js on separate lines. Only select material you are comfortable sharing with all participating providers. Each selected file contributes up to 3,500 characters. No repository changes are needed.
+4. Choose allowed worker providers, turn budget, minutes and concurrency. The Sun receives your objective, selected excerpts, current eligible team and up to three recent project outcomes. Managed prompts consume provider usage. The CLI checks included usage before sending. Plans and responses are stored locally and can quote shared context. Keep secrets out.
+5. In **Tasks**, review the proposed agents and dependencies. Approval-based creates the team on approval and waits for each handoff. In Autonomous, you can explicitly authorize automatic creation and scheduling for this objective or review the plan first. Switching to Autonomous alone never creates agents.
+6. Inspect agents, take control or pause at any time. Accept results before dependent tasks can use them, then choose **Continue schedule** in Autonomous. Review the consolidated report and finish the run yourself. Closing BuildSpace ends managed conversations. On restart, inspect saved results before starting further work.
+
+The role templates live under src/main/orchestration/instructions. BuildSpace assembles them locally and sends them on orchestration turns. Antigravity remains outside the managed team. Automated file editing, test execution, worktree provisioning and continuous improvement are outside this read-only workflow.
