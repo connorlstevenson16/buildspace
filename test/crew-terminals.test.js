@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { crewTerminal, cliFolder, tools } from '../src/main/crew-terminals.js';
 import { aiTerminalSpec, withProgramFolder } from '../src/main/platform.js';
 
@@ -29,7 +30,23 @@ test('every AI still asks before acting, and none starts working unless told to'
   assert.throws(() => crewTerminal('constructor', options), /Choose/);
 });
 
+test('Claude Code and Codex get their hook for one launch only, as a variable', () => {
+  const at = (tool, platform, how = {}) => crewTerminal(tool, { ...options, ...how, env: { PATH: '/bin' }, platform });
+  for (const how of [{}, { begin: true }, { again: '0123abcd-aaaa' }]) {
+    assert.match(at('claude-code', 'win32', how).args.at(-1), / --settings \$env:BUILDSPACE_CLAUDE_HOOKS\b/);
+    assert.match(at('claude-code', 'darwin', how).args.at(-1), / --settings "\$BUILDSPACE_CLAUDE_HOOKS"/);
+    assert.match(at('codex', 'win32', how).args.at(-1), / -c \$env:BUILDSPACE_CODEX_HOOKS\b/);
+    assert.doesNotMatch(at('codex', 'win32', how).args.at(-1), /bypass-hook-trust/); // the user reviews it
+    assert.doesNotMatch(at('antigravity', 'darwin', how).args.at(-1), /HOOKS/);
+  }
+  const { env } = at('claude-code', 'win32');
+  assert.deepEqual(JSON.parse(readFileSync(env.BUILDSPACE_CLAUDE_HOOKS, 'utf8')).hooks.UserPromptSubmit[0].hooks[0].command, 'buildspace hook');
+  assert.match(env.BUILDSPACE_CODEX_HOOKS, /command='buildspace hook'/);
+  assert.doesNotMatch(env.BUILDSPACE_CODEX_HOOKS, /"/); // PowerShell 5 drops double quotes
+});
+
 test('nothing but plain fixed words can reach the command line', () => {
+  for (const bad of ['A', 'A;b', 'a b', '']) assert.throws(() => aiTerminalSpec(['claude', { env: bad }], { env: {} }), /Unsafe/);
   for (const bad of ["it's", 'a;b', '$(x)', '`x`', 'a"b', 'a|b', 'a&b', '%PATH%', 'a\nb', '']) assert.throws(() => aiTerminalSpec(['claude', bad]), /Unsafe/);
   assert.throws(() => aiTerminalSpec([]), /Unsafe/);
   assert.deepEqual(withProgramFolder({}, '/a', 'darwin'), { PATH: '/a:' });

@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "buildspace hook", "timeout": 10 }] }
+    ]
+  }
+}

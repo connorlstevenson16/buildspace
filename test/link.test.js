@@ -44,6 +44,13 @@ test('refusals, unknown commands and other terminals are explained', async t => 
   assert.match(help.out, /buildspace updates/);
 });
 
+test('the hook adds only what is new, and never gets in the way of a message', async t => {
+  const news = { Data: 'Fixed the logo.', Quiet: '' };
+  const { links } = setup(t, async (who, request) => { assert.deepEqual(request, { command: 'hook', args: {} }); if (who === 'Broken') throw new Error('Oops'); return news[who]; });
+  const replies = await Promise.all([run(links.add('Data'), 'hook'), run(links.add('Quiet'), 'hook'), run(links.add('Broken'), 'hook'), run(null, 'hook')]);
+  assert.deepEqual(replies, [{ code: 0, out: 'Fixed the logo.', err: '' }, ...Array(3).fill({ code: 0, out: '', err: '' })]);
+});
+
 test('only known commands and plain text get through', () => {
   assert.deepEqual(parseRequest('{"command":"team","args":{"who":"x"}}'), { command: 'team', args: {} });
   for (const bad of ['', '[]', 'null', '{"command":"merge"}', '{"command":"start","args":{"name":5}}', '{"command":"start","args":{"task":"a\\u0000b"}}'])

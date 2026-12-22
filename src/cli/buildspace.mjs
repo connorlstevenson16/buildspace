@@ -12,10 +12,17 @@ buildspace changes [name]              what each copy changed and what would cla
 buildspace start <name> --with <claude|codex|antigravity> --task "<what to do>"
                                       open a new agent in its own terminal and its own copy of the project`;
 
-const fail = message => { console.error(message); process.exit(1); };
+const fail = message => { if (hook) process.exit(0); console.error(message); process.exit(1); };
 const [command = 'help', ...rest] = process.argv.slice(2);
 if (['help', '--help', '-h'].includes(command)) { console.log(HELP); process.exit(0); }
-if (!['brief', 'updates', 'team', 'changes', 'start'].includes(command)) fail('Unknown command.\n\n' + HELP);
+// Run by the AI program itself when the user sends a message (see crew-terminals.js). Whatever it
+// prints is added to that message, so it stays silent and never holds the message up.
+const hook = command === 'hook';
+if (hook) {
+  process.on('uncaughtException', () => process.exit(0));
+  process.stdin.on('error', () => {}).resume(); // the message arrives here. It isn't read or passed on.
+}
+if (!hook && !['brief', 'updates', 'team', 'changes', 'start'].includes(command)) fail('Unknown command.\n\n' + HELP);
 
 const args = {}, words = [];
 for (let i = 0; i < rest.length; i++) {
@@ -34,7 +41,7 @@ try {
   fail('Could not reach BuildSpace (' + error.code + '). If this ran in a sandbox, ask to run it outside the sandbox.');
 }
 // Opening an agent copies the project first and comparing reads every copy, which can take a while.
-const until = Date.now() + (['start', 'changes'].includes(command) ? 120_000 : 15_000);
+const until = Date.now() + (['start', 'changes'].includes(command) ? 120_000 : hook ? 5_000 : 15_000);
 while (!existsSync(file('answer'))) {
   if (Date.now() > until) { rmSync(file('ask'), { force: true }); fail('BuildSpace did not answer. Is it still open?'); }
   await new Promise(resolve => setTimeout(resolve, 100));
@@ -42,4 +49,5 @@ while (!existsSync(file('answer'))) {
 const answer = JSON.parse(readFileSync(file('answer'), 'utf8'));
 rmSync(file('answer'), { force: true });
 if (!answer.ok) fail(answer.text);
-console.log(answer.text);
+if (answer.text) console.log(answer.text);
+if (hook) process.exit(0);

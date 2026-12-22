@@ -129,3 +129,13 @@ Checked in the app on Windows with a stand-in Claude: New agent, both clash labe
 - [ ] Close an agent, click its row and carry on in the same conversation.
 - [ ] A large project: comparing copies stays quick and quiet.
 - [ ] Close BuildSpace and open it again. The orchestrator is listed as Closed, and **Continue** brings back the same conversation. Try it with each of the three AIs. (Checked with a stand-in Claude.)
+
+### News without asking (2026-12-21)
+
+Checked offline with the real Claude Code and Codex programs and a stand-in server. Still to check with real AIs:
+
+- [ ] Codex shows **Hooks need review** once. After trusting it, it doesn't ask again, also after a restart.
+- [ ] Finish something with an agent, then ask the orchestrator something unrelated. It knows, without running a command, and doesn't go off topic.
+- [ ] Two agents clash. The orchestrator brings it up by itself with your next message.
+- [ ] An Antigravity orchestrator still catches up with `buildspace updates`.
+- [ ] On a real Mac, with both AIs.

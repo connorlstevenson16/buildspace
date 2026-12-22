@@ -185,7 +185,7 @@ After trying Phase 6, the owner found the Team panel too much and asked for some
 
 Built (steps 1 to 3). `src/cli/` is the `buildspace` command, `src/main/link.js` carries its requests as files, `src/main/crew-terminals.js` holds how each AI starts and `src/main/crew.js` is the team. SQLite version 9 adds `crew`, `crew_updates` and `workspaces.ai`. `src/shared/crew-view.js` feeds the galaxy and sidebar. The Team panel, mode picker and objective form are gone from the window. The earlier engine and its saved data stay, unreachable from the UI.
 
-Next (step 4). Deliver updates by each AI's own hook when the user sends a message, so the orchestrator doesn't have to run `buildspace updates`. Claude Code and Codex document this. Codex asks the user to trust the hook once. Antigravity documents a similar step, but its hook file must not end up in the user's repositories.
+Step 4, built 2026-12-21. News is added to each message the user sends to Claude Code or Codex, by their own hook for that launch. Antigravity keeps `buildspace updates`. SPIKE.md, "Hooks for one launch", has the evidence.
 
 Not proven yet: real AIs using the command, real trust questions in agents' copies, and everything on a Mac. Decide later whether to remove the earlier engine.
 

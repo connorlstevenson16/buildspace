@@ -195,7 +195,7 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 2. Talk to it about what you want to build. This is the project's main chat. If it can do the job alone, that's all there is.
 3. When splitting the work would help, it suggests agents and asks you first. Say yes, and allow the `buildspace start` command when its AI asks. Each agent opens in its own terminal with its own copy of the project, and starts on its task.
 4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it or talk to it. Click the project's name at the top to get back to the galaxy. **Check its terminal** means it hasn't started yet, usually because its AI is asking whether to trust the new folder.
-5. You don't have to report back. Before it answers you, the orchestrator reads what the others finished, including AI sessions you started yourself in this project.
+5. You don't have to report back. What the others finished since your last message is added to your next one, including AI sessions you started yourself in this project.
 6. When an agent is done, choose **Review** on its row to see the changes and merge them. Your own branch changes only when you merge.
 
 You can also open one yourself with **New agent**. It waits for you to say what to do, and the orchestrator hears about its work like any other.
@@ -205,7 +205,9 @@ Agents can open subagents the same way. Closing BuildSpace ends these terminals.
 **Good to know**
 
 - Every AI asks before it edits or runs commands, in its own terminal and by its own rules. Codex may edit inside its own copy without asking. BuildSpace never answers for you.
-- The orchestrator is told to run `buildspace updates` before it answers. If it seems out of date, ask it to run that.
+- The first time you use Codex this way, it says **Hooks need review**. Choose **Review hooks**, check that the command is `buildspace hook` and trust it. That is how the news reaches Codex. It asks once.
+- Antigravity can't get the news added for it, so it's told to run `buildspace updates` before it answers. The same goes for Codex if you don't trust the hook. If one seems out of date, ask it to run that.
+- The orchestrator catches up when you send it a message. It never starts talking by itself.
 - Passing on updates means one AI reads what another one wrote, so parts of a Codex conversation can reach Claude, for example. They are also saved in BuildSpace's data folder. Keep secrets out.
 - Agents start from your last commit. Commit first if they need newer work.
 - Using more agents uses more of your subscriptions.

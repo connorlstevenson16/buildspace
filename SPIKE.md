@@ -198,3 +198,13 @@ Each CLI was started through PowerShell in a scratch folder with the options in 
 - **Codex 0.179.0**: `--ask-for-approval on-request --sandbox workspace-write -c developer_instructions=…` opens its normal prompt, with no trust question in this folder. `codex resume <unknown id>` with the same options prints "No saved session found" and leaves the shell open.
 - **Antigravity**: `agy --prompt-interactive` started and stayed open.
 - Codex is installed as npm scripts here, not an .exe, so all three are started by name in the user's shell. Quitting the AI leaves an ordinary terminal.
+
+## Hooks for one launch • Windows, 2026-12-21
+
+Checked offline: scratch settings folders, a fake key and a local stand-in server that recorded what each AI would receive. No login, no quota. Claude Code 2.1.354, codex-cli 0.179.0, agy 1.6.1.
+
+- **Claude Code**: `--settings <file>` with a `UserPromptSubmit` hook works in the normal interactive screen, next to the user's own hooks, without an extra question. The text arrives as a system message. It runs through Git Bash, or PowerShell without it.
+- **Codex**: `-c "hooks.UserPromptSubmit=[…]"` works. Source is `sessionFlags`, with the fixed key `C:\<session-flags>\config.toml:user_prompt_submit:0:0`, so trust carries over between launches. It is skipped until trusted. The user sees "Hooks need review" at startup, and trust is saved by a hash of the hook. It runs through Windows PowerShell, outside the sandbox. The text arrives as a developer message.
+- **Antigravity**: no hook for one launch. `--gemini-dir` only works with `agy acp`. Hooks load from global settings, the project or a global plugin.
+- A `buildspace hook` call took about 0.5 to 0.75 s from pressing Enter to the app answering.
+- Both also send a side request without the news, for example to name the chat.

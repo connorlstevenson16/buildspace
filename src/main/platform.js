@@ -275,8 +275,10 @@ export function managedPrograms(name, search, platform = here, arch = process.ar
 // shell, like after typing its name yourself. `words` are fixed text from crew-terminals.js, never
 // anything a person or an AI wrote. → { file, args, env }
 export function aiTerminalSpec(words, { platform = here, env = process.env } = {}) {
-  if (!words.length || !words.every((w) => /^[A-Za-z0-9 _.,:=-]+$/.test(w))) throw new Error('Unsafe command word.');
-  const line = words.map((w) => (/^[A-Za-z0-9_.-]+$/.test(w) ? w : `'${w}'`)).join(' ');
+  // { env: 'NAME' } passes a variable's value as one word, for text a command line can't hold safely.
+  const safe = (w) => (typeof w === 'string' ? /^[A-Za-z0-9 _.,:=-]+$/.test(w) : /^[A-Z][A-Z_]*$/.test(w?.env ?? '') && !!env[w.env]);
+  if (!words.length || !words.every(safe)) throw new Error('Unsafe command word.');
+  const line = words.map((w) => (w.env ? (isWindows(platform) ? '$env:' + w.env : `"$${w.env}"`) : /^[A-Za-z0-9_.-]+$/.test(w) ? w : `'${w}'`)).join(' ');
   const sh = shellSpec({ platform, env });
   if (isWindows(platform)) return { file: sh.file, args: ['-NoLogo', '-NoExit', '-Command', line], env: sh.env };
   return { file: sh.file, args: ['-l', '-i', '-c', `${line}; exec '${sh.file.replaceAll("'", "'\\''")}' -l`], env: sh.env };

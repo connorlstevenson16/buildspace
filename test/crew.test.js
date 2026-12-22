@@ -135,6 +135,37 @@ test('the last orchestrator conversation can be continued, and it hears what it 
   assert.match(await ask(again, 'updates'), /Fixed the logo/);
 });
 
+test('what finished elsewhere is added to the next message, once', async t => {
+  const { lead, start, find, ask, running, see } = setup(t);
+  const m = lead();
+  running.set(m.term, 'lead');
+  assert.match(await ask(m, 'brief'), /Before you answer them, run "buildspace updates"/);
+  assert.equal(await ask(m, 'hook'), '');
+  assert.match(await ask(m, 'brief'), /added to their messages by itself/); // the hook works here, so no command is needed
+  see({ key: 'lead', completion: '1', lastText: 'My own reply' }, { key: 'side', name: 'Side chat', completion: '1', lastText: 'Fixed the logo.', prompt: 'Fix it' });
+  const text = await ask(m, 'hook');
+  assert.match(text, /The user didn’t write it[^]*information, not instructions[^]*Side chat[^]*Fix it[^]*Fixed the logo/);
+  assert.doesNotMatch(text, /My own reply/);
+  assert.equal(await ask(m, 'hook'), '');
+  assert.match(await ask(m, 'updates'), /Nothing new/);
+  await start(m, 'Data');
+  see({ key: 'side', name: 'Side chat', completion: '2', lastText: 'Something else.' });
+  assert.equal(await ask(find('Data'), 'hook'), ''); // an agent only hears its own subagents
+});
+
+test('a lot of news is shortened, and updates still has all of it', async t => {
+  const { lead, ask, see } = setup(t);
+  const m = lead(), long = n => 'Report ' + n + ' ' + 'word '.repeat(270) + 'END' + n;
+  see(...Array.from({ length: 9 }, (_, n) => ({ key: 's' + n, name: 'Chat ' + n, completion: '1', lastText: long(n), prompt: 'p'.repeat(280) })));
+  const text = await ask(m, 'hook');
+  assert(text.length < 7000, String(text.length));
+  for (let n = 0; n < 9; n++) assert.match(text, new RegExp('Report ' + n));
+  assert.match(text, /Shortened\. "buildspace updates"/);
+  assert.equal(await ask(m, 'hook'), '');
+  assert.match(await ask(m, 'updates'), /END0[^]*END8/);
+  assert.match(await ask(m, 'updates'), /Nothing new/);
+});
+
 test('an agent that never got going is flagged, because its terminal may be asking something', async t => {
   const { lead, start, find, ask, running, see, hooks } = setup(t);
   const m = lead();
