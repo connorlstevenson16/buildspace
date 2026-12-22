@@ -68,13 +68,17 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
 
       // A whole turn can fit between polls. Keep the last known completion
       // across transient read failures, and never treat a rename as a reply.
-      const completion = s.state === 'done' ? s.turnId ?? transcript?.lastTextAt ?? m.completion ?? null : null;
+      // Claude Code never says "done" for a session in a terminal, only that it is idle again.
+      const problem = transcript?.error && !['working', 'blocked', 'stopped'].includes(s.state) && !['busy', 'waiting'].includes(s.activity) ? transcript.error : null;
+      const completion = problem ? null : s.state === 'done' ? s.turnId ?? transcript?.lastTextAt ?? m.completion ?? null :
+        !s.state && s.activity === 'idle' ? transcript?.repliedAt ?? null : null;
       if (completion && m.completion && completion !== m.completion) {
         db.setReviewed(s.key, false);
         m.filesFor = null;
       }
       m.completion = completion;
-      const { appState, reason } = deriveState(s, { reviewed: db.isReviewed(s.key) });
+      const { appState, reason: usual } = deriveState(problem ? { ...s, state: 'failed' } : s, { reviewed: db.isReviewed(s.key) });
+      const reason = problem?.text ?? usual;
 
       if (capabilities.helpers) {
         try {
@@ -99,8 +103,9 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         startedAt: s.startedAt,
         activeAt: Math.max(s.activeAt || 0, Date.parse(transcript?.lastActivityAt ?? transcript?.lastTextAt) || 0, s.startedAt || 0),
         appState,
-        rawState: s.state,
+        rawState: problem ? 'failed' : s.state,
         completion,
+        problem: problem && { ...problem, id: String(s.turnId ?? transcript.lastActivityAt ?? '') }, // it stopped before finishing
         interrupted: s.interrupted === true,
         waitingFor: s.waitingFor,
         alive: s.pid != null, // its process is still running (even if idle or finished)

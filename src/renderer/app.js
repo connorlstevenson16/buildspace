@@ -141,7 +141,10 @@ async function newAgentFor(projectId) {
   if (res?.termId != null) goToTab(res.termId);
 }
 // Back to the agent that worked in this copy, or a plain terminal there if nobody did.
-async function reopenCopy(p, w) {
+// A copy a crash cut off, or whose folder is gone. Review says what happened and offers a way on.
+const brokenCopy = (p, w) => w.step ? { creating: 'Not fully made', merging: 'Merge not finished', removing: 'Not fully removed' }[w.step.at] : copiesNow.get(p.id)?.copies[w.id]?.missing ? 'Folder missing' : null;
+async function reopenCopy(p, w, button) {
+  if (brokenCopy(p, w)) return workspaceView.review(p, w, button);
   if (!copiesNow.get(p.id)?.copies[w.id]?.tool) return newTerminalFor(p.id, w);
   const res = await window.buddy.reopenAgent(p.id, w.id);
   if (!res.ok) return cannot('Couldn’t reopen “' + w.name + '”', res.error);
@@ -736,7 +739,7 @@ function shellRow(t) {
       }
     },
   },
-    mini(memberOf(t)?.waiting ? 'needs-you' : 'shell'),
+    mini(memberOf(t)?.ended ? 'stopped' : memberOf(t)?.waiting ? 'needs-you' : 'shell'),
     editing
       ? renameInput({
           name: t.name,
@@ -760,7 +763,7 @@ function shellRow(t) {
         },
       }, '✎'),
       closeShellButton(t, t.name)),
-    h('span', { class: 'agent-sum' }, memberOf(t) ? crewKind[memberOf(t).kind] + ' · ' + (memberOf(t).waiting ? 'Check its terminal' : providerName(memberOf(t).tool)) : inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : 'Terminal'),
+    h('span', { class: 'agent-sum' }, memberOf(t) ? crewKind[memberOf(t).kind] + ' · ' + (memberOf(t).ended ? providerName(memberOf(t).tool) + ' closed' : memberOf(t).waiting ? 'Check its terminal' : providerName(memberOf(t).tool)) : inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : 'Terminal'),
     whereLine(t));
 }
 
@@ -820,28 +823,49 @@ const crewDepth = (t) => crewOrder(crewOf(t.projectId)).find((m) => m.term === t
 function copyLine(p, id) {
   const w = p.workspaces?.find((x) => x.id === id);
   if (!w) return null;
-  const now = copiesNow.get(p.id), c = now?.copies[id];
+  const now = copiesNow.get(p.id), c = now?.copies[id], broken = brokenCopy(p, w);
   const clash = c?.clashes.find((x) => x.with === null) ?? c?.clashes[0];
   const other = clash && (clash.with === null ? now.base : p.workspaces.find((x) => x.id === clash.with)?.name ?? 'another copy');
   const stop = (fn) => (e) => {
     e.stopPropagation();
     fn(e.currentTarget);
   };
-  return h('span', { class: 'copy-line' + (clash ? ' clash' : '') },
+  return h('span', { class: 'copy-line' + (clash || broken ? ' clash' : '') },
     h('span', { class: 'copy-text', title: clash ? 'The same lines were changed in ' + clash.files.join(', ') : w.branch + ' · ' + w.root },
-      clash ? 'Clashes with ' + other
+      broken ? broken
+        : clash ? 'Clashes with ' + other
         : c?.files ? 'Own branch · ' + c.files + (c.files === 1 ? ' file' : ' files') : c?.files === 0 ? 'Own branch · no changes' : 'Own branch'),
     clash?.with === null && crewOf(p.id).some((m) => m.workspace === id) &&
       h('button', { class: 'copy-btn', title: 'Puts a request in its terminal for you to send', onclick: stop(() => askToSolve(p.id, id)) }, 'Solve'),
+    endedButton(p, id),
     h('button', { class: 'copy-btn', title: 'See the changes in ' + w.name + ', then merge them', onclick: stop((b) => workspaceView.review(p, w, b)) }, 'Review'));
 }
-const mainLine = () => h('span', { class: 'copy-line' }, h('span', { class: 'copy-text' }, 'Main folder'));
+const mainLine = (p, t) => h('span', { class: 'copy-line' }, h('span', { class: 'copy-text' }, 'Main folder'), memberOf(t)?.kind === 'orchestrator' && endedButton(p));
 const whereLine = (t) => {
   const p = snapshot.projects.find((x) => x.id === t.projectId);
-  return !p ? null : t.workspace ? copyLine(p, t.workspace.id) : mainLine();
+  return !p ? null : t.workspace ? copyLine(p, t.workspace.id) : mainLine(p, t);
 };
 // Copies whose terminal is closed stay listed, so unmerged work is never out of sight.
 const closedCopies = (p) => (p.workspaces ?? []).filter((w) => !tabs.some((t) => t.kind === 'shell' && t.projectId === p.id && t.workspace?.id === w.id));
+// Its AI was closed or crashed, but its terminal is still open.
+async function continueEnded(p, m) {
+  const ok = await showModal({
+    icon: '↻', color: '#7c9cff', title: 'Continue “' + m.name + '”?',
+    body: providerName(m.tool) + ' isn’t running in this terminal anymore. This closes the terminal and opens it again with the same conversation. Anything else running in it stops.' + (m.workspace ? ' The files in its copy stay as they are.' : ''),
+    actions: [{ label: 'Cancel', value: false }, { label: 'Continue', kind: 'primary-sm', value: true }],
+  });
+  if (!ok) return;
+  const res = m.kind === 'orchestrator' ? await window.buddy.openLead(p.id, null) : await window.buddy.reopenAgent(p.id, m.workspace);
+  if (!res.ok) return cannot('Couldn’t continue “' + m.name + '”', res.error);
+  goToTab(res.termId);
+}
+const endedButton = (p, id) => {
+  const m = crewOf(p.id).find((x) => x.ended && (id ? x.workspace === id : x.kind === 'orchestrator'));
+  return m && h('button', { class: 'copy-btn', title: 'Go back to its conversation', onclick: (e) => {
+    e.stopPropagation();
+    continueEnded(p, m);
+  } }, 'Continue');
+};
 // The orchestrator's row stays while it is closed, like an agent's.
 function closedLeadRow(p, past) {
   const go = (e) => {
@@ -861,15 +885,16 @@ function closedLeadRow(p, past) {
 }
 function closedRow(p, w) {
   const tool = copiesNow.get(p.id)?.copies[w.id]?.tool;
-  const go = () => reopenCopy(p, w);
+  const broken = brokenCopy(p, w);
+  const go = (e) => reopenCopy(p, w, e.currentTarget.querySelector('.copy-line .copy-btn:last-child'));
   return h('div', {
     class: 'agent-row shell-row closed-row', role: 'button', tabindex: '0',
-    title: tool ? 'Reopen its terminal and carry on' : 'Open a terminal in this copy',
+    title: broken ? 'See what happened to this copy' : tool ? 'Reopen its terminal and carry on' : 'Open a terminal in this copy',
     onclick: (e) => {
       e.stopPropagation();
-      go();
+      go(e);
     },
-    onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go(),
+    onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go(e),
   },
     mini('stopped'),
     h('span', { class: 'agent-name' }, w.name),

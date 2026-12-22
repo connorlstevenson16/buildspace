@@ -64,6 +64,7 @@ export function feedLine(r, line) {
       if (r.turnId && p.turn_id && r.turnId !== p.turn_id) return r;
       endTurn(r);
       r.error = p.error ? clip(str(p.error.message) ?? 'It stopped with an error.') : null;
+      r.limit = p.error?.codex_error_info === 'usage_limit_exceeded';
       const said = str(p.last_agent_message);
       if (said) {
         r.lastText = clip(said.trim());
@@ -149,6 +150,7 @@ export function toTranscript(r) {
   return {
     prompt: r.prompt,
     steps: r.steps.map(({ at, text, pending, failed }) => ({ at, text, pending: pending && !r.hooks?.interrupted, failed })),
+    error: r.error ? { text: r.error, limit: !!r.limit } : null,
     lastText: r.error ? `It stopped with an error: ${r.error}` : r.lastText,
     lastTextAt: r.lastTextAt,
     lastActivityAt: r.lastActivityAt,

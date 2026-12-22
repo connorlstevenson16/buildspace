@@ -24,11 +24,14 @@ function sameLocation(a, b) {
   } catch { return false; }
 }
 
-const run = (dir, args, options) => gitOk(dir, args, 'Workspace Git operation', options);
+export const run = (dir, args, options) => gitOk(dir, args, 'Workspace Git operation', options);
 const ref = async dir => (await run(dir, ['symbolic-ref', '--short', 'HEAD'])).trim();
-const head = async dir => (await run(dir, ['rev-parse', '--verify', 'HEAD'])).trim();
+export const head = async dir => (await run(dir, ['rev-parse', '--verify', 'HEAD'])).trim();
 const location = (project, id) => path.join(path.dirname(project.path), 'buildspace-' + id);
 const branchFor = id => 'buildspace/' + id;
+// Making or merging a copy of a large project takes a while. Stopping Git halfway only leaves a mess.
+const LONG = 600_000;
+export const ownLocation = (project, w) => /^[a-f0-9]{16}$/.test(w.id) && sameLocation(w.root, location(project, w.id)) && w.branch === branchFor(w.id);
 const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames'];
 
 // `start` and `team` come only from BuildSpace's own team code.
@@ -45,21 +48,25 @@ export async function createWorkspace(db, project, input, { start: from = null, 
   const id = randomUUID().replaceAll('-', '').slice(0, 16);
   const w = { id, root: location(project, id), name, branch: branchFor(id), base, ...(ai && { ai }) };
   // Reserve the unique name before Git writes anything. An interrupted add
-  // leaves a record, never a license to remove an unrelated directory.
-  db.saveWorkspace(project.path, w);
+  // leaves a note of how far it got (see mend.js), so it is never taken for work.
+  db.saveWorkspace(project.path, w, { at: 'creating', tip: start });
   team?.(id);
   try {
-    await run(project.path, ['worktree', 'add', '-b', w.branch, w.root, start], { hooks: !team && !ai });
+    await run(project.path, ['worktree', 'add', '-b', w.branch, w.root, start], { hooks: !team && !ai, timeout: LONG });
   } catch (err) {
-    if (!workspacePresent(project, w)) db.forgetWorkspace(project.path, id);
+    if (!workspacePresent(project, w)) {
+      await git(project.path, ['update-ref', '-d', 'refs/heads/' + w.branch, start]);
+      db.forgetWorkspace(project.path, id);
+    }
     throw err;
   }
+  db.noteWorkspace(project.path, id, null);
   return w;
 }
 
 // Cheap local guard for the Files panel. Never follow a replaced root or .git link.
 export function workspacePresent(project, w) {
-  if (!w || !/^[a-f0-9]{16}$/.test(w.id) || !sameLocation(w.root, location(project, w.id)) || w.branch !== branchFor(w.id)) return false;
+  if (!w || !ownLocation(project, w)) return false;
   try {
     const marker = path.join(w.root, '.git');
     if (!lstatSync(w.root).isDirectory() || !lstatSync(marker).isFile() || lstatSync(marker).size > 8192) return false;
@@ -91,7 +98,7 @@ export async function verifyWorkspace(project, w) {
   }
 }
 
-async function status(dir) {
+export async function status(dir) {
   const out = await run(dir, ['status', '--porcelain=v1', '-z', '--no-renames', '-uall']);
   return out.split('\0').filter(Boolean).map(line => {
     const code = line.slice(0, 2);
@@ -115,6 +122,7 @@ export async function workspaceChanges(project, w) {
 }
 
 export async function reviewWorkspace(project, w) {
+  if (w.step) throw new Error('This copy isn’t whole. Review it from the sidebar first.');
   await verifyWorkspace(project, w);
   const { files, uncommitted } = await workspaceChanges(project, w);
   const base = await ref(project.path);
@@ -151,12 +159,24 @@ export async function reviewWorkspace(project, w) {
     version: hash.digest('hex') };
 }
 
-async function ensureIdle(dir) {
+const lockOf = async dir => path.join((await run(dir, ['rev-parse', '--absolute-git-dir'])).trim(), 'index.lock');
+// Git leaves this file behind when it is cut off, and then refuses to do anything.
+// Only call this for a folder nothing is open in.
+export async function dropOldLock(dir) {
+  const lock = await lockOf(dir), info = await fs.stat(lock).catch(() => null);
+  if (!info) return;
+  if (Date.now() - info.mtimeMs < 120_000) throw new Error('Git is still busy in ' + dir + ', or was just cut off there. Try again in two minutes.');
+  await fs.rm(lock, { force: true });
+}
+async function ensureIdle(dir, copy) {
+  if (copy) await dropOldLock(dir);
   const gitdir = (await run(dir, ['rev-parse', '--absolute-git-dir'])).trim();
   for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'index.lock']) {
     try { await fs.stat(path.join(gitdir, marker)); }
     catch (err) { if (err.code === 'ENOENT') continue; throw err; }
-    throw new Error('Finish the existing Git operation first.');
+    if (marker === 'index.lock') throw new Error('Git is busy in your project folder, or was cut off there. Try again in a minute. If no Git command is running, delete this file: ' + path.join(gitdir, marker));
+    const what = marker.startsWith('rebase') ? 'rebase' : marker === 'MERGE_HEAD' ? 'merge' : marker === 'REVERT_HEAD' ? 'revert' : 'cherry-pick';
+    throw new Error(copy ? 'A ' + what + ' in this copy isn’t finished. Open its agent and ask it to finish and commit it.' : 'A ' + what + ' in your project folder isn’t finished. Finish or cancel it there first.');
   }
 }
 
@@ -177,7 +197,7 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
   const report = await reviewWorkspace(project, w);
   if (version !== report.version) throw new Error('The workspace or project changed. Review it again.');
   if (!discard && report.blocked) throw new Error(report.blocked);
-  await ensureIdle(w.root);
+  await ensureIdle(w.root, true);
   await ensureIdle(project.path);
   let tip = report.tip;
   if (!discard) {
@@ -199,7 +219,8 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
       throw new Error('The target branch changed. Review again.');
     }
     await ensureIdle(project.path);
-    const merged = await git(project.path, ['merge', '--no-overwrite-ignore', '--no-ff', '--no-edit', '-m', 'Merge ' + w.name + ' (BuildSpace)', tip], { hooks })
+    db.noteWorkspace(project.path, w.id, { at: 'merging', tip, onto: report.baseHash });
+    const merged = await git(project.path, ['merge', '--no-overwrite-ignore', '--no-ff', '--no-edit', '-m', 'Merge ' + w.name + ' (BuildSpace)', tip], { hooks, timeout: LONG })
       .catch(err => ({ code: -1, stderr: err.message }));
     if (merged.code !== 0) {
       let conflicts;
@@ -210,11 +231,13 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
           await run(project.path, ['merge', '--abort']);
         }
       }
+      if (!(await status(project.path)).length) db.noteWorkspace(project.path, w.id, null);
       throw new Error(conflicts ? 'Merge aborted. Resolve conflicts in the workspace first.\n' + conflicts : merged.stderr || merged.stdout);
     }
   }
 
   try {
+    if (!discard) db.noteWorkspace(project.path, w.id, null);
     await verifyWorkspace(project, w);
     if (await head(w.root) !== tip) throw new Error('The workspace branch changed.');
     // The review lists the ignored files that go together with an agent's copy.
@@ -225,25 +248,38 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
       await checkBusy();
       await run(project.path, ['merge-base', '--is-ancestor', tip, 'HEAD']);
     }
+    db.noteWorkspace(project.path, w.id, { at: 'removing', tip });
     await removeTree(project, w, discard || !!w.team || !!w.ai);
-    db.forgetWorkspace(project.path, w.id);
     await run(project.path, ['update-ref', '-d', 'refs/heads/' + w.branch, tip]);
     if (w.team) await forgetBookmarks(project, w, discard ? null : 'HEAD');
+    db.forgetWorkspace(project.path, w.id);
     return {};
   } catch (err) {
+    // Nothing was taken out of it yet, so it is an ordinary copy again.
+    if (workspacePresent(project, w) && !(await status(w.root).catch(() => [{ kind: 'deleted' }])).some(f => f.kind === 'deleted')) db.noteWorkspace(project.path, w.id, null);
     if (discard) throw err;
     return { cleanupError: err.message };
   }
 }
 
-// Git lets go of a workspace before Windows lets go of its folder, which a
-// terminal or closing program may still hold. What is left then is only that.
-async function removeTree(project, w, force) {
-  try { await run(project.path, ['worktree', 'remove', ...(force ? ['--force'] : []), w.root]); }
+// Git gives up on the first file another program still holds, and it can lose its link to the
+// folder before the folder is gone. With `force`, everything in it is merged or meant to go, so
+// the rest is removed here. A copy someone locked in Git on purpose is left alone.
+export async function removeTree(project, w, force) {
+  const remove = () => run(project.path, ['worktree', 'remove', ...(force ? ['--force'] : []), w.root], { timeout: LONG });
+  const record = async () => (await run(project.path, ['worktree', 'list', '--porcelain', '-z'])).split('\0\0')
+    .find(row => row && sameLocation(row.split('\0')[0].slice(9), w.root))?.split('\0');
+  try { await remove(); }
   catch (err) {
-    const list = await run(project.path, ['worktree', 'list', '--porcelain', '-z']);
-    if (list.split('\0\0').some(row => sameLocation(row.split('\0')[0].slice(9), w.root))) throw err;
-    await fs.rmdir(w.root).catch(() => {});
+    const known = await record();
+    if (known && (!force || known.some(line => line.startsWith('locked')))) throw err;
+    // An empty folder that a closing terminal still holds is nothing to stop for.
+    if (!force || !ownLocation(project, w)) return void await fs.rmdir(w.root).catch(() => {});
+    await fs.rm(w.root, { recursive: true, force: true, maxRetries: 6, retryDelay: 400 }).catch(async busy => {
+      if ((await fs.readdir(w.root).catch(() => [])).length) throw new Error('Its folder is still in use by another program, so it isn’t fully removed yet. Close that, then click Review again. (' + (busy.code ?? busy.message) + ')');
+    });
+    if (known) await remove().catch(() => {});
+    if (await record()) throw err;
   }
 }
 

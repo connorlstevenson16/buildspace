@@ -21,6 +21,34 @@ export function createWorkspaceView({ h, askToSolve }) {
     });
   }
 
+  // A copy that a crash, or a folder that wouldn't go away, left in pieces. Nothing here was lost yet.
+  async function mend(p, w, wrong) {
+    const { kind, files = [], edited = [], base } = wrong;
+    if (kind === 'gone') return note(wrong.was === 'creating' ? 'Copy cleared away' : 'Copy removed', wrong.was === 'creating' ?
+      'BuildSpace stopped while it was still making “' + w.name + '”, before anyone worked in it. Use New agent to make it again.' : 'BuildSpace had stopped halfway through removing “' + w.name + '”. The rest is gone now too.');
+    const go = (label, action, more) => ({ label, kind: 'primary-sm', busyLabel: 'Working…', run: typed => api.repairWorkspace(p.id, w.id, { action, typed }), ...more });
+    const list = names => h('ul', { class: 'files' }, names.slice(0, 200).map(f => h('li', {}, f)));
+    const say = {
+      merging: { title: 'The merge of “' + w.name + '” stopped halfway', body: edited.length ? [
+        'BuildSpace was cut off while merging it, so your project folder holds only part of its work. These files don’t match the merge or what you had before, so they may hold edits of yours:', list(edited),
+        'Copy anything you want to keep out of them. Then undo the changes in those files with Git, or ask your orchestrator to, and review again. The agent’s own copy still has all of its work.'] : [
+        'BuildSpace was cut off while merging it, so your project folder holds only part of its work. Undoing puts these files back to how ' + base + ' was. The agent’s own copy keeps all of its work, so you can merge it again afterwards.', list(files)],
+      actions: edited.length ? [] : [go('Undo the half merge', 'undo-merge')] },
+      missing: { title: 'The folder of “' + w.name + '” is missing', body: [h('p', {}, h('code', {}, wrong.root)), wrong.saved ?
+        'Everything that was committed is still on its branch, so BuildSpace can make the folder again. Edits that were never committed went with the folder.' : wrong.branch ? 'Its branch has nothing that isn’t in ' + base + ' already.' : 'Its branch is gone too, so there is nothing left to bring back.',
+        wrong.saved && 'Removing it from the list keeps the branch in Git: ' + wrong.branchName],
+      actions: [go('Remove from the list', 'forget', wrong.saved ? { kind: 'btn' } : {}), wrong.saved && go('Bring it back', 'restore')] },
+      unlinked: { title: '“' + w.name + '” isn’t connected to the project anymore', body: ['Git no longer recognises this folder as a copy of ' + p.name + ', so BuildSpace won’t touch it:', h('p', {}, h('code', {}, wrong.root)),
+        'Removing it from the list leaves the folder and its branch where they are.'], actions: [go('Remove from the list', 'forget')] },
+    }[kind] ?? { title: '“' + w.name + '” is only partly ' + (kind === 'creating' ? 'made' : 'removed'), body: [
+      'BuildSpace was cut off while ' + (kind === 'creating' ? 'making' : 'removing') + ' it. ' + (wrong.moved ? 'Its branch has commits from after that.' : 'These files in it aren’t saved anywhere else:'), files.length > 0 && list(files),
+      'Putting it back together keeps them and restores the files that are missing. Then you can review it like any other copy.'],
+    typeToConfirm: wrong.moved ? undefined : w.name,
+    actions: [!wrong.moved && go('Discard copy', 'remove', { kind: 'danger', needsTyped: true, busyLabel: 'Discarding…' }), go('Put it back together', 'restore')] };
+    await showModal({ icon: '!', color: '#ffb86b', title: say.title, body: say.body.filter(Boolean), typeToConfirm: say.typeToConfirm, typeLabel: 'To discard it instead, type “' + w.name + '”',
+      actions: [{ label: 'Keep for now', initialFocus: true }, ...say.actions.filter(Boolean)] });
+  }
+
   async function review(p, w, button) {
     button.disabled = true;
     const original = button.textContent;
@@ -30,6 +58,7 @@ export function createWorkspaceView({ h, askToSolve }) {
     button.textContent = original;
     if (!document.getElementById('modal').hidden) return;
     if (!report.ok) return note('Could not review “' + w.name + '”', report.error);
+    if (report.wrong) return mend(p, w, report.wrong);
     const { files, preview, blocked, ignored, uncommitted, tests, clash, alsoIn, agent, closes, base } = report;
     const busy = closes ? null : agent && !agent.quiet ? agent.name + ' is still working or waiting for an answer. Review again when it’s done.' : report.busy;
     const tested = tests && (tests.stale ? 'Edited since it was last tested.' :

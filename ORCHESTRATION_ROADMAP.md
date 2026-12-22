@@ -77,6 +77,17 @@ Provision approved implementation branches and worktrees, avoid needless copies 
 
 Stress concurrency, crowded graphs, provider failure, ambiguous outcomes, restarts, disconnected sessions, stale queues, permissions, takeover, migrations and recovery. Review security, resource use, performance and docs. Exercise Windows and a real Mac including shells, case-sensitive volumes, installs, alerts and direct control. Record versions and deferred checks.
 
+### Part 1: when things go wrong • 2026-12-21
+
+A merge, a discard and a new copy were cut off before every Git command, and in the middle of the risky ones, in throwaway projects.
+
+- Found and fixed: a copy cut off while being made or removed looked like one whose files were deleted, and merging it would have deleted them from the project. Copies with a missing folder, a lost Git link or a leftover Git lock had no way forward. A half-finished merge asked the user to commit changes that weren't theirs.
+- Now each risky step leaves a note first (SQLite version 11, `workspaces.step`), and `src/main/mend.js` finishes it, undoes it or asks.
+- Found and fixed: replies from Claude Code sessions in terminals never reached the orchestrator, because Claude Code never calls them done. Earlier tests used filled-in data and missed it.
+- An AI that ran out of quota or stopped with an error is shown as that, with its reason, and the orchestrator is told. An AI that closed or crashed inside its terminal gets **Continue**.
+
+Next: bigger projects, then what the owner finds in daily use. Open questions: handing an agent's copy to a different AI when one runs out of quota, unsaved edits in Files after a crash, and Mac checks.
+
 ## Phase 8 • Bounded continuous improvement
 
 Explicit enablement only. Inspect repository, goals, instructions and editable memory. Establish baseline, gather evidence, compare prior attempts, rank by benefit, risk and effort. Persist backlog ID, project, description, evidence, expected benefit, priority, risk, evaluation criteria, status, run, prior attempts and user decisions. Select in-scope work, delegate, test, seek independent review where available, compare baseline, present successful changes for approval, record rejections and failures, then reevaluate limits.

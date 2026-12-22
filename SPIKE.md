@@ -208,3 +208,14 @@ Checked offline: scratch settings folders, a fake key and a local stand-in serve
 - **Antigravity**: no hook for one launch. `--gemini-dir` only works with `agy acp`. Hooks load from global settings, the project or a global plugin.
 - A `buildspace hook` call took about 0.5 to 0.75 s from pressing Enter to the app answering.
 - Both also send a side request without the news, for example to name the chat.
+
+## When an AI stops • Windows, 2026-12-21
+
+Checked offline with the real programs and a stand-in server that always answers "limit reached". No login, no quota. Claude Code 2.1.354, codex-cli 0.179.0.
+
+- **Claude Code, any finished turn**: `claude agents --json` gives a session in a terminal `status: "idle"` and no `state`. It never says `done`. The transcript's last entry tells whether the turn ended with an answer.
+- **Claude Code, usage limit**: still `idle`. The transcript gets an assistant entry with `isApiErrorMessage: true`, `error: "rate_limit"`, `apiError: "usage_limit_reached"` and the reset time in its text. Claude Code says it will continue by itself at that time.
+- **Codex, usage limit**: `task_complete` with `error.codex_error_info: "usage_limit_exceeded"` and a message with the time.
+- **Antigravity**: its wording for a limit has not been seen. BuildSpace goes by words such as "quota" in the error.
+- Samples: `spike/fixtures/transcript-usage-limit.jsonl`, `spike/fixtures/codex-rollout-usage-limit.jsonl`.
+- Ending the BuildSpace process also ends the terminals and the AIs in them. Nothing is left running.

@@ -19,7 +19,7 @@ function setup(t) {
   writeFileSync(path.join(cwd, 'lineup.js'), text(0));
   git(cwd, 'add', '-A'); git(cwd, 'commit', '-qm', 'start');
   const project = { path: cwd, workspaces: [] };
-  const db = { saveWorkspace: (_p, w) => project.workspaces.push(w), forgetWorkspace() {} };
+  const db = { saveWorkspace: (_p, w) => project.workspaces.push(w), forgetWorkspace() {}, noteWorkspace() {} };
   const copy = name => createWorkspace(db, project, name, { ai: true });
   const put = (dir, file, body) => writeFileSync(path.join(dir, file), body);
   return { cwd, project, copy, put, text };
@@ -74,7 +74,7 @@ describe('comparing copies', { concurrency: 3 }, () => {
     mkdirSync(path.join(a.root, 'node_modules')); put(a.root, 'node_modules/x.js', 'x'); put(a.root, 'new.txt', 'hello\n');
     const report = await reviewWorkspace(project, a);
     assert.deepEqual(report.ignored, ['node_modules/']);
-    assert.deepEqual(await finishWorkspace({ forgetWorkspace() {} }, project, a, { action: 'merge', version: report.version }, async () => {}), {});
+    assert.deepEqual(await finishWorkspace({ forgetWorkspace() {}, noteWorkspace() {} }, project, a, { action: 'merge', version: report.version }, async () => {}), {});
     assert.deepEqual([existsSync(a.root), readFileSync(path.join(cwd, 'new.txt'), 'utf8'), git(cwd, 'branch', '--format=%(refname:short)')], [false, 'hello\n', 'main']);
   });
 

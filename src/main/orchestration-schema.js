@@ -200,6 +200,8 @@ const migrations = [`
   DROP TABLE crew;
   ALTER TABLE crew_next RENAME TO crew;
   CREATE UNIQUE INDEX crew_lead ON crew(project) WHERE kind='orchestrator' AND closed IS NULL;
+`, `
+  ALTER TABLE workspaces ADD COLUMN step TEXT;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

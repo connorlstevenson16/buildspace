@@ -53,7 +53,7 @@ export function survey(project) {
     const main = await asIs(run, tmp, project.path, 'main');
     const mainTip = (await run(project.path, ['rev-parse', 'HEAD'])).trim();
     const found = [];
-    for (const w of project.workspaces.filter(w => workspacePresent(project, w)).slice(0, MAX_COPIES)) {
+    for (const w of project.workspaces.filter(w => !w.step && workspacePresent(project, w)).slice(0, MAX_COPIES)) {
       try {
         const commit = await asIs(run, tmp, w.root, w.id);
         const fork = (await run(project.path, ['merge-base', main, commit])).trim().split('\n')[0];
@@ -88,7 +88,7 @@ export function survey(project) {
 
 // What one copy changed, as text for the orchestrator. Files that look secret are named, never shown.
 export function changesIn(project, w, limit = 60_000) {
-  if (!workspacePresent(project, w)) throw new Error('That copy is missing.');
+  if (w.step || !workspacePresent(project, w)) throw new Error('That copy is missing or unfinished. The user can sort it out with Review on its row.');
   return scratch(project, async (run, tmp) => {
     const main = (await run(project.path, ['rev-parse', '--verify', 'HEAD'])).trim();
     const commit = await asIs(run, tmp, w.root, w.id);

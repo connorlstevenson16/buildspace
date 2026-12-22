@@ -200,7 +200,7 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 
 You can also open one yourself with **New agent**. It waits for you to say what to do, and the orchestrator hears about its work like any other.
 
-Agents can open subagents the same way. Closing BuildSpace ends these terminals. The orchestrator and any agent with a copy stay in the list as **Closed**. Click one to carry on with the same conversation. To start over instead, use **Reopen orchestrator** at the top.
+Agents can open subagents the same way. Closing BuildSpace ends these terminals. The orchestrator and any agent with a copy stay in the list as **Closed**. Click one to carry on with the same conversation. If an AI closes or crashes inside its terminal, its row offers **Continue**, and if it runs out of quota the row says so. If BuildSpace or your computer stops while a copy is being made, merged or removed, it finishes or undoes that the next time it starts. When something isn't saved anywhere else, **Review** shows it and asks you. To start over instead, use **Reopen orchestrator** at the top.
 
 **Good to know**
 

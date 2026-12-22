@@ -13,7 +13,7 @@ export function crewGalaxy(project, members = [], closed = null) {
   const lead = members.find(m => m.kind === 'orchestrator');
   if (!project || !(lead || closed)) return project;
   const byKey = new Map(project.sessions.map(s => [s.key, s]));
-  const body = m => ({ appState: 'idle', subagents: [], ...byKey.get(m.session), name: m.name, tool: m.tool, term: m.term,
+  const body = m => m.ended ? { key: m.session, name: m.name, tool: m.tool, term: m.term, appState: 'stopped', subagents: [], teamLine: 'AI closed' } : ({ appState: 'idle', subagents: [], ...byKey.get(m.session), name: m.name, tool: m.tool, term: m.term,
     key: m.session ?? 'term:' + m.term, ...(byKey.has(m.session) ? {} : m.waiting ? { appState: 'needs-you', teamLine: 'Check its terminal' } : { teamLine: 'Terminal open' }) });
   const agents = members.filter(m => m.kind === 'agent');
   const mine = new Set(members.map(m => m.session));

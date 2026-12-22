@@ -193,6 +193,8 @@ export function toTranscript(r) {
       pending: pending && !r.hooks?.interrupted,
       failed,
     })),
+    // How it words a usage limit hasn't been seen yet, so go by what the message says.
+    error: r.error ? { text: r.error, limit: /\b(quota|usage limit|rate limit|resource.?exhausted)/i.test(r.error) } : null,
     lastText: r.error ? `It stopped with an error: ${r.error}` : r.lastText,
     lastTextAt: r.lastTextAt,
     lastActivityAt: r.lastActivityAt,

@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('buddy', {
   setUnsavedCount: (n) => ipcRenderer.send('files:unsaved', n),
 
   reviewWorkspace: (projectId, id) => ipcRenderer.invoke('workspace:review', projectId, id),
+  repairWorkspace: (projectId, id, options) => ipcRenderer.invoke('workspace:repair', projectId, id, options),
   finishWorkspace: (projectId, id, options) => ipcRenderer.invoke('workspace:finish', projectId, id, options),
   openShell: (projectId, workspaceId) => ipcRenderer.invoke('shell:open', projectId, workspaceId),
   moveToBackground: (termId, key) => ipcRenderer.invoke('shell:to-background', termId, key),

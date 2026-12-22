@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/main/db.js';
 import { createCrew } from '../src/main/crew.js';
+import { readFileSync } from 'node:fs';
+import { createMonitor } from '../src/main/monitor.js';
+import { parseAgentsJson } from '../src/main/adapters/claude-code/parse-agents.js';
+import { parseTranscript } from '../src/main/adapters/claude-code/parse-transcript.js';
+import { sessionLine } from '../src/shared/session-labels.js';
 
 function setup(t) {
   const db = openDb(':memory:');
@@ -249,4 +254,62 @@ test('a request to solve a clash is only typed into a quiet terminal, and never 
   assert.match(typed[1][1], /in src\/a\.js\./);
   assert(typed.every(([, text]) => !/[\r\n\x00-\x1f]/.test(text)));
   running.delete(m.term); assert.throws(solve, /busy/); // the AI was quit: this is a shell now
+});
+
+// From Claude Code's own output to the orchestrator's news, with nothing filled in by hand:
+// it only ever calls a session in a terminal "idle", never "done".
+test('what a Claude Code agent finished, or why it stopped, reaches the orchestrator', async t => {
+  const { crew, db, project, lead, ask, start, find, running } = setup(t);
+  const m = lead('codex');
+  await start(m, 'Data', 'claude');
+  running.set(find('Data').term, 'c1');
+  const sample = name => readFileSync(new URL('../spike/fixtures/' + name, import.meta.url), 'utf8');
+  let status = 'busy', text = sample('transcript-spike-c.jsonl');
+  const mon = createMonitor({ db, onSnapshot() {}, adapter: { listSubagents: async () => [], readTranscript: async () => parseTranscript(text),
+    list: async () => parseAgentsJson(JSON.stringify([{ pid: 5, cwd: project.path, kind: 'interactive', startedAt: 1, sessionId: 'c1', name: 'demo-1', status }])) } });
+  const look = async () => { await mon.poll(); crew.observe(mon.current()); };
+  await look();
+  assert.equal(await ask(m, 'updates'), 'Nothing new in the other terminals.');
+  status = 'idle'; await look(); await look();
+  assert.match(await ask(m, 'updates'), /## .*\(Claude Code\)\nFirst asked: [\s\S]*I created `hello\.txt`/);
+  assert.equal(await ask(m, 'updates'), 'Nothing new in the other terminals.');
+  text = sample('transcript-usage-limit.jsonl'); await look();
+  const row = mon.current().projects[0].sessions[0];
+  assert.deepEqual([row.appState, sessionLine(row), row.summary], ['failed', 'Claude Code · Out of quota', "You've hit your 5-hour limit · resets 12:10am (America/Denver)"]);
+  assert.match(await ask(m, 'updates'), /ran out of quota before it finished: You've hit your 5-hour limit · resets 12:10am/);
+  assert.match(await ask(m, 'team'), /Data \(Claude Code\), agent: out of quota/);
+});
+
+const SEVEN = 'codex-01a29c28-601e-7a91-a4cc-1767b4cb2ef4';
+test('an AI that closed or crashed in its terminal is noticed, reported and can be continued', async t => {
+  const { crew, project, lead, ask, start, find, running, see, hooks } = setup(t);
+  const m = lead();
+  await start(m, 'Data');
+  const data = find('Data');
+  running.set(data.term, SEVEN);
+  see({ key: SEVEN, appState: 'working' }); see({ key: SEVEN, appState: 'working' });
+  running.delete(data.term);
+  see({ key: SEVEN, appState: 'working' }); hooks.time += 5000; see({ key: SEVEN, appState: 'working' });
+  assert.equal(find('Data').ended, false); // one missed look means nothing
+  hooks.time += 5000; see({ key: SEVEN, appState: 'working' });
+  assert.equal(find('Data').ended, true);
+  assert.equal(crew.endedIn(project.id, 'w1'), data.term);
+  assert.match(await ask(m, 'updates'), /closed or crashed before it finished/);
+  assert.match(await ask(m, 'team'), /Data \(Codex\), agent: its AI closed or crashed/);
+  crew.closed(data.term);
+  await crew.reopen(project.id, 'w1');
+  assert.equal(crew.endedIn(project.id, 'w1'), null);
+  // Quitting it when it had nothing to do is not news.
+  running.set(m.term, 'lead'); see({ key: 'lead', appState: 'idle' }); running.delete(m.term);
+  see(); hooks.time += 9000; see();
+  assert.equal(crew.endedIn(project.id), m.term);
+  assert.equal(await ask(m, 'updates'), 'Nothing new in the other terminals.');
+});
+
+test('sessions that could not be read are not taken for closed ones', async t => {
+  const { crew, project, lead, running, find, hooks, see } = setup(t);
+  const m = lead();
+  running.set(m.term, 'lead'); see({ key: 'lead', appState: 'working' }); running.delete(m.term);
+  for (let i = 0; i < 4; i++) { hooks.time += 9000; crew.observe({ error: 'Could not read sessions', projects: [{ id: project.id, sessions: [] }] }); }
+  assert.equal(find('Orchestrator').ended, false);
 });

@@ -70,3 +70,25 @@ test('describes tools in plain English', () => {
   assert.equal(describeTool('mcp__github__create_issue', {}), 'Used github › create_issue');
   assert.equal(describeTool('Mystery', {}), 'Used Mystery');
 });
+
+// A real 5-hour limit, produced offline against a stand-in server (SPIKE.md, "When an AI stops").
+const limited = readFileSync(new URL('../spike/fixtures/transcript-usage-limit.jsonl', import.meta.url), 'utf8');
+
+test('a usage limit is an error, not a reply, until you write again', () => {
+  const t = parseTranscript(limited);
+  assert.deepEqual(t.error, { text: "You've hit your 5-hour limit · resets 12:10am (America/Denver)", limit: true });
+  assert.equal(t.repliedAt, null);
+  const next = JSON.stringify({ type: 'user', timestamp: '2026-12-22T08:00:00.000Z', message: { content: 'Go on' } });
+  assert.equal(parseTranscript(limited + next).error, null);
+  const other = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, error: 'server_error', message: { content: [{ type: 'text', text: 'API Error: 500' }] } });
+  assert.deepEqual(parseTranscript(other).error, { text: 'API Error: 500', limit: false });
+});
+
+test('a turn counts as answered only when it ended with words', () => {
+  const at = '2026-12-22T08:00:00.000Z', row = (type, content) => JSON.stringify({ type, timestamp: at, message: { content } }) + '\n';
+  const words = row('assistant', [{ type: 'text', text: 'Looking.' }]), tool = row('assistant', [{ type: 'tool_use', id: 't', name: 'Read', input: {} }]);
+  assert.equal(parseTranscript(row('user', 'Hi') + words).repliedAt, at);
+  assert.equal(parseTranscript(row('user', 'Hi') + words + tool).repliedAt, null);
+  assert.equal(parseTranscript(row('user', 'Hi') + words + row('user', [{ type: 'text', text: '[Request interrupted by user]' }])).repliedAt, null);
+  assert.equal(parseTranscript(fx).repliedAt, parseTranscript(fx).lastTextAt);
+});

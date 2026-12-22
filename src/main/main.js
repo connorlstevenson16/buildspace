@@ -4,6 +4,7 @@ import { changesIn, createCopyWatch } from './clash.js';
 import { createLinks } from './link.js';
 import { createLocks } from './locks.js';
 import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace, workspaceTip } from './workspaces.js';
+import { mendWorkspace, repairWorkspace } from './mend.js';
 import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
 import { sessionCapabilities } from './session-capabilities.js';
@@ -300,6 +301,13 @@ function registerIpc() {
     busyIn: async (p, w) => workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles),
     changed: () => {} });
   teams.work.recover().catch(err => log('checking team workspaces failed: ' + errText(err)));
+  const copyBusy = (p, w) => async () => workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles);
+  // Finish or undo whatever a crash cut off. What needs a decision waits for Review on its row.
+  for (const p of db.listProjects()) for (const w of p.workspaces.filter((w) => w.step)) {
+    locks.run(p.id, () => mendWorkspace(db, p, w, copyBusy(p, w)))
+      .then((left) => log('interrupted copy ' + w.id + ': ' + (left ? left.kind : 'whole')), (err) => log('mending a copy failed: ' + errText(err)))
+      .finally(() => monitor.refresh());
+  }
   links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request) => crew.handle(id, request), log });
   copyWatch = createCopyWatch({ project: projectById, changed: sendCopies, log });
   crew = createCrew({ store: db.crew(), copies: { latest: copyWatch.latest, fresh: copyWatch.fresh, text: changesIn }, projects: () => db.listProjects(), terminals, links, env: () => childEnv(), log,
@@ -323,7 +331,7 @@ function registerIpc() {
   function sendCopies(id, found) {
     const copies = (projectById(id)?.workspaces ?? []).map((w) => {
       const c = found?.copies[w.id];
-      return [w.id, { files: c?.files.length ?? null, clashes: c?.clashes ?? [], tool: crew.whoIn(id, w.id) }];
+      return [w.id, { files: c?.files.length ?? null, clashes: c?.clashes ?? [], tool: crew.whoIn(id, w.id), missing: !w.step && !workspacePresent(projectById(id), w) }];
     });
     send('copies:changed', { projectId: id, base: found?.base ?? null, copies: Object.fromEntries(copies) });
   }
@@ -344,7 +352,18 @@ function registerIpc() {
     if (!info.isRepo || !info.hasCommits) throw new Error('An agent works in its own copy, which needs a Git project with at least one commit. New terminal works without Git.');
     return crew.openAgent(p.id, { name: String(name ?? ''), tool: String(tool) });
   });
-  crewHandler('crew:reopen', async (p, copy) => crew.reopen(p.id, String(copy)));
+  // The page asked first: anything else running in that terminal stops with it.
+  function clearEnded(projectId, copy = null) {
+    const term = crew.endedIn(projectId, copy);
+    if (term == null) return;
+    terminals.close(term);
+    send('term:exit', { id: term, exitCode: 0, closedByApp: true });
+    crew.closed(term);
+  }
+  crewHandler('crew:reopen', async (p, copy) => {
+    clearEnded(p.id, String(copy));
+    return crew.reopen(p.id, String(copy));
+  });
   crewHandler('crew:solve', async (p, copy) => {
     await copyWatch.fresh(p.id);
     return crew.askToSolve(p.id, String(copy));
@@ -354,6 +373,7 @@ function registerIpc() {
       const project = projectById(id);
       if (!project) return { ok: false, error: 'Unknown project.' };
       if (locks.busy(project.id)) return { ok: false, error: busyError };
+      if (tool === null) clearEnded(project.id);
       return { ok: true, ...crew.openLead(project.id, tool === null ? null : String(tool)) };
     } catch (err) {
       return { ok: false, error: errText(err) };
@@ -475,7 +495,10 @@ function registerIpc() {
     return w;
   }
   workspaceHandler('workspace:review', async (p, id) => {
-    const w = owned(p, id);
+    let w = owned(p, id);
+    const wrong = await mendWorkspace(db, p, w, copyBusy(p, w));
+    if (wrong) return { wrong: { ...wrong, base: w.base, root: w.root, branchName: w.branch } };
+    w = owned(projectById(p.id), id);
     if (w.team && workspacePresent(p, w)) await teams.work.settle(p.id, w);
     const report = await reviewWorkspace(p, w);
     // Results belong to one exact commit, so later edits make them out of date.
@@ -507,6 +530,12 @@ function registerIpc() {
     crew.closed(agent.term);
     for (let i = 0; i < 40 && workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles); i++) await new Promise((r) => setTimeout(r, 300));
   }
+  workspaceHandler('workspace:repair', async (p, id, options) => {
+    const w = owned(p, id);
+    await repairWorkspace(db, p, w, { action: String(options?.action), typed: options?.typed }, copyBusy(p, w));
+    copyWatch.fresh(p.id).catch(() => {});
+    return {};
+  });
   workspaceHandler('workspace:finish', async (p, id, options) => {
     const w = owned(p, id);
     if (teams.work.testing(w.id) || (w.team === 'combined' && locks.busy('combine:' + p.id))) throw new Error('The team is adding work to this workspace. Try again when its tests are done.');

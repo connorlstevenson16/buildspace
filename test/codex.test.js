@@ -329,3 +329,11 @@ test('error wording inside successful command output cannot override the exit co
   feedLine(r, JSON.stringify(response));
   assert.equal(toTranscript(r).steps[0].failed, false);
 });
+
+test('a real usage limit is told apart from other errors', () => {
+  const r = parseRollout(fs.readFileSync(new URL('../spike/fixtures/codex-rollout-usage-limit.jsonl', import.meta.url), 'utf8'));
+  assert.equal(toSession(r).state, 'failed');
+  assert.equal(toTranscript(r).error.limit, true);
+  assert.match(toTranscript(r).error.text, /hit your usage limit/);
+  assert.equal(toTranscript(parseRollout(sample)).error.limit, false);
+});

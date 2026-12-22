@@ -5,7 +5,9 @@
 const MAX_STEPS = 40;
 
 export function parseTranscript(text) {
-  const result = { prompt: null, steps: [], lastText: null, lastTextAt: null, lastActivityAt: null };
+  // repliedAt: when its last turn ended with an answer. Null while it works, and after an interrupt or error.
+  // error: why its last turn stopped, such as a usage limit.
+  const result = { prompt: null, steps: [], lastText: null, lastTextAt: null, lastActivityAt: null, repliedAt: null, error: null };
   const byToolId = new Map();
 
   for (const line of String(text ?? '').split('\n')) {
@@ -40,11 +42,21 @@ export function parseTranscript(text) {
     }
 
     if (!Array.isArray(content)) continue;
+    if (e.isApiErrorMessage) {
+      const text = content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join(' ').trim() || 'It stopped with an error.';
+      result.error = { text: clip(oneLine(text), 300), limit: e.apiError === 'usage_limit_reached' || e.error === 'rate_limit' };
+      result.lastText = text;
+      result.lastTextAt = at;
+      result.repliedAt = null;
+      continue;
+    }
+    result.error = null;
     for (const part of content) {
       if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
         result.lastText = part.text.trim();
-        result.lastTextAt = at;
+        result.lastTextAt = result.repliedAt = at;
       } else if (part?.type === 'tool_use') {
+        result.repliedAt = null;
         // pending = no result yet: still running, or waiting for your permission
         const step = { at, text: describeTool(part.name, part.input ?? {}), failed: false, pending: Boolean(part.id) };
         result.steps.push(step);
@@ -71,6 +83,7 @@ function addUserText(result, text, at) {
   if (typeof text !== 'string') return;
   // Pasted text arrives wrapped in <pasted_content …> tags; keep what's inside.
   const t = text.replace(/<\/?pasted_content[^>]*>/g, '').trim();
+  if (t) result.repliedAt = result.error = null; // your message, or an interrupt
   // Skip machine-injected messages (command wrappers, reminders, interrupts).
   if (!t || t.startsWith('<') || t.startsWith('[Request interrupted')) return;
   // The first message is the task, shown in its own "Task" box, so it isn't repeated as a step.

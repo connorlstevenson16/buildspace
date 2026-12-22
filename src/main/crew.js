@@ -13,6 +13,9 @@ const conversation = p => p.session.replace(/^(codex|antigravity)-/, '');
 // An agent begins by itself. If nothing has started by then, its terminal is probably asking
 // the user something first, such as whether to trust its new folder.
 const START_MS = 15_000;
+// Its AI is gone from its terminal for this long: it was closed or it crashed.
+const GONE_MS = 8_000;
+const doing = s => s.problem ? (s.problem.limit ? 'out of quota' : 'stopped with an error') + ' (' + clip(s.problem.text, 200) + ')' : states[s.appState] ?? 'idle';
 // Claude Code takes 10,000 characters from a hook and Codex about 2,500 tokens.
 const HOOK_MAX = 6000;
 // File names come from the copies, so they are never trusted to be plain text.
@@ -96,6 +99,8 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
   // Everything any AI session in the project finished, whoever started it.
   function note(project) {
     for (const s of rows.get(project) ?? []) {
+      if (s.problem) store.note(project, { session: s.key, completion: 'stopped ' + s.problem.id, name: s.name, tool: s.tool, asked: clip(s.prompt, 300),
+        said: (s.problem.limit ? 'It ran out of quota before it finished: ' : 'It stopped with an error before it finished: ') + clip(s.problem.text, 300) + ' What it changed so far is still there.' });
       if (!s.completion || !s.lastText) continue;
       store.note(project, { session: s.key, completion: String(s.completion), name: s.name, tool: s.tool,
         asked: clip(s.prompt, 300), said: clip(s.lastText, 1500) });
@@ -104,7 +109,8 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
 
   function status(m) {
     const s = (rows.get(m.project) ?? []).find(s => s.key === m.session);
-    return s ? states[s.appState] ?? 'idle' : m.waiting ? 'not started yet. Its terminal may be asking the user something, such as whether to trust the folder' : 'terminal open';
+    if (m.ended) return 'its AI closed or crashed. The user can continue it from its row in the sidebar';
+    return s ? doing(s) : m.waiting ? 'not started yet. Its terminal may be asking the user something, such as whether to trust the folder' : 'terminal open';
   }
   // The orchestrator hears about the whole project. An agent only about its own subagents.
   const hears = (m, session) => session !== m.session && (m.kind === 'orchestrator' || team(m.project).some(o => o.parent === m.id && o.session === session));
@@ -192,7 +198,7 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
     const loose = m.kind === 'orchestrator' ? (rows.get(m.project) ?? []).filter(s => !known.has(s.key) && s.alive) : [];
     return [...others.map(o => '- ' + label(o) + ', ' + o.kind + (o.parent && o.parent !== m.id ? ' of ' + (open.get(o.parent)?.name ?? 'a closed agent') : '') + ': ' + status(o) +
         (o.task ? '. Task: ' + clip(o.task, 200) : '')),
-      ...loose.map(s => '- ' + s.name + ' (' + providerName(s.tool) + '), opened by the user: ' + (states[s.appState] ?? 'idle'))].join('\n') || 'Nobody else is open.';
+      ...loose.map(s => '- ' + s.name + ' (' + providerName(s.tool) + '), opened by the user: ' + doing(s))].join('\n') || 'Nobody else is open.';
   }
 
   function brief(m) {
@@ -287,12 +293,18 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
       const project = projects().find(p => p.id === projectId), w = project?.workspaces.find(w => w.id === copyId);
       const now = team(projectId).find(o => o.workspace === copyId);
       if (now) return { termId: now.term };
+      need(!w?.step, 'This copy isn’t whole. Click Review on its row first.');
       const past = w && store.inCopy(projectId, copyId);
       need(past, 'Nobody worked in this copy before.');
       const { parent, kind, name, tool, task, session, seen } = past;
       return { termId: launch(project, member({ project: projectId, parent, kind, name, tool, workspace: copyId, task, seen }), w.root, session ? { again: conversation(past) } : { begin: !!task }).term };
     }),
     whoIn: (projectId, copyId) => store.inCopy(projectId, copyId)?.tool ?? null,
+    // Its AI is gone, so its terminal can make room for the same conversation again.
+    endedIn(projectId, copyId = null) {
+      const m = team(projectId).find(o => copyId ? o.workspace === copyId : o.kind === 'orchestrator');
+      return m?.ended && !sessionIn(m.term) ? m.term : null;
+    },
     memberIn: (projectId, copyId) => team(projectId).find(o => o.workspace === copyId) ?? null,
     // Not in the middle of something, and not showing a question that typed text could answer.
     quiet(m) {
@@ -327,6 +339,17 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
         const key = sessionIn(m.term);
         const waiting = m.begin && !key && !m.session && now() - m.opened > START_MS;
         if (waiting !== !!m.waiting) { m.waiting = waiting; changed(m.project); }
+        // Sessions missing because they could not be read say nothing about whether it still runs.
+        if (key || !m.session || snapshot.error) m.lost = null;
+        else m.lost ??= now();
+        const ended = m.lost !== null && now() - m.lost > GONE_MS;
+        if (ended !== !!m.ended) {
+          m.ended = ended;
+          if (ended && m.busy) store.note(m.project, { session: m.session, completion: 'closed ' + now(), name: m.name, tool: m.tool, asked: clip(m.task, 300),
+            said: 'Its AI closed or crashed before it finished. What it changed so far is still there.' });
+          changed(m.project);
+        }
+        if (key) m.busy = rows.get(m.project)?.find(s => s.key === key)?.appState === 'working';
         if (key && key !== m.session) { store.setSession(m.id, m.session = key); named(key, m.name); changed(m.project); }
       }
       for (const id of new Set([...open.values()].map(m => m.project))) note(id);
@@ -334,6 +357,6 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
     closed(termId) {
       for (const m of [...open.values()]) if (m.term === termId) gone(m);
     },
-    list: projectId => team(projectId).map(({ id, parent, kind, name, tool, session, term, workspace, waiting = false }) => ({ id, parent, kind, name, tool, session, term, workspace, waiting })),
+    list: projectId => team(projectId).map(({ id, parent, kind, name, tool, session, term, workspace, waiting = false, ended = false }) => ({ id, parent, kind, name, tool, session, term, workspace, waiting, ended })),
   };
 }

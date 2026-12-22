@@ -139,3 +139,13 @@ Checked offline with the real Claude Code and Codex programs and a stand-in serv
 - [ ] Two agents clash. The orchestrator brings it up by itself with your next message.
 - [ ] An Antigravity orchestrator still catches up with `buildspace updates`.
 - [ ] On a real Mac, with both AIs.
+
+### When things go wrong (2026-12-21)
+
+Checked with stand-ins, and offline with the real Claude Code and Codex programs. Still to check:
+
+- [ ] A Claude Code agent finishes something and the orchestrator knows, with real AIs.
+- [ ] An AI really runs out of quota: its row says **Out of quota**, and the orchestrator mentions it. Note Antigravity's exact wording.
+- [ ] Quit an AI inside its terminal. After about 10 seconds the row offers **Continue**, and it returns to the same conversation.
+- [ ] Turn the PC off while agents work. Everything is listed afterwards and nothing is lost.
+- [ ] The same on a real Mac.

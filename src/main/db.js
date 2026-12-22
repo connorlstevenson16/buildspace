@@ -59,9 +59,10 @@ export function openDb(file) {
   }
 
   const q = {
-    workspaces: db.prepare(`SELECT w.id, name, root, branch, base, ai, o.kind AS team FROM workspaces w
+    workspaces: db.prepare(`SELECT w.id, name, root, branch, base, ai, step, o.kind AS team FROM workspaces w
       LEFT JOIN orch_workspaces o ON o.id = w.id WHERE project_path = ? ORDER BY w.rowid`),
-    saveWorkspace: db.prepare('INSERT INTO workspaces(id,project_path,name,root,branch,base,ai) VALUES (?,?,?,?,?,?,?)'),
+    saveWorkspace: db.prepare('INSERT INTO workspaces(id,project_path,name,root,branch,base,ai,step) VALUES (?,?,?,?,?,?,?,?)'),
+    noteWorkspace: db.prepare('UPDATE workspaces SET step = ? WHERE id = ? AND project_path = ?'),
     forgetWorkspace: db.prepare('DELETE FROM workspaces WHERE id = ? AND project_path = ?'),
     listProjects: db.prepare('SELECT id, name, path, color FROM projects ORDER BY created_at'),
     addProject: db.prepare('INSERT INTO projects (name, path, color, created_at) VALUES (?, ?, ?, ?)'),
@@ -89,8 +90,10 @@ export function openDb(file) {
     observeSessions: projects => observeSessions(db, projects),
     crew: () => crewStore(db),
     orchestration: (projectId, monitor) => orchestration(db, projectId, monitor),
-    listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(({ team, ai, ...w }) => ({ ...w, ...(team && { team }), ...(ai && { ai: true }) })) })),
-    saveWorkspace: (projectPath, w) => q.saveWorkspace.run(w.id, projectPath, w.name, w.root, w.branch, w.base, w.ai ? 1 : 0),
+    listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(({ team, ai, step, ...w }) => ({ ...w, ...(team && { team }), ...(ai && { ai: true }), ...(step && { step: JSON.parse(step) }) })) })),
+    saveWorkspace: (projectPath, w, step = null) => q.saveWorkspace.run(w.id, projectPath, w.name, w.root, w.branch, w.base, w.ai ? 1 : 0, step && JSON.stringify(step)),
+    // What BuildSpace is in the middle of doing to a copy, or null. See mend.js.
+    noteWorkspace: (projectPath, id, step) => q.noteWorkspace.run(step && JSON.stringify(step), id, projectPath),
     forgetWorkspace: (projectPath, id) => q.forgetWorkspace.run(id, projectPath),
     addProject(name, path) {
       const existing = q.projectByPath.get(path);

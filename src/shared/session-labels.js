@@ -9,6 +9,7 @@ export function providerName(tool) {
 
 export function sessionStatus(s) {
   if (s.interrupted) return 'Interrupted';
+  if (s.problem?.limit) return 'Out of quota';
   if (s.rawState === 'done') return s.reviewed || s.appState === 'done' ? 'Reviewed' : 'Your turn';
   if (s.appState === 'needs-you') {
     if (s.waitingFor === 'permission prompt') return 'Needs permission';
