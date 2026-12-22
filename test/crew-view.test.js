@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { crewGalaxy, crewOrder } from '../src/shared/crew-view.js';
+import { closedLead, crewGalaxy, crewOrder } from '../src/shared/crew-view.js';
 
 const member = (id, kind, parent = null, session = id) => ({ id, kind, parent, name: id, tool: 'codex', session, term: id + '-term' });
 const session = (key, appState = 'working') => ({ key, name: 'run buildspace brief', appState, subagents: [] });
@@ -22,4 +22,17 @@ test('without an orchestrator nothing changes, and a subagent whose agent closed
   assert.equal(crewGalaxy(null, members), null);
   assert.deepEqual(crewGalaxy(project, [member('lead', 'orchestrator'), member('helper', 'subagent', 'gone')]).sessions.map(s => s.name), ['helper']);
   assert.deepEqual(crewOrder(members).map(m => [m.name, m.depth]), [['lead', 0], ['data', 1], ['helper', 2], ['page', 1]]);
+});
+
+test('a closed orchestrator keeps its place until it is reopened', () => {
+  const past = { tool: 'codex', session: 'lead' }, team = [member('data', 'agent', 'gone')];
+  const project = { id: 1, sessions: [session('data'), { ...session('lead', 'done'), alive: false }, session('mine')] };
+  assert.equal(closedLead(project, team, past), past);
+  const g = crewGalaxy(project, team, past);
+  assert.deepEqual([g.sun.name, g.sun.tool, g.sun.closedLead, g.sun.term], ['Orchestrator', 'codex', true, undefined]);
+  assert.deepEqual(g.sessions.map(s => s.key), ['data', 'mine']); // its old session isn't listed twice
+  assert.equal(closedLead(project, members, past), null); // one is open
+  assert.equal(closedLead({ id: 1, sessions: [{ ...session('lead'), alive: true }] }, team, past), null); // it runs in another terminal
+  assert.equal(closedLead(project, team, null), null);
+  assert.equal(closedLead(undefined, [], past), null);
 });

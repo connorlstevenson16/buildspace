@@ -230,7 +230,10 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
 
   return {
     // The last orchestrator conversation, if there is one to go back to.
-    past: projectId => lead(projectId) ? null : store.past(projectId)?.tool ?? null,
+    past(projectId) {
+      const p = lead(projectId) ? null : store.past(projectId);
+      return p && { tool: p.tool, session: p.session };
+    },
     // `tool` null continues that conversation, and it hears what it missed since.
     openLead(projectId, tool) {
       const project = projects().find(p => p.id === projectId);

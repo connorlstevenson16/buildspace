@@ -196,3 +196,5 @@ After trying the terminals, the owner asked for every agent to branch off by def
 `src/main/clash.js` compares the copies when someone finishes a turn, a copy comes or goes, every minute during work and every three minutes otherwise. `buildspace changes` gives the orchestrator the overview, and each agent's actual changes. SQLite version 10 lets an agent exist without an orchestrator. The Workspaces list is gone: each agent's row has its state and **Review**.
 
 Limits. A clean test-merge says nothing about whether the code works together. That depends on the orchestrator reading the changes, or on an agent testing them together. Not yet tried with real AIs or on a large project.
+
+A closed orchestrator now stays in the list and, dimmed, in the centre of the galaxy, with one click to continue. Before, it vanished after a restart and the owner thought it was gone.

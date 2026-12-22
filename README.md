@@ -200,7 +200,7 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 
 You can also open one yourself with **New agent**. It waits for you to say what to do, and the orchestrator hears about its work like any other.
 
-Agents can open subagents the same way. Closing BuildSpace ends these terminals. Next time, **Start orchestrator** offers to continue the last conversation, and clicking a closed agent does the same.
+Agents can open subagents the same way. Closing BuildSpace ends these terminals. The orchestrator and any agent with a copy stay in the list as **Closed**. Click one to carry on with the same conversation. To start over instead, use **Reopen orchestrator** at the top.
 
 **Good to know**
 

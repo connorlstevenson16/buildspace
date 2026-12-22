@@ -377,10 +377,13 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     // planets "behind" the sun (top half of their orbit) are drawn first, so the sun covers them
     const behind = planets.filter((pl) => pl.y < cy), front = planets.filter((pl) => pl.y >= cy);
     behind.forEach((pl) => drawPlanet(pl, p, t, cx, cy, flat));
+    ctx.save();
+    if (p.sun?.closedLead) ctx.globalAlpha *= hover?.data === p.sun ? 0.5 : 0.3; // there to come back to, but not running
     drawSun(p, cx, cy, t);
+    ctx.restore();
     if (p.sun) {
       hits.push({ kind: 'session', data: p.sun, project: p, x: cx, y: cy, r: 34 });
-      if (p.sun.manual || p.sun.appState !== 'idle') ring(cx, cy, 39, p.sun.manual ? '#c4b5fd' : STATE_COLORS[p.sun.appState], 0.9, 2);
+      if (!p.sun.closedLead && (p.sun.manual || p.sun.appState !== 'idle')) ring(cx, cy, 39, p.sun.manual ? '#c4b5fd' : STATE_COLORS[p.sun.appState], 0.9, 2);
     } else extras.drawFlare(nowS, cx, cy, 34, p.color);
     front.forEach((pl) => drawPlanet(pl, p, t, cx, cy, flat));
     if (!reduceMotion && p.pulses?.length) {
@@ -404,7 +407,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
       ctx.restore();
     }
     label(p.sun?.name ?? p.name, cx, cy + 34 + 26, 15, '#eef0f5', 600); // on top, so passing planets never hide it
-    label(p.sun?.teamLine ?? p.countLine, cx, cy + 34 + 44, 12, p.counts['needs-you'] ? '#fbbf24' : '#7d8496', 500);
+    label(p.sun?.teamLine ?? p.countLine, cx, cy + 34 + 44, 12, p.counts['needs-you'] && !p.sun?.closedLead ? '#fbbf24' : '#7d8496', 500);
   }
 
   function drawSun(p, cx, cy, t) {

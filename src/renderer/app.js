@@ -1,4 +1,4 @@
-import { crewGalaxy, crewKind, crewOrder } from '../shared/crew-view.js';
+import { closedLead, crewGalaxy, crewKind, crewOrder } from '../shared/crew-view.js';
 import { showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
 import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
@@ -84,11 +84,22 @@ const pill = (s) => h('span', { class: `pill ${s.appState}` }, sessionStatus(s))
 const mini = (state, title) => h('span', { class: `mini ${state}`, title });
 
 // ---------- The team: the orchestrator and agents, each in a terminal of its own ----------
-const crews = new Map(); // project id -> its open team terminals (from crew.js in the main process)
-const crewOf = (projectId) => crews.get(projectId) ?? [];
+const crews = new Map(); // project id -> { members: its open team terminals, past: the last orchestrator chat } (from crew.js)
+const crewOf = (projectId) => crews.get(projectId)?.members ?? [];
+// Uses the full project: a session can still be running while the list hides it as finished.
+const closedLeadOf = (projectId) => closedLead(snapshot.projects.find((p) => p.id === projectId), crewOf(projectId), crews.get(projectId)?.past);
+const asked = new Set();
+async function loadCrew(projectId) {
+  if (asked.has(projectId)) return;
+  asked.add(projectId);
+  const { members, past } = await window.buddy.crewList(projectId);
+  if (crews.has(projectId)) return; // something newer came in meanwhile
+  crews.set(projectId, { members, past });
+  render();
+}
 const memberOf = (t) => crewOf(t.projectId).find((m) => m.term === t.id) ?? null;
-window.buddy.onCrewChanged(({ projectId, members }) => {
-  crews.set(projectId, members);
+window.buddy.onCrewChanged(({ projectId, members, past }) => {
+  crews.set(projectId, { members, past });
   render();
 });
 window.buddy.onCrewOpened((info) => {
@@ -160,10 +171,19 @@ async function openLead(projectId) {
   const res = await window.buddy.openLead(projectId, tool === 'continue' ? null : tool);
   if (!res.ok) cannot('Couldn’t start the orchestrator', res.error);
 }
+// One click back to the last conversation. If its AI is gone, it asks which one to use instead.
+async function continueLead(projectId) {
+  const { past, choices } = await installedTools(projectId);
+  if (!past || !choices.includes(past)) return openLead(projectId);
+  const res = await window.buddy.openLead(projectId, null);
+  if (!res.ok) return cannot('Couldn’t continue the orchestrator', res.error);
+  if (res.existing) goToTab(res.termId);
+}
 $('lead-open').onclick = () => currentProject() && openLead(currentProject().id);
 // Clicking someone in the galaxy goes to their terminal. Without one, it shows their details.
 function visit(s) {
   if (!s) return select(null);
+  if (s.closedLead) return continueLead(currentProject().id);
   if (s.term != null) return goToTab(s.term);
   return openSessionTab(s) ? openAgent(s) : select(s.key);
 }
@@ -216,13 +236,14 @@ function render() {
 
   const vis = visibleProjects(snapshot.projects, showFinished);
   const vproject = vis.find((p) => p.id === view.projectId) ?? null;
-  const scene = crewGalaxy(vproject, crewOf(vproject?.id));
+  const pastLead = closedLeadOf(project?.id);
+  const scene = crewGalaxy(vproject, crewOf(vproject?.id), pastLead);
   graph.setView(view.mode === 'home' ? { mode: 'home', projects: vis } : { mode: 'project', project: scene });
 
   // project name label (top left), only inside a project
   $('crumbs').hidden = !project;
   $('crumb-project').textContent = project?.name ?? '';
-  $('lead-open').textContent = crewOf(project?.id).some((m) => m.kind === 'orchestrator') ? 'Orchestrator' : 'Start orchestrator';
+  $('lead-open').textContent = crewOf(project?.id).some((m) => m.kind === 'orchestrator') ? 'Orchestrator' : pastLead ? 'Reopen orchestrator' : 'Start orchestrator';
 
   renderSidebar(project, vis);
   renderNotices();
@@ -812,6 +833,23 @@ const whereLine = (t) => {
 };
 // Copies whose terminal is closed stay listed, so unmerged work is never out of sight.
 const closedCopies = (p) => (p.workspaces ?? []).filter((w) => !tabs.some((t) => t.kind === 'shell' && t.projectId === p.id && t.workspace?.id === w.id));
+// The orchestrator's row stays while it is closed, like an agent's.
+function closedLeadRow(p, past) {
+  const go = (e) => {
+    e.stopPropagation();
+    continueLead(p.id);
+  };
+  return h('div', {
+    class: 'agent-row shell-row closed-row', role: 'button', tabindex: '0', title: 'Go back to this conversation',
+    onclick: go,
+    onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go(e),
+  },
+    mini('stopped'),
+    h('span', { class: 'agent-name' }, 'Orchestrator'),
+    h('span', { class: 'agent-sum' }, providerName(past.tool) + ' · Closed'),
+    h('span', { class: 'copy-line' }, h('span', { class: 'copy-text' }, 'Main folder'),
+      h('button', { class: 'copy-btn', title: 'Go back to this conversation', onclick: go }, 'Continue')));
+}
 function closedRow(p, w) {
   const tool = copiesNow.get(p.id)?.copies[w.id]?.tool;
   const go = () => reopenCopy(p, w);
@@ -855,6 +893,7 @@ function renderSidebar(project, vis) {
   setChildren($('project-cards'),
     ...vis.map((p) => {
       const active = project?.id === p.id;
+      const past = active ? closedLeadOf(p.id) : null;
       return h('div', {
         class: `card${active ? ' active' : ''}`,
         style: { '--card-color': p.color },
@@ -879,11 +918,11 @@ function renderSidebar(project, vis) {
             }, 'Show'))),
         !active && p.sessions.length > 0 &&
           h('div', { class: 'card-dots' }, p.sessions.slice(0, 14).map((s) => mini(s.appState, `${s.name} · ${sessionLine(s)}`))),
-        active && (p.sessions.length > 0 || shellsOf(p.id).length > 0 || closedCopies(p).length > 0) &&
-          h('div', { class: 'agents' }, shellsOf(p.id).map((t) => shellRow(t)),
+        active && (past || p.sessions.length > 0 || shellsOf(p.id).length > 0 || closedCopies(p).length > 0) &&
+          h('div', { class: 'agents' }, past && closedLeadRow(p, past), shellsOf(p.id).map((t) => shellRow(t)),
             closedCopies(p).map((w) => closedRow(p, w)),
             // A conversation that ended in a copy listed above is that same agent.
-            p.sessions.filter((s) => !hostTab(s) && (s.alive || !closedCopies(p).some((w) => w.id === s.workspaceId))).map((s) => agentRow(s))),
+            p.sessions.filter((s) => !hostTab(s) && s.key !== past?.session && (s.alive || !closedCopies(p).some((w) => w.id === s.workspaceId))).map((s) => agentRow(s))),
         active && h('div', { class: 'new-rows' },
           h('button', {
             class: 'new-row',
@@ -1486,6 +1525,7 @@ window.buddy.onFocusSession((key) => {
 
 window.buddy.onSnapshot((snap) => {
   snapshot = snap;
+  for (const p of snap.projects) loadCrew(p.id);
   render();
   maybeRestore();
 });

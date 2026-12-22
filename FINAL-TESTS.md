@@ -128,3 +128,4 @@ Checked in the app on Windows with a stand-in Claude: New agent, both clash labe
 - [ ] One agent renames something another uses. The orchestrator notices from `buildspace changes`.
 - [ ] Close an agent, click its row and carry on in the same conversation.
 - [ ] A large project: comparing copies stays quick and quiet.
+- [ ] Close BuildSpace and open it again. The orchestrator is listed as Closed, and **Continue** brings back the same conversation. Try it with each of the three AIs. (Checked with a stand-in Claude.)

@@ -316,7 +316,7 @@ function registerIpc() {
     named: (key, name) => { if (!db.displayName(key)) db.setDisplayName(key, name); },
     opened: (info) => send('crew:opened', info),
     changed: (id) => {
-      send('crew:changed', { projectId: id, members: crew.list(id) });
+      send('crew:changed', crewNow(id));
       sendCopies(id, copyWatch.latest(id));
     } });
   // What each copy's row shows: how much changed, clashes, and which AI could carry on in it.
@@ -327,7 +327,9 @@ function registerIpc() {
     });
     send('copies:changed', { projectId: id, base: found?.base ?? null, copies: Object.fromEntries(copies) });
   }
-  ipcMain.handle('crew:tools', async (_e, id) => ({ installed: await adapter.managed?.installed?.() ?? null, past: crew.past(Number(id)) }));
+  ipcMain.handle('crew:tools', async (_e, id) => ({ installed: await adapter.managed?.installed?.() ?? null, past: crew.past(Number(id))?.tool ?? null }));
+  const crewNow = (id) => ({ projectId: id, members: crew.list(id), past: crew.past(id) });
+  ipcMain.handle('crew:list', (_e, id) => crewNow(Number(id)));
   const crewHandler = (channel, fn) => ipcMain.handle(channel, async (_e, id, ...args) => {
     try {
       const project = projectById(id);

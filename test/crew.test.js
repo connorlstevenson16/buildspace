@@ -127,7 +127,7 @@ test('the last orchestrator conversation can be continued, and it hears what it 
   see({ key: 'codex-0123abcd-aaaa' });
   assert.equal(crew.past(project.id), null); // it's open right now
   crew.closed(m.term);
-  assert.equal(crew.past(project.id), 'codex');
+  assert.deepEqual(crew.past(project.id), { tool: 'codex', session: 'codex-0123abcd-aaaa' });
   see({ key: 'side', name: 'Side chat', completion: '1', lastText: 'Fixed the logo.' });
   const again = lead(null);
   assert.equal(again.tool, 'codex');
