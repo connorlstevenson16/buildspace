@@ -33,13 +33,15 @@ export function createTerminalView(container, api, { isAppShortcut = () => false
   const ro = new ResizeObserver(() => refit());
   ro.observe(container);
 
-  function open(id, { onExit } = {}) {
-    if (panes.has(id)) return show(id);
+  // background: ready to switch to, without taking the screen from the terminal you're in.
+  function open(id, { onExit, background = false } = {}) {
+    if (panes.has(id)) return background ? undefined : show(id);
     const el = document.createElement('div');
     el.className = 'term-pane';
     container.append(el);
     const term = new Terminal({
       theme: THEME,
+      cols: 120, rows: 32, // what the terminal itself starts with (terminal.js)
       fontFamily: '"Cascadia Code", "Cascadia Mono", Consolas, Menlo, monospace',
       fontSize: 13.5,
       lineHeight: 1.15,
@@ -67,8 +69,10 @@ export function createTerminalView(container, api, { isAppShortcut = () => false
       }
       return true;
     });
+    const now = panes.get(activeId)?.term;
     panes.set(id, { el, term, fit, onExit, ended: false });
-    show(id);
+    if (!background) return show(id);
+    if (now) term.resize(now.cols, now.rows); // same size as the one on screen, so nothing redraws later
   }
 
   function show(id) {

@@ -169,6 +169,24 @@ const migrations = [`
     FOREIGN KEY(run,task) REFERENCES orch_tasks(run,id)
   ) STRICT;
   CREATE INDEX orch_checks_commit ON orch_checks(scope,commit_id);
+`, `
+  -- The team as terminals. A row is one terminal BuildSpace opened for an AI.
+  CREATE TABLE crew (
+    id TEXT PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent TEXT REFERENCES crew ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('orchestrator','agent','subagent')),
+    name TEXT NOT NULL, tool TEXT NOT NULL, workspace TEXT, task TEXT, session TEXT,
+    seen INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, closed INTEGER,
+    CHECK((kind='orchestrator') = (parent IS NULL))
+  ) STRICT;
+  -- A copy an AI writes in. Your repository's hooks never run for its commits.
+  ALTER TABLE workspaces ADD COLUMN ai INTEGER NOT NULL DEFAULT 0;
+  CREATE UNIQUE INDEX crew_lead ON crew(project) WHERE kind='orchestrator' AND closed IS NULL;
+  -- What each AI session last said when it finished a turn. One row per finished turn.
+  CREATE TABLE crew_updates (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session TEXT NOT NULL, completion TEXT NOT NULL, name TEXT NOT NULL, tool TEXT NOT NULL,
+    asked TEXT, said TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(project,session,completion)
+  ) STRICT;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

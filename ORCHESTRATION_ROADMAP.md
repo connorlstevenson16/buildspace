@@ -178,3 +178,13 @@ Verification. Windows scratch suite 335/335. New tests use real repositories, wo
 Limits. Claude Code refuses edits outside its workspace itself, so those never reach the inbox, and it has no shell in a team. Denying one Antigravity request ends its turn, and whether its command requests reach the inbox is still unproven. The live run had no clash, correction, takeover or moon, and used the controller, not the app window. Test commands run agent-written code with the user's account access. This is not a sandbox. Provider limits on Windows are only as strong as each CLI's own. `agy` opens its own localhost listener while it runs. Repository hooks do not run for agent work. Reviewers see a shortened diff for large changes. Rewritten tests are allowed but named in the evidence and the alert. Files Git ignores are never saved, and a copy whose agent wrote some is kept until the user discards it. Hidden refs under refs/buildspace keep set-aside work until its workspace goes, and the user's own set-aside edits after that. Projects with old CRLF files and a new `text` attribute look edited from the start and cannot be combined until that is committed. Managed conversations still cannot reconnect after a restart. Nothing here has run on a Mac.
 
 Suggested for Phase 7: reconnecting managed sessions, live multi-agent stress, provider limits running out mid-run and Mac checks.
+
+## Terminal-native redesign • 2026-12-21
+
+After trying Phase 6, the owner found the Team panel too much and asked for something simpler: start in the orchestrator's own terminal, open agents only when needed, hop into any of them, and have the orchestrator know what happened elsewhere without being told. Names are orchestrator, agent and subagent. No budgets to fill in. CLAUDE.md, "Teams are terminals", has the rules.
+
+Built (steps 1 to 3). `src/cli/` is the `buildspace` command, `src/main/link.js` carries its requests as files, `src/main/crew-terminals.js` holds how each AI starts and `src/main/crew.js` is the team. SQLite version 9 adds `crew`, `crew_updates` and `workspaces.ai`. `src/shared/crew-view.js` feeds the galaxy and sidebar. The Team panel, mode picker and objective form are gone from the window. The earlier engine and its saved data stay, unreachable from the UI.
+
+Next (step 4). Deliver updates by each AI's own hook when the user sends a message, so the orchestrator doesn't have to run `buildspace updates`. Claude Code and Codex document this. Codex asks the user to trust the hook once. Antigravity documents a similar step, but its hook file must not end up in the user's repositories.
+
+Not proven yet: real AIs using the command, real trust questions in agents' copies, and everything on a Mac. Decide later whether to remove the earlier engine.

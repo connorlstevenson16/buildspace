@@ -1,6 +1,8 @@
 import { createTeamController } from './team.js';
+import { createCrew } from './crew.js';
+import { createLinks } from './link.js';
 import { createLocks } from './locks.js';
-import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace } from './workspaces.js';
+import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace, workspaceTip } from './workspaces.js';
 import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
 import { sessionCapabilities } from './session-capabilities.js';
@@ -92,6 +94,8 @@ let db = null;
 let terminals = null;
 let finisher = null;
 let teams = null;
+let crew = null; // the orchestrator and agents, each in a terminal of its own
+let links = null;
 let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
 let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
 // Claude Code sessions can be started, stopped and merged; Codex and Antigravity sessions are
@@ -130,6 +134,7 @@ async function refreshShellSessions(sessions) {
   shellClaudeNow = claude;
   shellCodexNow = procMatched.codex;
   shellAgyNow = procMatched.antigravity;
+  if (monitor.current()) crew?.observe(monitor.current());
   // The page only needs to know which tabs have one, which tool, and its name and activity.
   const forPage = {};
   for (const [tool, map] of [['claude', shellClaudeNow], ['codex', shellCodexNow], ['antigravity', shellAgyNow]]) {
@@ -291,15 +296,35 @@ function registerIpc() {
   const locks = createLocks();
   teams = createTeamController({ db, monitor, managed: adapter.managed, locks, notify: teamAlert,
     busyIn: async (p, w) => workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles),
-    changed: id => send('team:changed', id) });
+    changed: () => {} });
   teams.work.recover().catch(err => log('checking team workspaces failed: ' + errText(err)));
-  for (const method of ['read', 'act']) {
-    ipcMain.handle('team:' + method, (event, id, input) => {
-      if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
-          !Number.isSafeInteger(id)) throw new Error('Invalid team request.');
-      return teams[method](id, input);
-    });
-  }
+  links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request) => crew.handle(id, request), log });
+  crew = createCrew({ store: db.crew(), projects: () => db.listProjects(), terminals, links, env: () => childEnv(), log,
+    // A subagent's copy starts from its agent's last commit, anyone else's from the project's.
+    copy: (project, name, from) => locks.run(project.id, async () => {
+      const p = projectById(project.id);
+      const w = from && p.workspaces.find((w) => w.id === from);
+      if (from && !w) throw new Error('Your own copy of the project is gone.');
+      if (w) await verifyWorkspace(p, w);
+      return createWorkspace(db, p, name, { ai: true, start: w ? await workspaceTip(w) : null });
+    }),
+    sessionIn: (termId) => (shellClaudeNow.get(termId) ?? shellCodexNow.get(termId) ?? shellAgyNow.get(termId))?.key ?? null,
+    // Its own first words would be "run buildspace brief", so use the name it was given.
+    named: (key, name) => { if (!db.displayName(key)) db.setDisplayName(key, name); },
+    opened: (info) => send('crew:opened', info),
+    changed: (id) => send('crew:changed', { projectId: id, members: crew.list(id) }) });
+  ipcMain.handle('crew:list', (_e, id) => crew.list(Number(id)));
+  ipcMain.handle('crew:tools', async (_e, id) => ({ installed: await adapter.managed?.installed?.() ?? null, past: crew.past(Number(id)) }));
+  ipcMain.handle('crew:open', async (_e, id, tool) => {
+    try {
+      const project = projectById(id);
+      if (!project) return { ok: false, error: 'Unknown project.' };
+      if (locks.busy(project.id)) return { ok: false, error: busyError };
+      return { ok: true, ...crew.openLead(project.id, tool === null ? null : String(tool)) };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
   ipcMain.handle('snapshot:get', () => monitor.current());
   ipcMain.handle('setup:get', () => (setup.checked ? setup : checkSetup()));
   ipcMain.handle('setup:recheck', () => checkSetup({ refreshPath: true }));
@@ -655,6 +680,7 @@ function registerIpc() {
   ipcMain.handle('term:close', (_e, id) => {
     trustWatch.remove(Number(id));
     terminals.close(Number(id));
+    crew.closed(Number(id));
   });
 
   // Quick reply: type a message into a session that's waiting for one. Never for permission prompts.
@@ -808,6 +834,7 @@ app.whenReady().then(() => {
     ignore: (s) => trustWatch.isTrustSession(s), // never shown as an agent
     onSnapshot: (snap) => {
       send('snapshot', snap);
+      crew?.observe(snap);
       alertOnChanges(snap);
     },
   });
@@ -903,6 +930,7 @@ async function captureForDev(out, js) {
 app.on('window-all-closed', () => {
   adapter.managed?.shutdown();
   terminals?.closeAll();
+  links?.close();
   teams?.work.stopTests();
   monitor?.stop();
   db?.close();

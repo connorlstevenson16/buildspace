@@ -136,6 +136,10 @@ button.link:hover { background: #ff4d6d14; }
   padding: 7px 8px; border-radius: var(--r-sm); text-align: left; width: 100%;
 }
 .agent-row { grid-template-columns: 10px minmax(0, 1fr) auto; cursor: pointer; position: relative; }
+/* Agents sit under the orchestrator, subagents under their agent. */
+.agent-row.depth-1 { padding-left: 20px; }
+.agent-row.depth-2 { padding-left: 34px; }
+#lead-open { border-radius: 16px; }
 .agent-row:hover { background: #ffffff0a; }
 .agent-row.selected { background: #ffffff12; }
 .agent-row.current { background: #ffffff12; box-shadow: inset 2px 0 0 var(--accent); }

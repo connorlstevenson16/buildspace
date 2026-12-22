@@ -68,7 +68,7 @@ test('only managed sessions offer direct replies or stop', () => {
 });
 
 test('full tabs protect resumed sessions and allow replacing only the confirmed shell', () => {
-  const r = createTabRegistry();
+  const r = createTabRegistry({ limit: 8 });
   const resumed = r.add({ kind: 'resume', key: 'codex-a' }).tab;
   const shells = Array.from({ length: 7 }, () => r.add({ kind: 'shell' }).tab);
   assert(r.add({ kind: 'shell' }, () => assert.fail('must not spawn')).full);

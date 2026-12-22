@@ -1,1 +1,2 @@
 *.sh text eol=lf
+src/cli/buildspace text eol=lf

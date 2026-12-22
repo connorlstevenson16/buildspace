@@ -189,3 +189,12 @@ One approved run passed on 2026-12-21 with 15 turns. What it showed:
 - **Antigravity** asks for the edit (`kind: edit`, input `Content`, `Overwrite`, `Path`). A denial ends its whole turn without an answer, and a command it had queued behind that edit is cancelled unasked. BuildSpace now says so.
 - **Claude Code** refuses the edit by itself, because its file tools are confined to the folder. No request is sent. It has no command tool.
 - Edits inside the workspace needed no one, for all three.
+
+## Interactive team terminals • Windows, 2026-12-21
+
+Each CLI was started through PowerShell in a scratch folder with the options in `src/main/crew-terminals.js`. No message was sent and no quota used.
+
+- **Claude Code**: `--permission-mode manual --append-system-prompt …`, also with `--resume <id>`, is accepted. A new folder shows "Trust this folder?" first, with "No, exit" selected.
+- **Codex 0.179.0**: `--ask-for-approval on-request --sandbox workspace-write -c developer_instructions=…` opens its normal prompt, with no trust question in this folder. `codex resume <unknown id>` with the same options prints "No saved session found" and leaves the shell open.
+- **Antigravity**: `agy --prompt-interactive` started and stayed open.
+- Codex is installed as npm scripts here, not an .exe, so all three are started by name in the user's shell. Quitting the AI leaves an ordinary terminal.

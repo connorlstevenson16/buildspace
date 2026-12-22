@@ -270,3 +270,20 @@ export function managedPrograms(name, search, platform = here, arch = process.ar
     return programs;
   });
 }
+
+// A terminal with an AI already started in it. When the AI exits you are left in your ordinary
+// shell, like after typing its name yourself. `words` are fixed text from crew-terminals.js, never
+// anything a person or an AI wrote. → { file, args, env }
+export function aiTerminalSpec(words, { platform = here, env = process.env } = {}) {
+  if (!words.length || !words.every((w) => /^[A-Za-z0-9 _.,:=-]+$/.test(w))) throw new Error('Unsafe command word.');
+  const line = words.map((w) => (/^[A-Za-z0-9_.-]+$/.test(w) ? w : `'${w}'`)).join(' ');
+  const sh = shellSpec({ platform, env });
+  if (isWindows(platform)) return { file: sh.file, args: ['-NoLogo', '-NoExit', '-Command', line], env: sh.env };
+  return { file: sh.file, args: ['-l', '-i', '-c', `${line}; exec '${sh.file.replaceAll("'", "'\\''")}' -l`], env: sh.env };
+}
+
+// Puts a folder first on the PATH, whatever this system calls the variable.
+export function withProgramFolder(env, dir, platform = here) {
+  const name = Object.keys(env).find((k) => (isWindows(platform) ? k.toUpperCase() === 'PATH' : k === 'PATH')) ?? 'PATH';
+  return { ...env, [name]: dir + (isWindows(platform) ? ';' : ':') + (env[name] ?? '') };
+}

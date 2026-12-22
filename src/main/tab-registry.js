@@ -1,7 +1,8 @@
 // Bookkeeping for open terminal tabs (pure, so it can be tested without real terminals).
 // Only a background agent's attach view is safe to evict. Plain shells
 // and resumed sessions can lose work if their terminal is killed.
-export const TAB_LIMIT = 8;
+// Room for a whole team: every agent has a terminal of its own.
+export const TAB_LIMIT = 24;
 
 export function createTabRegistry({ limit = TAB_LIMIT } = {}) {
   const tabs = new Map(); // id -> { id, label, shortId, key, cwd, kind, openedAt }

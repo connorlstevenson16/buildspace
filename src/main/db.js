@@ -1,4 +1,5 @@
 // Local SQLite store (Node's built-in node:sqlite, so nothing to compile).
+import { crewStore } from './crew.js';
 import { orchestration, observeSessions } from './orchestration.js';
 import { migrateOrchestration } from './orchestration-schema.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -58,9 +59,9 @@ export function openDb(file) {
   }
 
   const q = {
-    workspaces: db.prepare(`SELECT w.id, name, root, branch, base, o.kind AS team FROM workspaces w
+    workspaces: db.prepare(`SELECT w.id, name, root, branch, base, ai, o.kind AS team FROM workspaces w
       LEFT JOIN orch_workspaces o ON o.id = w.id WHERE project_path = ? ORDER BY w.rowid`),
-    saveWorkspace: db.prepare('INSERT INTO workspaces(id,project_path,name,root,branch,base) VALUES (?,?,?,?,?,?)'),
+    saveWorkspace: db.prepare('INSERT INTO workspaces(id,project_path,name,root,branch,base,ai) VALUES (?,?,?,?,?,?,?)'),
     forgetWorkspace: db.prepare('DELETE FROM workspaces WHERE id = ? AND project_path = ?'),
     listProjects: db.prepare('SELECT id, name, path, color FROM projects ORDER BY created_at'),
     addProject: db.prepare('INSERT INTO projects (name, path, color, created_at) VALUES (?, ?, ?, ?)'),
@@ -86,9 +87,10 @@ export function openDb(file) {
 
   return {
     observeSessions: projects => observeSessions(db, projects),
+    crew: () => crewStore(db),
     orchestration: (projectId, monitor) => orchestration(db, projectId, monitor),
-    listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(({ team, ...w }) => team ? { ...w, team } : w) })),
-    saveWorkspace: (projectPath, w) => q.saveWorkspace.run(w.id, projectPath, w.name, w.root, w.branch, w.base),
+    listProjects: () => q.listProjects.all().map(r => ({ ...r, workspaces: q.workspaces.all(r.path).map(({ team, ai, ...w }) => ({ ...w, ...(team && { team }), ...(ai && { ai: true }) })) })),
+    saveWorkspace: (projectPath, w) => q.saveWorkspace.run(w.id, projectPath, w.name, w.root, w.branch, w.base, w.ai ? 1 : 0),
     forgetWorkspace: (projectPath, id) => q.forgetWorkspace.run(id, projectPath),
     addProject(name, path) {
       const existing = q.projectByPath.get(path);

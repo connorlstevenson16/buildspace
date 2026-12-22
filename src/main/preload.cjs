@@ -9,9 +9,11 @@ function subscribe(channel, cb) {
 
 contextBridge.exposeInMainWorld('buddy', {
   platform: process.platform, // 'win32' or 'darwin': only used to word a few labels
-  teamRead: (id, selected) => ipcRenderer.invoke('team:read', id, selected),
-  teamAct: (id, input) => ipcRenderer.invoke('team:act', id, input),
-  onTeamChanged: cb => subscribe('team:changed', cb),
+  openLead: (projectId, tool) => ipcRenderer.invoke('crew:open', projectId, tool),
+  crewTools: (projectId) => ipcRenderer.invoke('crew:tools', projectId),
+  crewList: (projectId) => ipcRenderer.invoke('crew:list', projectId),
+  onCrewOpened: (cb) => subscribe('crew:opened', cb),
+  onCrewChanged: (cb) => subscribe('crew:changed', cb),
   sessionHistory: () => ipcRenderer.invoke('session:history'),
   resumeHistory: (key, projectId) => ipcRenderer.invoke('term:open', key, projectId),
   getSnapshot: () => ipcRenderer.invoke('snapshot:get'),

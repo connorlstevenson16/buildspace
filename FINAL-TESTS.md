@@ -103,3 +103,17 @@ Still needed are live provider and daemon behavior, trusted hook and real permis
 - [ ] Use a project with an install step, one with no tests and one with failing tests. Check the time limit stops a test that never ends, including its child processes.
 - [ ] Run out of included quota on one AI and check that the others carry on.
 - [ ] Repeat all of this on a real Mac.
+
+## Teams as terminals (2026-12-21)
+
+Replaces the Team panel. Checked on Windows with scratch data and stand-in AIs: opening the orchestrator, two agents and a subagent, `buildspace` in each terminal, tabs, sidebar and galaxy. With the real Claude Code and Codex: they start with BuildSpace's options, with no message sent. Still to check with real AIs:
+
+- [ ] Start an orchestrator with each of the three AIs. It runs `buildspace brief` before its first reply. (Antigravity gets this as its first message.)
+- [ ] Ask it for an agent. It asks first, its AI's permission prompt appears, and the agent opens without taking over the screen.
+- [ ] The agent shows **Check its terminal** while its AI asks about trusting the folder, and starts by itself after you accept.
+- [ ] Finish something directly with an agent, then ask the orchestrator what's new. It already knows.
+- [ ] Do the same with an AI you started in an ordinary terminal.
+- [ ] Codex can run `buildspace` from its sandbox, or asks to run it outside.
+- [ ] Close BuildSpace, reopen it and continue the last orchestrator conversation.
+- [ ] Review and merge an agent's copy.
+- [ ] All of it on a real Mac.

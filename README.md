@@ -127,7 +127,7 @@ Confirming a merge commits listed local edits on the workspace branch before mer
 
 Claude Code and Codex sessions show the task name above the provider and status. Select a sidebar row to go to its terminal when available. Select an agent for details. Right-click a row or planet for session actions, including rename and review. Renaming a session changes its BuildSpace label and leaves the original shell name intact.
 
-**Needs permission** means you should review a request in the terminal. **Ready for review** means the task has finished. Mark it reviewed to clear the amber indicator.
+**Needs permission** means you should review a request in the terminal. **Your turn** means the task has finished. Mark it reviewed to clear the amber indicator.
 
 ### Session history
 
@@ -176,24 +176,23 @@ Hook delivery and question detection depend on the Codex version. Live approval,
 
 ## Working with a team of AI agents
 
-Optional. Projects start in **Manual**, where nothing below applies. Claude Code, Codex and Antigravity are equals here: any of them can be the orchestrator, an agent or a subagent, in any mix.
+Optional. Everything happens in terminals, and Claude Code, Codex and Antigravity are equals: any of them can be the orchestrator, an agent or a subagent.
 
-1. Open a project and choose **Approval-based** or **Autonomous** in the header. Manual projects continue to work without a provider.
-2. Open **Team**, choose **Add orchestrator** and select an installed, signed-in Claude Code, Codex or Antigravity CLI. Existing terminal sessions stay independent.
-3. Choose **New objective** on the orchestrator and say what you want built, fixed or reviewed. Under **Files**, choose whether agents may edit or only read. Save your test commands here too, one per line, including any install step. To run a script from the project folder on Windows, write `.\test.bat`. Optionally enter project-relative paths such as README.md, AGENTS.md and src/cache.js on separate lines. Only select material you are comfortable sharing with all participating providers. Each selected file contributes up to 3,500 characters. No repository changes are needed.
-4. Choose the AIs the orchestrator can use. There is no budget to set: BuildSpace pauses a team after 100 turns or two hours of work and asks before going on. The orchestrator receives your objective, selected excerpts, current eligible team and up to three recent project outcomes. Managed prompts consume provider usage. The CLI checks included usage before sending. Plans and responses are stored locally and can quote shared context. Keep secrets out.
-5. In **Tasks**, review the proposed agents and dependencies. Approval-based creates the team on approval and waits for each handoff. In Autonomous, you can explicitly authorize automatic creation and scheduling for this objective or review the plan first. Switching to Autonomous alone never creates agents.
-6. Approving a plan lets each editing agent change files freely in its own copy of the project. Anything else it wants waits under **Requests** until you allow or deny it, or is refused by the AI's own limits. The orchestrator can advise, but only you decide.
-7. After each task BuildSpace saves the work, runs your test commands and shows the changed files. In Approval-based you accept each task. In Autonomous, work that passes the tests and the orchestrator's review moves on, and you get an alert. Work that changes how tests run, what gets installed or what AI tools are told always waits for you.
-8. Accepted work is combined in a separate workspace. Clashes and failed tests go back to the agent that wrote the code. Choose **Review and merge** to see one combined diff with its test result. Your own branch changes only when you merge.
-9. Inspect agents, take control or pause at any time. Finish the run yourself when you're happy. Closing BuildSpace ends managed conversations. On restart, inspect saved results before starting further work.
+1. Open a project and choose **Start orchestrator**. Pick an AI. It opens in its own terminal, in your project folder.
+2. Talk to it about what you want to build. This is the project's main chat. If it can do the job alone, that's all there is.
+3. When splitting the work would help, it suggests agents and asks you first. Say yes, and allow the `buildspace start` command when its AI asks. Each agent opens in its own terminal with its own copy of the project, and starts on its task.
+4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it or talk to it. **Check its terminal** means it hasn't started yet, usually because its AI is asking whether to trust the new folder.
+5. You don't have to report back. Before it answers you, the orchestrator reads what the others finished, including AI sessions you started yourself in this project.
+6. When an agent is done, close its terminal and choose **Review** on its copy under **Workspaces** to see the changes and merge them. Your own branch changes only when you merge.
 
-The role templates live under src/main/orchestration/instructions. BuildSpace assembles them locally and sends them on orchestration turns.
+Agents can open subagents the same way. Closing BuildSpace ends these terminals. Next time, **Start orchestrator** offers to continue the last conversation, and agents' conversations are in **Session history**.
 
 **Good to know**
 
-- Test commands run code the agents wrote, with your account's access. BuildSpace removes API keys and sets a time limit, but this isn't a sandbox. Use a team on projects where you'd run that code yourself.
-- Your repository's Git hooks don't run for agent work.
-- Files your `.gitignore` matches are never saved as agent work. BuildSpace points them out.
-- Agents start with network access off and have to ask you for anything more. This relies on each AI's own limits, which on Windows aren't airtight. An AI that can't confirm its limits isn't allowed to edit.
-- Continuous improvement isn't built yet. Team features are untested on a Mac.
+- Every AI asks before it edits or runs commands, in its own terminal and by its own rules. Codex may edit inside its own copy without asking. BuildSpace never answers for you.
+- The orchestrator is told to run `buildspace updates` before it answers. If it seems out of date, ask it to run that.
+- Passing on updates means one AI reads what another one wrote, so parts of a Codex conversation can reach Claude, for example. They are also saved in BuildSpace's data folder. Keep secrets out.
+- Agents start from your last commit. Commit first if they need newer work.
+- Using more agents uses more of your subscriptions.
+- Your repository's Git hooks don't run for the copies agents write in.
+- Untested on a Mac.

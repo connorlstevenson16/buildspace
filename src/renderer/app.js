@@ -1,4 +1,4 @@
-import { createTeamView } from './team-view.js';
+import { crewGalaxy, crewKind, crewOrder } from '../shared/crew-view.js';
 import { showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
 import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
@@ -25,9 +25,9 @@ let settings = null;
 
 const graph = createGraph($('graph'), {
   onClickProject: (p) => openProject(p.id),
-  onClickSession: s => s?.agentId ? team.inspect(s.agentId) : select(s?.key ?? null),
+  onClickSession: (s) => visit(s),
   onHover: showTooltip,
-  onSessionMenu: sessionMenu,
+  onSessionMenu: (e, s) => s.capabilities && sessionMenu(e, s),
 });
 // Drag handles: the sidebar, and the file tree inside the Files sheet. Widths are remembered.
 makeResizable({
@@ -44,7 +44,6 @@ makeResizable({
 // Files sheet: shares the space with the terminal sheet, so opening one hides the other.
 const filesView = createFilesView(window.buddy, {
   onOpen: () => {
-    team.hide();
     hideSheet();
     if (selectedKey) select(null);
   },
@@ -84,22 +83,52 @@ const setChildren = (el, ...kids) => el.replaceChildren(...kids.flat(3).filter((
 const pill = (s) => h('span', { class: `pill ${s.appState}` }, sessionStatus(s));
 const mini = (state, title) => h('span', { class: `mini ${state}`, title });
 
-const team = createTeamView({
-  h, render,
-  enter() {
-    hideSheet();
-    filesView.hide();
-    selectedKey = null;
-    graph.setSelected(null);
-  },
-  navigate(id, then) {
-    if (view.projectId !== id && leavingWithUnsaved(() => { openProject(id); then(); })) return;
-    if (view.projectId !== id) openProject(id);
-    then();
-  },
-  browse: workspace => filesView.show(view.projectId, workspace ?? 'project'),
-  review: (...args) => workspaceView.review(...args),
+// ---------- The team: the orchestrator and agents, each in a terminal of its own ----------
+const crews = new Map(); // project id -> its open team terminals (from crew.js in the main process)
+const crewOf = (projectId) => crews.get(projectId) ?? [];
+const memberOf = (t) => crewOf(t.projectId).find((m) => m.term === t.id) ?? null;
+window.buddy.onCrewChanged(({ projectId, members }) => {
+  crews.set(projectId, members);
+  render();
 });
+window.buddy.onCrewOpened((info) => {
+  openTab({ kind: 'shell', name: info.name, projectId: info.projectId, workspace: info.workspace ?? undefined }, info.termId, {
+    onExit: () => removeTab(info.termId),
+    background: info.kind !== 'orchestrator', // a new agent never takes the screen away from your chat
+  });
+});
+async function openLead(projectId) {
+  const now = crewOf(projectId).find((m) => m.kind === 'orchestrator');
+  if (now) {
+    activateTab(now.term);
+    return showSheet();
+  }
+  const { installed, past } = await window.buddy.crewTools(projectId).catch(() => ({}));
+  const choices = ['claude-code', 'codex', 'antigravity'].filter((t) => !installed || installed.includes(t));
+  const goOn = past && choices.includes(past);
+  const tool = await showModal({
+    icon: '✦', color: '#7c9cff', title: 'Start the orchestrator',
+    body: choices.length
+      ? goOn ? 'Go back to your last conversation, or start a new one with any of them.'
+        : 'It opens in its own terminal. Tell it what you want to do. If it needs help it can open agents, and it asks you first.'
+      : 'Install Claude Code, Codex or Antigravity first. Ordinary terminals work without them.',
+    actions: [{ label: 'Cancel', kind: 'btn', value: null }, ...choices.map((t) => ({ label: goOn ? 'New ' + providerName(t) : providerName(t), kind: goOn ? 'btn' : 'primary-sm', value: t })),
+      ...(goOn ? [{ label: 'Continue in ' + providerName(past), kind: 'primary-sm', value: 'continue' }] : [])],
+  });
+  if (!tool) return;
+  const res = await window.buddy.openLead(projectId, tool === 'continue' ? null : tool);
+  if (!res.ok) showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t start the orchestrator', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
+}
+$('lead-open').onclick = () => currentProject() && openLead(currentProject().id);
+// Clicking someone in the galaxy goes to their terminal. Without one, it shows their details.
+function visit(s) {
+  if (!s) return select(null);
+  if (s.term != null) {
+    activateTab(s.term);
+    return showSheet();
+  }
+  return openSessionTab(s) ? openAgent(s) : select(s.key);
+}
 
 // ---------- navigation ----------
 // Leaving a project drops its open files, so unsaved edits are asked about first.
@@ -131,9 +160,6 @@ function select(key) {
     if (leavingWithUnsaved(() => select(key))) return;
     openProject(target.p.id);
   }
-  const owned = key && team.byKey(key);
-  if (owned) return team.inspect(owned.id);
-  team.hide();
   selectedKey = key;
   graph.setSelected(key);
   render();
@@ -150,15 +176,15 @@ function render() {
   if (view.mode === 'project' && !currentProject()) view = { mode: 'home', projectId: null };
   const project = currentProject();
 
-  team.sync(snapshot.projects, project);
   const vis = visibleProjects(snapshot.projects, showFinished);
   const vproject = vis.find((p) => p.id === view.projectId) ?? null;
-  const scene = team.galaxy(vproject);
+  const scene = crewGalaxy(vproject, crewOf(vproject?.id));
   graph.setView(view.mode === 'home' ? { mode: 'home', projects: vis } : { mode: 'project', project: scene });
 
   // project name label (top left), only inside a project
   $('crumbs').hidden = !project;
   $('crumb-project').textContent = project?.name ?? '';
+  $('lead-open').textContent = crewOf(project?.id).some((m) => m.kind === 'orchestrator') ? 'Orchestrator' : 'Start orchestrator';
 
   renderSidebar(project, vis);
   renderNotices();
@@ -200,13 +226,14 @@ async function newTerminalFor(projectId, workspace = null) {
 }
 
 // ---------- Terminal tabs ----------
-function openTab(info, termId, { onExit } = {}) {
+function openTab(info, termId, { onExit, background = false } = {}) {
   let t = tabs.find((x) => x.id === termId);
   if (!t) {
     t = { ...info, id: termId, ended: false };
     tabs.push(t);
   }
   termView.open(termId, {
+    background,
     onExit: (code, meta) => {
       t.ended = true;
       if (meta?.closedByApp) removeTab(termId); // stopped, finished or popped out from elsewhere
@@ -214,8 +241,10 @@ function openTab(info, termId, { onExit } = {}) {
       renderTabs();
     },
   });
-  activateTab(termId);
-  showSheet();
+  if (!background) {
+    activateTab(termId);
+    showSheet();
+  }
   render(); // plain terminals are listed in the sidebar too
 }
 function activateTab(id) {
@@ -233,7 +262,6 @@ function followTab() {
   if (pid != null && pid !== view.projectId && snapshot.projects.some((p) => p.id === pid)) openProject(pid);
 }
 function showSheet() {
-  team.hide();
   if (!tabs.length) return;
   sheetOpen = true;
   filesView.hide();
@@ -538,7 +566,7 @@ function agentRow(s, host = null) {
   const onScreen = sheetOpen && tab?.id === activeTab;
   const goesToTerminal = tab || reopens(s);
   return h('div', {
-    class: `agent-row${host ? ' shell-row' : ''}${s.key === selectedKey ? ' selected' : ''}${onScreen ? ' current' : ''}`,
+    class: `agent-row${host ? ' shell-row depth-' + crewDepth(host) : ''}${s.key === selectedKey ? ' selected' : ''}${onScreen ? ' current' : ''}`,
     oncontextmenu: editing ? null : (e) => sessionMenu(e, s),
     'data-tab': host?.id,
     'data-short': s.shortId ?? '',
@@ -587,7 +615,7 @@ function agentRow(s, host = null) {
         },
       }, 'ⓘ'),
       host && closeShellButton(host, s.name)),
-    h('span', { class: 'agent-sum' }, sessionLine(s)));
+    h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], sessionLine(s)].filter(Boolean).join(' · ')));
 }
 
 function closeShellButton(t, name) {
@@ -615,7 +643,7 @@ function shellRow(t) {
   const s = hostedSession(t);
   if (s && !editing) return agentRow(s, t);
   return h('div', {
-    class: 'agent-row shell-row',
+    class: 'agent-row shell-row depth-' + crewDepth(t),
     'data-tab': String(t.id),
     role: 'button',
     tabindex: editing ? null : '0',
@@ -633,7 +661,7 @@ function shellRow(t) {
       }
     },
   },
-    mini('shell'),
+    mini(memberOf(t)?.waiting ? 'needs-you' : 'shell'),
     editing
       ? renameInput({
           name: t.name,
@@ -657,7 +685,7 @@ function shellRow(t) {
         },
       }, '✎'),
       closeShellButton(t, t.name)),
-    h('span', { class: 'agent-sum' }, inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : t.workspace ? 'Terminal · ' + t.workspace.name : 'Terminal · project folder'));
+    h('span', { class: 'agent-sum' }, memberOf(t) ? crewKind[memberOf(t).kind] + ' · ' + (memberOf(t).waiting ? 'Check its terminal' : providerName(memberOf(t).tool)) : inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : t.workspace ? 'Terminal · ' + t.workspace.name : 'Terminal · project folder'));
 }
 
 // The inline name box used by agent and terminal rows. Enter or clicking away saves, Esc cancels.
@@ -704,7 +732,13 @@ function markCurrentAgent() {
   }
 }
 
-const shellsOf = (projectId) => tabs.filter((t) => t.kind === 'shell' && t.projectId === projectId);
+// The team first, in order, then your own terminals.
+const shellsOf = (projectId) => {
+  const order = crewOrder(crewOf(projectId)).map((m) => m.term);
+  const place = (t) => (order.includes(t.id) ? order.indexOf(t.id) : order.length);
+  return tabs.filter((t) => t.kind === 'shell' && t.projectId === projectId).sort((a, b) => place(a) - place(b));
+};
+const crewDepth = (t) => crewOrder(crewOf(t.projectId)).find((m) => m.term === t.id)?.depth ?? 0;
 
 function renderSidebar(project, vis) {
   // Don't rebuild under your fingers while you're typing a new name (live updates resume after).
@@ -888,8 +922,10 @@ function renderEmpty(project, vproject) {
     card = h('div', { class: 'empty-card' },
       emptyArt(),
       h('h2', {}, 'No sessions here yet'),
-      h('p', {}, 'Run any CLI in a terminal. Claude Code, Codex and Antigravity sessions appear here.'),
-      h('button', { class: 'primary', onclick: () => newTerminalFor(project.id) }, '＋ New terminal'));
+      h('p', {}, 'Start the orchestrator to plan with an AI in a terminal, or open an ordinary terminal and run any CLI.'),
+      h('div', { class: 'empty-actions' },
+        h('button', { class: 'btn', onclick: () => newTerminalFor(project.id) }, '＋ New terminal'),
+        h('button', { class: 'primary', onclick: () => openLead(project.id) }, 'Start orchestrator')));
   }
   empty.hidden = !card;
   if (card) empty.append(card);
@@ -907,7 +943,7 @@ function renderPanel() {
   const panel = $('panel');
   const found = selectedKey && findSession(selectedKey);
   panel.classList.toggle('open', Boolean(found));
-  graph.setRightInset(found ? panel.offsetWidth + 16 : team.inset());
+  graph.setRightInset(found ? panel.offsetWidth + 16 : 0);
   if (!found) return;
   const { s } = found;
   const finished = FINISHED.has(s.rawState) || s.appState === 'done';
@@ -1138,7 +1174,7 @@ function showTooltip(hit, x, y) {
   let title, body;
   if (hit.kind === 'project') [title, body] = [hit.data.name, hit.data.countLine];
   else if (hit.kind === 'session') [title, body] = [hit.data.name, hit.data.teamLine ?? sessionLine(hit.data)];
-  else if (hit.data.agentId) [title, body] = [hit.data.name, hit.data.teamLine];
+  else if (hit.data.term != null) [title, body] = [hit.data.name, hit.data.teamLine ?? sessionLine(hit.data)];
   else [title, body] = [`Helper of ${hit.parent?.name ?? 'agent'}`, `${hit.data.description} · ${hit.data.finished ? 'finished' : 'working'}`];
   tip.replaceChildren(h('b', {}, title), body);
   tip.hidden = false;
@@ -1326,7 +1362,7 @@ addEventListener('keydown', (e) => {
     if (!filesView.editorWantsEscape()) filesView.hide();
     return;
   }
-  if (selectedKey || team.visible()) return select(null);
+  if (selectedKey) return select(null);
   if (view.mode === 'project') goHome();
 });
 
@@ -1341,7 +1377,6 @@ window.buddy.onFocusSession((key) => {
 window.buddy.onSnapshot((snap) => {
   snapshot = snap;
   render();
-  team.updated();
   maybeRestore();
 });
 // Reopen the project you had open last time, as soon as the project list has loaded.

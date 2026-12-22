@@ -7,7 +7,7 @@ for (const [tool, name] of [['claude-code', 'Claude Code'], ['codex', 'Codex'], 
   test(name + ' uses the same status on screen and in notification text', () => {
     for (const [props, label] of [
       [{ appState: 'working' }, 'Working'],
-      [{ appState: 'needs-you', rawState: 'done' }, 'Ready for review'],
+      [{ appState: 'needs-you', rawState: 'done' }, 'Your turn'],
       [{ appState: 'needs-you', waitingFor: 'permission prompt' }, 'Needs permission'],
       [{ appState: 'needs-you', waitingFor: 'your answer' }, 'Needs an answer'],
       [{ appState: 'done', rawState: 'done', reviewed: true }, 'Reviewed'],

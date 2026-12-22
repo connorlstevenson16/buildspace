@@ -32,7 +32,7 @@ const branchFor = id => 'buildspace/' + id;
 const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames'];
 
 // `start` and `team` come only from BuildSpace's own team code.
-export async function createWorkspace(db, project, input, { start: from = null, team = null } = {}) {
+export async function createWorkspace(db, project, input, { start: from = null, team = null, ai = false } = {}) {
   const name = typeof input === 'string' ? input.trim() : '';
   if (!name || name.length > 60 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('Enter a workspace name of 1 to 60 characters.');
   if (project.workspaces.some(w => w.name.toLowerCase() === name.toLowerCase())) throw new Error('That workspace name is already in use.');
@@ -43,13 +43,13 @@ export async function createWorkspace(db, project, input, { start: from = null, 
   const base = await ref(project.path);
   const start = from ?? (await run(project.path, ['rev-parse', '--verify', 'refs/heads/' + base])).trim();
   const id = randomUUID().replaceAll('-', '').slice(0, 16);
-  const w = { id, root: location(project, id), name, branch: branchFor(id), base };
+  const w = { id, root: location(project, id), name, branch: branchFor(id), base, ...(ai && { ai }) };
   // Reserve the unique name before Git writes anything. An interrupted add
   // leaves a record, never a license to remove an unrelated directory.
   db.saveWorkspace(project.path, w);
   team?.(id);
   try {
-    await run(project.path, ['worktree', 'add', '-b', w.branch, w.root, start], { hooks: !team });
+    await run(project.path, ['worktree', 'add', '-b', w.branch, w.root, start], { hooks: !team && !ai });
   } catch (err) {
     if (!workspacePresent(project, w)) db.forgetWorkspace(project.path, id);
     throw err;
@@ -170,7 +170,7 @@ export function workspaceBusy(project, w, tabs, sessions, unsaved) {
 export async function finishWorkspace(db, project, w, { action, version, typed }, checkBusy) {
   const discard = action === 'discard';
   // Your repository's hooks run for your own work, never for an agent's.
-  const hooks = !w.team;
+  const hooks = !w.team && !w.ai;
   if (!discard && action !== 'merge') throw new Error('Unknown workspace action.');
   if (discard && typed !== w.name) throw new Error('Type the workspace name to discard it.');
   await checkBusy();

@@ -17,6 +17,9 @@ export const STATE_COLORS = {
 const STATE_ALPHA = { done: 0.4, stopped: 0.55, idle: 0.85 };
 const FONT = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 
+// A subagent with a terminal of its own, or the session a built-in helper belongs to.
+const own = (hit) => (hit.data.term != null ? hit.data : hit.parent);
+
 export function createGraph(canvas, { onClickProject, onClickSession, onSessionMenu, onHover }) {
   const ctx = canvas.getContext('2d');
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -78,9 +81,8 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
   canvas.addEventListener('contextmenu', (e) => {
     const p = toWorld(e.offsetX, e.offsetY);
     const hit = hitAt(p.x, p.y);
-    if (hit?.data?.agentId || hit?.parent?.agentId) return;
     if (hit?.kind === 'session') onSessionMenu(e, hit.data);
-    if (hit?.kind === 'subagent') onSessionMenu(e, hit.parent);
+    if (hit?.kind === 'subagent') onSessionMenu(e, own(hit));
   });
   canvas.addEventListener('click', (e) => {
     if (drag?.moved) return;
@@ -92,7 +94,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     }
     if (hit.kind === 'project') onClickProject(hit.data);
     else if (hit.kind === 'session') onClickSession(hit.data);
-    else if (hit.kind === 'subagent') onClickSession(hit.data.agentId ? hit.data : hit.parent, hit.data);
+    else if (hit.kind === 'subagent') onClickSession(own(hit));
   });
   canvas.addEventListener('dblclick', (e) => {
     const p = toWorld(e.offsetX, e.offsetY);

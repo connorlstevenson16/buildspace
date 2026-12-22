@@ -1,0 +1,3 @@
+#!/bin/sh
+# For Mac terminals and Git Bash. Windows terminals use buildspace.cmd.
+ELECTRON_RUN_AS_NODE=1 exec "$BUILDSPACE_APP" "$(dirname "$0")/buildspace.mjs" "$@"
