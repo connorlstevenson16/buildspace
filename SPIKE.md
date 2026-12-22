@@ -229,10 +229,18 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
 - **Codex** hooks used: `UserPromptSubmit`, `Stop` (can keep the turn going) and `PermissionRequest` (only reports; it never answers). Trust is asked once per hook text.
 - **Codex** `resume` with `--add-dir` ends with "Cannot confirm --add-dir in the current workspace before resuming". `-c sandbox_workspace_write.writable_roots=['…']` works.
 - **Codex** with any `-c` option runs inside its own terminal instead of the shared background server, and says so under "1 warning" (F2). So its hooks see that terminal's environment, and closing the terminal ends its work. `codex queue` still reaches it. `codex --help` calls `-c` deprecated: check it again with each new version.
-- **Antigravity**: no command-line option to wake an idle session. Its bundled guides (automation, conversations) do describe `agentapi send-message --as-user`, which queues a message for a conversation. It needs a local server address and token that Antigravity only gives to commands its agent runs, and `--as-user` would make the text look like the user's own. Not tried yet. Any use has to keep that token out of BuildSpace and mark the message as BuildSpace's.
+- **Antigravity** (1.6.2, checked 2026-12-22): a command it started in the background wakes it when it ends, and what the command printed arrives as a system message "not actually sent by the user". So it keeps `buildspace wait` running, which ends when there is news. Half a sentence typed at the prompt stays there. News that comes during a turn waits for the running step. `--resume` doesn't bring the command back, so a reopened conversation has to start it again.
+- **Antigravity** also has `agentapi send-message --as-user`. It needs a private token and would make the text look like the user's own. Not used, and not needed.
 
 ### What an agent may do without asking
 
+- **Antigravity** 1.6.2, `--settings <file>`: counts for that launch and isn't saved. The user's own deny rules still apply.
+  - Left out, `agentMode` is **auto** on a personal account ("edits & safe commands auto-approved"). `"agentMode": ""` with `"toolPermission": "request-review"` asks. Seen on a real account without sending anything.
+  - `write_file(.)` allows the working folder and below, not `../`. An `ask` rule for `.agents` also catches `.Agents`. Files in the system's Temp folder never ask, so test outside it.
+  - `command(regex:…)` has to match the whole command. `;`, `(…)`, `$(…)` and a second line behind a `buildspace` command all asked.
+  - `title` runs a command with the state as JSON on its input, up to three times a second during an answer. `tool_confirmation_pending` is true exactly while a permission question shows.
+  - Trust counts for one exact folder, so each new copy asks once.
+  - It updates itself in the background. `AGY_CLI_DISABLE_AUTO_UPDATE=true` stops that in tests.
 - **Claude Code**, manual mode: `Edit(./**)` allows new files and edits in the working folder and below. `Edit(*)` means every folder in some versions and prints a warning. `Write(…)` rules aren't used, only `Edit(…)`. `permissions.blockWritesOutsideWorkingDirectories: true` denies writes outside and to `.claude/settings.json`. A redirect to a file outside, `$(…)` and `&&` with other commands still ask.
 - **Windows PowerShell 5.1** starts `buildspace.cmd` through cmd.exe, so text such as `x&whoami` in an argument could run as a command. Through Git Bash and the `buildspace` script it doesn't. That's why only Bash is allowed without asking.
 - **Codex**: a command that needs more than its sandbox shows its own question. Its `PermissionRequest` hook tells BuildSpace, and the answer is given in the terminal.

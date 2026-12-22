@@ -76,6 +76,13 @@ export function feedLine(r, line) {
     return r;
   }
 
+  // Something it left running has finished, or another agent wrote. That starts a turn by itself.
+  if (type === 'SYSTEM_MESSAGE' && !r.turnOpen && typeof e.content === 'string' && /\[Message\][^\n]*\bsender=/.test(e.content)) {
+    Object.assign(r, { turnOpen: true, interrupted: false, error: null, steps: [], lastText: null, lastTextAt: null });
+    r.turns++;
+    return r;
+  }
+
   if (type === 'PLANNER_RESPONSE') {
     const toolCalls = Array.isArray(e.tool_calls) ? e.tool_calls : [];
     const text = str(e.content);

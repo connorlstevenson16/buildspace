@@ -13,7 +13,7 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
   if (first) t.after(() => db.close());
   const project = first ? db.addProject('Demo', 'C:\\demo') : db.listProjects()[0], store = db.crew();
   if (first) store.setRules(project.id, { mode, tools });
-  const s = { time: Date.now(), terms: new Map(), running: new Map(), rows: new Map(), copies: [], brought: [], alerts: [], woken: [], signals: [], commits: new Map(), clash: [], tests: [], testing: [], full: null, saved: 0 };
+  const s = { time: Date.now(), terms: new Map(), running: new Map(), rows: new Map(), copies: [], brought: [], alerts: [], woken: [], signals: [], commits: new Map(), dead: new Set(), clash: [], tests: [], testing: [], full: null, saved: 0 };
   let n = 0, l = 0;
   const crew = createCrew({ store, projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }), now: () => s.time,
     copies: { latest: () => ({ base: 'main', copies: {} }), fresh: async () => ({ base: 'main', copies: {} }), text: async () => ({ files: [], hidden: [], patch: '' }) },
@@ -29,7 +29,7 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
       bring: async (_p, w, commit) => { s.brought.push([w.name, commit]); return s.clash; }, contains: async (_w, a, b) => b.includes('+' + a), mainTip: async () => 'main', notable: async () => ({ rules: s.rules ?? [], tests: [] }) },
     checks: async (cmds, cwd, _minutes, signal) => { s.testing.push([cmds, cwd]); s.onCheck?.(signal); return s.tests.shift() ?? { status: 'passed', output: 'ok' }; },
     resources: resources ?? { full: async () => s.full, tooFast: times => times.length >= 6 },
-    wake: { codex: async m => { s.woken.push(m.name); return s.wakes ?? true; } }, alert: (_id, a) => s.alerts.push(a.title), passed: (_id, from, to) => s.signals.push(from + '>' + to),
+    alive: pid => !s.dead.has(pid), wake: { codex: async m => { s.woken.push(m.name); return s.wakes ?? true; } }, alert: (_id, a) => s.alerts.push(a.title), passed: (_id, from, to) => s.signals.push(from + '>' + to),
     sessionIn: term => s.running.get(term) ?? null, opened() {} });
   const list = () => crew.list(project.id), find = name => list().find(m => m.name === name), task = name => store.tasks(project.id).find(t => t.name === name) ?? store.tasksOf(store.lastGoal(project.id)?.id ?? 0).find(t => t.name === name);
   const ask = (m, command, args = {}) => crew.handle(m.id, { command, args });
@@ -226,11 +226,67 @@ test('an AI that can’t be woken hears it when it waits, and that is shown', as
   x.see({ name: 'Orchestrator' }, { name: 'Data' });
   await x.finish('Data'); await x.later(10_000);
   assert.deepEqual([x.s.woken, x.view().stuck], [[], [m.id]]);
-  assert.match(await x.ask(m, 'wait'), /Data reports/);
-  const waiting = x.ask(m, 'wait');
-  await x.ask(m, 'revise', { name: 'Data', task: 'More' });
+  assert.match(await x.ask(m, 'wait'), /Data reports[\s\S]*nothing is waiting for news now/);
+});
+
+test('Antigravity is woken by the end of its own waiting command', async t => {
+  const x = setup(t), m = x.lead('antigravity');
+  const listen = async (pid = '1') => { let said = null; x.ask(m, 'wait', { pid }).then(r => { said = r; }); await x.settle(); return () => said; };
+  assert.match(await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' }), /Before you end your turn, start this in the background: buildspace wait/);
+  x.see({ name: 'Orchestrator' }, { name: 'Data' });
+  const first = await listen();
+  assert.match(await x.ask(m, 'wait', { pid: '2' }), /already waiting/); // a second one would only wake it for nothing
+  assert.doesNotMatch(await x.ask(m, 'note', { task: 'Going well' }), /buildspace wait/); // no need to say it again
   await x.finish('Data'); await x.later(1_000);
-  assert.match(await waiting, /Data reports/);
+  assert.equal(first(), null); // several reports together make one wake-up
+  x.see({ name: 'Orchestrator', appState: 'working' }); await x.later(9_000);
+  assert.equal(first(), null); // never in the middle of a turn
+  x.crew.typed(m.term); x.see({ name: 'Orchestrator', appState: 'idle' }); await x.later(3_000);
+  assert.equal(first(), null); // nor while the user types
+  await x.later(20_000);
+  assert.match(first(), /Data reports[\s\S]*That was your "buildspace wait"/);
+  assert.deepEqual([x.s.woken, x.view().stuck], [[], []]);
+  // Its next turn shows that it arrived, so it isn't sent again.
+  assert.equal(x.store.mail(x.project.id, 'lead', 'handed').length, 1);
+  x.see({ name: 'Orchestrator', appState: 'working' }); await x.settle(); x.see({ name: 'Orchestrator', appState: 'idle' });
+  assert.deepEqual(x.store.mail(x.project.id, 'lead', 'handed'), []);
+  await x.later(90_000);
+  assert.doesNotMatch(await x.ask(m, 'updates'), /Data reports/);
+  // The waiting command was stopped without a word: that is noticed and shown, and nothing is lost.
+  const second = await listen('3'); x.s.dead.add(3);
+  await x.ask(m, 'revise', { name: 'Data', task: 'More' }); await x.finish('Data'); await x.later(20_000);
+  assert.deepEqual([second(), x.view().stuck], [null, [m.id]]);
+  assert.match(await x.ask(m, 'updates'), /Data reports/);
+});
+
+test('news joins what the user writes to Antigravity, also in Manual', async t => {
+  const x = setup(t, { mode: 'manual' }), m = x.lead('antigravity');
+  await x.crew.openAgent(x.project.id, { name: 'Data', tool: 'codex' });
+  let said = null; x.ask(m, 'wait', { pid: '1' }).then(r => { said = r; });
+  x.see({ name: 'Orchestrator' }, { name: 'Data' });
+  x.see({ name: 'Data', completion: 'c1', lastText: 'The import works.', appState: 'done' }); await x.later(60_000);
+  assert.equal(said, null); // Manual: nothing wakes it
+  x.see({ name: 'Orchestrator', appState: 'working' }); await x.settle();
+  assert.equal(said, null); // a turn the user didn't start
+  x.see({ name: 'Orchestrator', appState: 'idle' }); x.crew.typed(m.term);
+  x.see({ name: 'Orchestrator', appState: 'working' }); await x.settle();
+  assert.match(said, /The user didn’t write it[\s\S]*The import works/);
+});
+
+test('Antigravity’s permission questions show, and only its own word ends them', async t => {
+  const x = setup(t), m = x.lead('antigravity'); await x.plan(m, ['A', '', { with: 'agy' }]); const a = x.find('A');
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'working' });
+  const row = () => x.crew.settled({ projects: [{ id: x.project.id, sessions: [...x.s.rows.values()] }] }).projects[0].sessions.find(s => s.key === 'A');
+  x.crew.asks(a.id, true); await x.later(2_000);
+  assert.deepEqual([row().appState, row().waitingFor, x.task('A').state, x.task('A').detail], ['needs-you', 'permission prompt', 'user', 'Asks for permission in its terminal']);
+  x.crew.typed(a.term); // moving through the choices isn't an answer yet
+  await x.ask(a, 'team');
+  assert.equal(row().waitingFor, 'permission prompt');
+  x.crew.asks(a.id, false); await x.later(2_000);
+  assert.deepEqual([row().appState, x.task('A').state], ['working', 'working']);
+  // The others say it with a hook of their own.
+  const y = setup(t), codex = y.lead('codex'); y.crew.asks(codex.id, true); y.crew.asks('gone', true);
+  assert.equal(!!codex.asking, false);
 });
 
 test('stopping without a report is never taken for finished', async t => {

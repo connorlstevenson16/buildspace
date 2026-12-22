@@ -15,7 +15,7 @@ export function parseRequest(raw) {
   try { body = JSON.parse(raw); } catch { return null; }
   if (!body || !commands.includes(body.command)) return null;
   const args = {};
-  for (const key of ['name', 'with', 'task', 'after', 'agent', 'report']) {
+  for (const key of ['name', 'with', 'task', 'after', 'agent', 'report', 'pid']) {
     const value = body.args?.[key];
     if (value === undefined) continue;
     if (typeof value !== 'string' || value.includes('\0')) return null;
@@ -36,7 +36,8 @@ function readRequest(file) {
 }
 
 // `settled(who, id, taken)`: was the answer picked up? A command that was stopped never does.
-export function createLinks({ root, handle, settled = () => {}, every = 250, patience = 10_000, log = () => {} }) {
+// `asks(who, yes)`: Antigravity started or stopped showing a permission question (src/cli/asking).
+export function createLinks({ root, handle, settled = () => {}, asks = () => {}, every = 250, patience = 10_000, log = () => {} }) {
   const open = new Map(); // folder -> whoever BuildSpace opened that terminal for
   // The AI can write in this folder, so it could swap it for a link to somewhere else.
   const same = (dir, who) => { try { const i = lstatSync(dir); return i.isDirectory() && i.ino === who.ino; } catch { return false; } };
@@ -76,6 +77,8 @@ export function createLinks({ root, handle, settled = () => {}, every = 250, pat
       let names = [];
       if (!same(dir, who)) continue;
       try { names = readdirSync(dir); } catch { continue; }
+      const asking = names.includes('asking');
+      if (asking !== who.asking) asks(who.identity, who.asking = asking);
       for (const [id, at] of who.sent) {
         const taken = !names.includes('answer-' + id + '.json');
         if (!taken && Date.now() - at < patience) continue;
@@ -97,7 +100,7 @@ export function createLinks({ root, handle, settled = () => {}, every = 250, pat
     add(identity) {
       const dir = path.join(root, randomUUID());
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      open.set(dir, { identity, busy: new Set(), sent: new Map(), ino: lstatSync(dir).ino });
+      open.set(dir, { identity, busy: new Set(), sent: new Map(), asking: false, ino: lstatSync(dir).ino });
       timer ??= setInterval(look, every);
       timer.unref?.();
       return dir;

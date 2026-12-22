@@ -137,7 +137,7 @@ Checked offline with the real Claude Code and Codex programs and a stand-in serv
 - [ ] Codex shows **Hooks need review** once. After trusting it, it doesn't ask again, also after a restart.
 - [ ] Finish something with an agent, then ask the orchestrator something unrelated. It knows, without running a command, and doesn't go off topic.
 - [ ] Two agents clash. The orchestrator brings it up by itself with your next message.
-- [ ] An Antigravity orchestrator still catches up with `buildspace updates`.
+- [ ] An Antigravity orchestrator keeps `buildspace wait` running and hears about news by itself.
 - [ ] On a real Mac, with both AIs.
 
 ### When things go wrong (2026-12-21)

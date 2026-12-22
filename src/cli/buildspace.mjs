@@ -19,7 +19,7 @@ buildspace blocked "..."              say why you can't go on
 buildspace note "..."                 say how it's going
 buildspace check                      run the project's tests
 buildspace sync                       bring the main branch and the finished work you build on into your copy
-buildspace wait                       wait for an answer, if you can't be woken
+buildspace wait                       ends when there is news for you. For Antigravity, which runs it in the background
 
 Handing out work
 buildspace start <name> --with <claude|codex|antigravity> --task "..."     one agent with one task
@@ -44,7 +44,8 @@ const fail = message => { if (hook) process.exit(0); console.error(message); pro
 if (['help', '--help', '-h'].includes(command)) { console.log(HELP); process.exit(0); }
 if (hook) {
   process.on('uncaughtException', () => process.exit(0));
-  process.stdin.on('error', () => {}).resume(); // the message arrives here. It isn't read or passed on.
+  process.stdin.on('error', () => {});
+  process.stdin.resume(); // the message arrives here. It isn't read or passed on.
 }
 if (!hook && !known.includes(command)) fail('Unknown command.\n\n' + HELP);
 
@@ -60,6 +61,8 @@ const alone = { done: 'report', finish: 'report', checks: 'task' }[command];
 if (alone && args[alone] === undefined && words.length) args[alone] = words.splice(0).join(' ');
 if (words.length) args.name = words.join(' ');
 
+if (command === 'wait') args.pid = String(process.pid); // so BuildSpace can tell whether anyone still waits
+
 const dir = process.env.BUILDSPACE_LINK;
 if (!dir || !existsSync(dir)) fail('This only works in a terminal opened by BuildSpace.');
 const id = randomUUID(), file = name => path.join(dir, name + '-' + id + '.json');
@@ -70,14 +73,15 @@ try {
   fail('Could not reach BuildSpace (' + error.code + '). If this ran in a sandbox, ask to run it outside the sandbox.');
 }
 // Making copies, comparing and testing can take a while. The rest answers at once.
-const slow = ['start', 'changes', 'wait', 'done', 'check', 'sync', 'accept', 'finish'].includes(command);
-const until = command === 'hook-wait' ? Infinity : Date.now() + (slow ? 120_000 : hook ? 5_000 : 15_000);
+const waits = ['hook-wait', 'wait'].includes(command); // for as long as it takes. The app ends it.
+const slow = ['start', 'changes', 'done', 'check', 'sync', 'accept', 'finish'].includes(command);
+const until = waits ? Infinity : Date.now() + (slow ? 120_000 : hook ? 5_000 : 15_000);
 const appGone = () => { try { process.kill(+process.env.BUILDSPACE_PID, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
 for (let n = 1; !existsSync(file('answer')); n++) {
   if (Date.now() > until) { rmSync(file('ask'), { force: true }); fail('BuildSpace did not answer. Is it still open?'); }
   // The terminal or the app closed, so nothing will ever come.
-  if (command === 'hook-wait' && (!existsSync(dir) || (n % 60 === 0 && appGone()))) process.exit(0);
-  await new Promise(resolve => setTimeout(resolve, command === 'hook-wait' ? 500 : 100));
+  if (waits && (!existsSync(dir) || (n % 60 === 0 && appGone()))) process.exit(0);
+  await new Promise(resolve => setTimeout(resolve, waits ? 500 : 100));
 }
 const answer = JSON.parse(readFileSync(file('answer'), 'utf8'));
 rmSync(file('answer'), { force: true });

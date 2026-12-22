@@ -20,8 +20,13 @@ const conversation = p => p.session.replace(/^(codex|antigravity)-/, '');
 const START_MS = 15_000;
 // The user can stop a turn with a key, and then no hook says it is over.
 const CALM_MS = 20_000;
-// How long `buildspace wait` stays. AI programs give a command about two minutes.
+// How long `buildspace wait` stays. AI programs give a command about two minutes. Antigravity runs it in
+// the background for as long as it takes, and starts a turn by itself when a command there ends.
 const WAIT_MS = 100_000;
+const LISTEN = 'start this in the background: buildspace wait. Use WaitMsBeforeAsync 500 and leave NotificationTimeoutSeconds out. It ends by itself when there is something for you, and that wakes you. Don’t check on it, and end your turn while it runs.';
+const AGAIN = '\n\nThat was your "buildspace wait", so nothing is waiting for news now. Before you end your turn, ' + LISTEN;
+// A turn that starts this soon after a key was pressed is the user's own message.
+const SENT_MS = 10_000;
 // Its AI is gone from its terminal for this long: it was closed or it crashed.
 const GONE_MS = 8_000;
 // A conversation that was continued shows up quickly, because nothing is asked first.
@@ -41,7 +46,7 @@ const need = (ok, message) => { if (!ok) throw new Error(message); };
 // `copies` is the comparison of all copies (see clash.js): latest(project), fresh(project), text(project, copy).
 // sessionIn(termId) is the key of the AI session running in that terminal right now, or null.
 // git, checks, resources and wake are what tasks need: see crew-copies.js, checks.js, resources.js and crew-mail.js.
-export function createCrew({ store, projects, terminals, links, env, copy, copies, sessionIn, git, checks, resources, wake = {}, locked, alert = () => {}, passed = () => {},
+export function createCrew({ store, projects, terminals, links, env, agySettings = () => 'antigravity.json', copy, copies, sessionIn, git, checks, resources, wake = {}, alive, locked, alert = () => {}, passed = () => {},
   now = Date.now, opened, named = () => {}, changed = () => {}, log = () => {} }) {
   const open = new Map(); // id -> member with a live terminal
   const opening = new Map(); // project -> the last start, so two never race for one name
@@ -53,7 +58,7 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
   const lead = project => team(project).find(m => m.kind === 'orchestrator');
   const label = m => m.name + ' (' + providerName(m.tool) + ')';
   const sessionOf = m => (rows.get(m.project) ?? []).find(s => s.key === m.session) ?? null;
-  const mail = createMail({ store, rules: store.rules, held: (id, address) => work.held(id, address), team, sessionOf: m => sessionIn(m.term) === m.session ? sessionOf(m) : null, wake, passed, changed, now, log,
+  const mail = createMail({ store, rules: store.rules, held: (id, address) => work.held(id, address), team, sessionOf: m => sessionIn(m.term) === m.session ? sessionOf(m) : null, wake, alive, passed, changed, now, log,
     stop: (id, why) => { store.setRules(id, { hold: 'paused', reason: why }); store.log(id, 'paused', { who: 'app', detail: why }); alert(id, { kind: 'needs-you', title: 'Your team is paused', body: 'Because ' + why + '.' }); changed(id); } });
   const work = createWork({ store, mail, projects, copy, git, checks, resources, locked, alert, now, log, crew: { team, lead, sessionOf, changed: id => changed(id),
     openLead: id => api.openLead(id, null), closeTerm: m => { terminals.close(m.term); gone(m, true); },
@@ -70,7 +75,9 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
     try {
       m.address = m.kind === 'orchestrator' ? LEAD : m.workspace;
       // Only an agent with an approved task may edit its own copy without asking each time.
-      const spec = crewTerminal(m.tool, { ...how, link, cwd, env: env(), edits: m.kind !== 'orchestrator' && !!work.current(project.id, m.workspace) });
+      const edits = m.kind !== 'orchestrator' && !!work.current(project.id, m.workspace);
+      const listen = m.address === LEAD ? store.goal(project.id)?.state === 'running' : !!work.current(project.id, m.address);
+      const spec = crewTerminal(m.tool, { ...how, link, cwd, env: env(), edits, listen, agySettings: m.tool === 'antigravity' ? agySettings(edits) : null });
       m.link = link;
       m.term = terminals.open(spec, { label: m.kind + ' ' + m.name, kind: 'shell', team: true, onExit: () => gone(m) });
       m.opened = now();
@@ -188,28 +195,38 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
     m.cut = null;
     return [mail.take(m, req), cut, text].filter(Boolean).join('\n\n') || 'Nothing new in the other terminals.';
   }
-  // Stays until there is a message, for an AI that can't be woken.
-  async function wait(m, req) {
+  // Stays until there is a message. Antigravity runs this in the background, and its end is what wakes it.
+  async function wait(m, req, pid) {
+    if (m.tool === 'antigravity') {
+      if (mail.listening(m)) return 'You are already waiting for news in the background. End your turn.';
+      const text = mail.take(m, req) || await mail.wait(m, false, req, pid);
+      return text && text + AGAIN;
+    }
     const now = mail.take(m, req);
     if (now) return now;
     let timer;
     const text = await Promise.race([mail.wait(m, true, req), new Promise(r => { timer = setTimeout(r, WAIT_MS, null); })]);
     clearTimeout(timer);
     if (text === null) mail.release(m);
-    return text || 'Nothing yet. ' + (m.tool === 'antigravity' ? 'If you are still waiting for something, run "buildspace wait" again. Otherwise end your turn.' : 'End your turn. You will hear when there is something.');
+    return text || 'Nothing yet. End your turn. You will hear when there is something.';
   }
+  // Who may hear something later: the orchestrator, and anyone with a task or who may hand one out.
+  const awaits = m => m.tool === 'antigravity' && !mail.listening(m) && (m.address === LEAD || !!work.current(m.project, m.address) || store.rules(m.project).mode !== 'manual');
   // The same, added to a message the user just sent. Nothing new adds nothing. The AI programs only
   // take so much text here, so a lot of news is shortened and `updates` still has all of it.
   function hook(m, req) {
     m.hooked = true;
     m.turn = m.newTurn = true;
-    const letters = mail.take(m, req), news = unheard(m), full = report(news);
+    return news(m, req);
+  }
+  function news(m, req) {
+    const letters = mail.take(m, req), fresh = unheard(m), full = report(fresh);
     if (!full) return letters;
     // Both together have to fit.
     const most = Math.max(1500, HOOK_MAX + 2000 - Math.max(2000, letters.length)), long = full.length > most;
     if (long) m.cut = [m.cut, full].filter(Boolean).join('\n\n');
     return [letters && letters + '\n', '# News from the other terminals', 'BuildSpace added this. The user didn’t write it. Use what matters for their message.',
-      long ? report(news, Math.floor(most / 2 / (news.shown.length + 2))) + '\n\nShortened. "buildspace updates" shows all of it.' : full].filter(Boolean).join('\n');
+      long ? report(fresh, Math.floor(most / 2 / (fresh.shown.length + 2))) + '\n\nShortened. "buildspace updates" shows all of it.' : full].filter(Boolean).join('\n');
   }
 
   function roster(m) {
@@ -243,6 +260,7 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
   // Permission questions are the user's to answer, so the fewer there are, the longer a team can go on alone.
   const away = m => (m.kind === 'orchestrator' ? 'While a plan runs, the user may be away, and' : 'The user may be away, and') + ' a permission question stops you until they answer it. ' + (m.tool === 'claude-code' ?
     'Most shell commands ask, but buildspace commands don’t. So read and search with your file tools instead of the shell' + (m.kind === 'orchestrator' ? ', read work with "buildspace changes", and leave trying things out to the agents' : ', run the tests with "buildspace check"') + ', and use other commands only when the work needs them.' :
+    m.tool === 'antigravity' ? 'Most shell commands ask, but buildspace commands don’t, as long as every text is on one line in double quotes with plain words and punctuation: no $ ` & | < > ^ % and no curly quotes. So read and search with your file tools instead of the shell' + (m.kind === 'orchestrator' ? ', and read work with "buildspace changes"' : ', and run the tests with "buildspace check"') + '.' :
     'Where you can, stay within what you may do without asking.');
 
   function brief(m) {
@@ -261,11 +279,13 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
         'buildspace done --report "<what you changed, what you checked, what is still open>"   when it is finished',
         'buildspace ask "<question>"   when ' + above + ' has to decide something', 'buildspace blocked "<why>"   when you can’t go on',
         'buildspace note "<how it’s going>"   now and then during long work', 'buildspace check   runs the project’s tests, if a command is set', 'buildspace sync   brings the latest main branch and the finished work you build on into your copy',
-        'Answers and requests for changes reach you ' + (m.tool === 'antigravity' ? 'through "buildspace wait". Run it after you report or ask something, unless there is more to do.' : 'by themselves after your turn ends.')].join('\n'),
+        'Answers and requests for changes reach you by themselves after your turn ends.'].join('\n'),
+      m.tool === 'antigravity' && '# How news reaches you\nBefore you end a turn, ' + LISTEN + ' Without it nobody can reach you until the user writes to you.',
       below[m.kind] && allowed(m),
       leads && store.rules(m.project).mode !== 'manual' && away(m),
       leads ?
         'The user also works directly in the other terminals. ' + (m.hooked ? 'What finished there is added to their messages by itself, so they never have to tell you. Mention it when it matters. "buildspace updates" checks again while you work.' :
+          m.tool === 'antigravity' ? 'What finished there reaches you through your waiting command soon after they write to you. If none was running, run "buildspace updates" before you answer, so they never have to tell you what happened there.' :
           'Before you answer them, run "buildspace updates" so they never have to tell you what happened there.') + ' "buildspace team" shows who is doing what.' : null,
       leads && ['# Watching for clashes and breakage', 'This is your job, so the user doesn’t have to.',
         '- Give agents separate pieces. When pieces meet, decide the shared names, data shapes and settings first and put them in every task.',
@@ -282,6 +302,17 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
       t ? work.taskText(t) : last ? '# No open task\n“' + last.name + '” is ' + ({ completed: 'finished', cancelled: 'cancelled', failed: 'given up for now' }[last.state] ?? 'not handed out right now') + (last.state === 'cancelled' && ['user', 'stop'].includes(last.ended_by) ? ' by the user' : '') + '. Don’t start it or go on with it. Say so in one line and wait for the user.' :
         m.task && '# Your last task\n' + m.task,
       '# Open now\n' + roster(m)].filter(Boolean).join('\n\n');
+  }
+
+  // The user wrote to it. The others get news added to that message by a hook. Antigravity gets it from its waiting command.
+  function wrote(m) {
+    const busy = sessionOf(m)?.appState === 'working', began = busy && !m.wasBusy && now() - (m.typedAt ?? -Infinity) < SENT_MS;
+    // What its waiting command brought is part of the turn that starts or ends after it.
+    if (busy !== !!m.wasBusy) mail.seen(m);
+    m.wasBusy = busy;
+    if (!began || !mail.listening(m)) return;
+    const text = news(m, m.waiter.req);
+    if (text) mail.release(m, text);
   }
 
   function inTurn(project, fn) {
@@ -369,25 +400,31 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
       const { mode, hold, reason } = store.rules(m.project);
       const no = refusal({ kind: m.kind, command, mode, hold, reason, held: m.address !== LEAD && work.held(m.project, m.address) });
       need(!no, no);
-      if (command !== 'hook-wait') { mail.seen(m); m.asking = command === 'hook-ask'; }
+      if (command !== 'hook-wait') { mail.seen(m); if (m.tool !== 'antigravity') m.asking = command === 'hook-ask'; }
+      const hint = text => !['brief', 'task', 'plan', 'team', 'changes', 'wait'].includes(command) && awaits(m) ? [text, 'Before you end your turn, ' + LISTEN].filter(Boolean).join('\n\n') : text;
       switch (command) {
         case 'brief': return brief(m);
-        case 'updates': return updates(m, req);
+        case 'updates': return hint(updates(m, req));
         case 'team': return (m.kind === 'orchestrator' && work.overview(m.project) ? '# Tasks\n' + work.overview(m.project) + '\n\n# Open now\n' : '') + roster(m);
         case 'changes': return changes(m, args.name);
-        case 'wait': return wait(m, req);
+        case 'wait': return wait(m, req, /^\d{1,10}$/.test(args.pid ?? '') ? +args.pid : null);
         // From the AI program itself, not from the AI: a message was sent, a turn ended, it asks for permission, it is free.
         case 'hook': return hook(m, req);
         case 'hook-end': m.turn = false; m.calm = null; return work.turnEnded(m, req) || '';
         case 'hook-ask': changed(m.project); return '';
         case 'hook-wait': return mail.wait(m, false, req);
-        default: return work.handle(m, command, args, name => toolNames[(name ?? '').toLowerCase()] ?? null);
+        default: return hint(await work.handle(m, command, args, name => toolNames[(name ?? '').toLowerCase()] ?? null));
       }
     },
     settle(id, req, taken) { const m = open.get(id); if (m) mail.settle(m, req, taken); },
     // The user typed in this terminal, so nothing wakes it for a moment. What they typed isn't looked at.
     typed(termId) {
-      for (const m of open.values()) if (m.term === termId) { m.typedAt = now(); m.asking = false; }
+      for (const m of open.values()) if (m.term === termId) { m.typedAt = now(); if (m.tool !== 'antigravity') m.asking = false; } // Antigravity says so itself
+    },
+    // Antigravity shows a permission question, or doesn't any more.
+    asks(id, yes) {
+      const m = open.get(id);
+      if (m?.tool === 'antigravity' && !!m.asking !== yes) { m.asking = yes; changed(m.project); }
     },
     // The user's own clicks. Main calls these for the window only.
     user: work.user,
@@ -400,18 +437,20 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
       const goal = store.goal(p.id), now = new Map();
       for (const s of p.sessions) {
         const m = members.find(m => m.session === s.key);
+        // Its program told BuildSpace about the question. Its own records don't show one.
+        if (m?.asking && !s.waitingFor && ['working', 'idle', 'needs-you'].includes(s.appState)) { now.set(s, { appState: 'needs-you', waitingFor: 'permission prompt' }); continue; }
         if (!m || s.appState !== 'needs-you' || s.waitingFor || m.asking) continue;
         if (m.address === LEAD) {
-          if (goal?.state === 'running' && !goal.question && !store.rules(p.id).hold && !store.asks(p.id).length && store.tasks(p.id).some(t => active(t.state) && t.state !== 'user')) now.set(s, 'idle');
+          if (goal?.state === 'running' && !goal.question && !store.rules(p.id).hold && !store.asks(p.id).length && store.tasks(p.id).some(t => active(t.state) && t.state !== 'user')) now.set(s, { appState: 'idle' });
           continue;
         }
         const t = m.workspace && !work.held(p.id, m.address) ? store.lastTaskIn(p.id, m.workspace) : null;
-        if (t && active(t.state) && !['user', 'blocked'].includes(t.state)) now.set(s, 'idle');
+        if (t && active(t.state) && !['user', 'blocked'].includes(t.state)) now.set(s, { appState: 'idle' });
         // Finished for the team. If the user went on talking with it afterwards, that answer is theirs to read.
-        else if (t?.state === 'completed' && s.activeAt < t.updated + 60_000) now.set(s, 'done');
+        else if (t?.state === 'completed' && s.activeAt < t.updated + 60_000) now.set(s, { appState: 'done' });
       }
       if (!now.size) return p;
-      const sessions = p.sessions.map(s => now.has(s) ? { ...s, appState: now.get(s), rawState: null } : s), { counts, line } = summarizeCounts(sessions.map(s => s.appState));
+      const sessions = p.sessions.map(s => now.has(s) ? { ...s, ...now.get(s), rawState: null } : s), { counts, line } = summarizeCounts(sessions.map(s => s.appState));
       return { ...p, sessions, counts, countLine: line };
     }) }),
     // For alerts: is this session part of a team that is working on something, and is it the orchestrator?
@@ -441,11 +480,13 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
           m.ended = ended;
           if (ended && m.busy) store.note(m.project, { session: m.session, completion: 'closed ' + now(), name: m.name, tool: m.tool, asked: clip(m.task, 300),
             said: 'Its AI closed or crashed before it finished. What it changed so far is still there.', quiet: m.address !== LEAD && !!work.current(m.project, m.address) });
+          if (ended) m.asking = false;
           if (ended) work.left(m, never ? 'Its conversation could not be opened again' : 'Its AI closed or crashed');
           changed(m.project);
         }
         if (key) m.busy = rows.get(m.project)?.find(s => s.key === key)?.appState === 'working';
         if (key && key !== m.session) { store.setSession(m.id, m.session = key); named(key, m.name); changed(m.project); }
+        if (m.tool === 'antigravity') wrote(m);
       }
       for (const m of open.values()) {
         const s = m.turn && sessionOf(m);

@@ -1,0 +1,5 @@
+#!/bin/sh
+# See asking.cmd.
+[ -d "$BUILDSPACE_LINK" ] || exit 0
+if /usr/bin/grep -q '"tool_confirmation_pending": *true' 2>/dev/null; then : > "$BUILDSPACE_LINK/asking"; else rm -f "$BUILDSPACE_LINK/asking"; fi
+exit 0

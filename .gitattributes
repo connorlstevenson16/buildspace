@@ -1,2 +1,3 @@
 *.sh text eol=lf
 src/cli/buildspace text eol=lf
+src/cli/asking text eol=lf

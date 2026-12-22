@@ -285,6 +285,9 @@ export function aiTerminalSpec(words, { platform = here, env = process.env } = {
   return { file: sh.file, args: ['-l', '-i', '-c', `${line}; exec '${sh.file.replaceAll("'", "'\\''")}' -l`], env: sh.env };
 }
 
+// One of BuildSpace's own small scripts, for a setting that takes a whole command line (`cmd /c` or `sh -c` runs it).
+export const scriptCommand = (dir, name, platform = here) => (isWindows(platform) ? `"${path.win32.join(dir, name + '.cmd')}"` : '/bin/sh ' + shQuote(path.posix.join(dir, name)));
+
 // Puts a folder first on the PATH, whatever this system calls the variable.
 export function withProgramFolder(env, dir, platform = here) {
   const name = Object.keys(env).find((k) => (isWindows(platform) ? k.toUpperCase() === 'PATH' : k === 'PATH')) ?? 'PATH';

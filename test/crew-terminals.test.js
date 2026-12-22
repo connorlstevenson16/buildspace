@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { crewTerminal, cliFolder, tools } from '../src/main/crew-terminals.js';
 import { aiTerminalSpec, withProgramFolder } from '../src/main/platform.js';
 
-const options = { link: 'L', cwd: 'P', app: 'A', env: { Path: 'C:\\x', SystemRoot: 'C:\\Windows', SHELL: '/bin/zsh', PATH: '/bin' } };
+const options = { link: 'L', cwd: 'P', app: 'A', agySettings: 'S.json', env: { Path: 'C:\\x', SystemRoot: 'C:\\Windows', SHELL: '/bin/zsh', PATH: '/bin' } };
 test('each AI starts in the ordinary shell and leaves it open afterwards', () => {
   for (const tool of tools) {
     const win = crewTerminal(tool, { ...options, env: { Path: 'C:\\x', SystemRoot: 'C:\\Windows' }, platform: 'win32' });
@@ -45,6 +45,21 @@ test('Claude Code and Codex get their hook for one launch only, as a variable', 
   assert.doesNotMatch(env.BUILDSPACE_CODEX_HOOKS, /"/); // PowerShell 5 drops double quotes
 });
 
+test('Antigravity never starts without its settings, because it would run in its auto mode', () => {
+  for (const how of [{}, { begin: true }, { again: '0123abcd-aaaa' }]) {
+    assert.match(crewTerminal('antigravity', { ...options, ...how, platform: 'win32' }).args.at(-1), / --settings \$env:BUILDSPACE_AGY_SETTINGS\b/);
+    assert.throws(() => crewTerminal('antigravity', { ...options, ...how, agySettings: null }), /Unsafe/);
+  }
+  assert.equal('BUILDSPACE_AGY_SETTINGS' in crewTerminal('codex', options).env, false);
+});
+
+test('a reopened Antigravity is told to listen again only while team work is open', () => {
+  const line = (tool, listen) => crewTerminal(tool, { ...options, again: '0123abcd-aaaa', listen }).args.at(-1);
+  assert.match(line('antigravity', true), /--prompt-interactive 'BuildSpace opened this conversation again, so your earlier buildspace wait has ended\. Run the command: buildspace updates\./);
+  assert.doesNotMatch(line('antigravity', false), /prompt-interactive/);
+  for (const tool of ['claude-code', 'codex']) assert.equal(line(tool, true), line(tool, false)); // they listen by themselves
+});
+
 test('nothing but plain fixed words can reach the command line', () => {
   for (const bad of ['A', 'A;b', 'a b', '']) assert.throws(() => aiTerminalSpec(['claude', { env: bad }], { env: {} }), /Unsafe/);
   for (const bad of ["it's", 'a;b', '$(x)', '`x`', 'a"b', 'a|b', 'a&b', '%PATH%', 'a\nb', '']) assert.throws(() => aiTerminalSpec(['claude', bad]), /Unsafe/);
@@ -53,7 +68,7 @@ test('nothing but plain fixed words can reach the command line', () => {
 });
 
 test('a saved conversation reopens with the same safeguards, and only by a plain id', () => {
-  const again = (tool, id) => crewTerminal(tool, { again: id, link: '/l', cwd: '/p', env: { PATH: '/bin' }, app: '/app', platform: 'darwin' }).args.join(' ');
+  const again = (tool, id) => crewTerminal(tool, { again: id, agySettings: '/s.json', link: '/l', cwd: '/p', env: { PATH: '/bin' }, app: '/app', platform: 'darwin' }).args.join(' ');
   assert.match(again('claude-code', '0123abcd-aaaa'), /--resume.*0123abcd-aaaa.*--permission-mode.*manual/);
   assert.match(again('codex', '0123abcd-aaaa'), /resume.*0123abcd-aaaa.*on-request.*workspace-write/);
   // `codex resume` stops with an error when it gets --add-dir, so its request folder is a setting there.
@@ -62,6 +77,6 @@ test('a saved conversation reopens with the same safeguards, and only by a plain
   const folder = link => crewTerminal('codex', { ...options, link, again: '0123abcd-aaaa' }).env.BUILDSPACE_CODEX_FOLDER;
   assert.equal(folder('C:\\a b\\c'), "sandbox_workspace_write.writable_roots=['C:\\a b\\c']");
   assert.equal(folder("C:\\O'Neil"), "sandbox_workspace_write.writable_roots=['''C:\\O'Neil''']");
-  assert.match(again('antigravity', '0123abcd-aaaa'), /agy.*--resume.*0123abcd-aaaa/);
+  assert.match(again('antigravity', '0123abcd-aaaa'), /agy.*--resume.*0123abcd-aaaa.*--settings "\$BUILDSPACE_AGY_SETTINGS"/);
   for (const bad of ['--dangerous', 'a b c d e f g', '$(whoami)', '']) assert.throws(() => again('codex', bad), /reopened/);
 });

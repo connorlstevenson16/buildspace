@@ -51,6 +51,16 @@ test('the hook adds only what is new, and never gets in the way of a message', a
   assert.deepEqual(replies, [{ code: 0, out: 'Fixed the logo.', err: '' }, ...Array(3).fill({ code: 0, out: '', err: '' })]);
 });
 
+test('a permission question in a terminal is noticed, and its end too', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'bs-link-')), said = [];
+  const links = createLinks({ root: path.join(root, 'link'), handle: async () => '', asks: (who, yes) => said.push(who + ' ' + yes), every: 10 });
+  t.after(() => { links.close(); rmSync(root, { recursive: true, force: true, maxRetries: 3 }); });
+  const dir = links.add('Data'), file = path.join(dir, 'asking'), until = async n => { for (let i = 0; i < 200 && said.length < n; i++) await new Promise(r => setTimeout(r, 10)); };
+  links.add('Page'); writeFileSync(file, ''); await until(1); await new Promise(r => setTimeout(r, 60));
+  rmSync(file); await until(2);
+  assert.deepEqual(said, ['Data true', 'Data false']);
+});
+
 test('an answer nobody picks up is noticed, and one that is picked up too', async t => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'bs-link-')), settled = [];
   const links = createLinks({ root: path.join(root, 'link'), every: 10, patience: 150, handle: async (_who, _request, id) => 'for ' + id, settled: (who, id, taken) => settled.push([who, id, taken]) });

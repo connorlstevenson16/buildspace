@@ -226,13 +226,14 @@ The same menu has **Pause the team**, **Stop the team** and **Team settings**: w
 ### How news travels
 
 - **Claude Code and Codex** hear about news as soon as they're free, without anything being typed into their terminals. While you're typing in one, it isn't disturbed.
-- **Antigravity** has no way to be woken. While it works it can wait for answers. If it has stopped, its row says **News is waiting. Send it a message**.
+- **Antigravity** does the same with a small command it keeps running, shown under its prompt as `buildspace wait`. If that command was stopped, its row says **News is waiting. Send it a message**, and it starts again with your message.
 - Agents you opened yourself never wake anyone. Their news is added to your next message.
 - If an AI closes or crashes inside its terminal, its row offers **Continue**. If it runs out of quota, the row says so, and the orchestrator can suggest another AI for that task.
 
 ### Good to know
 
-- With a task from an approved plan, an agent may edit files in its own copy without asking. Claude Code still asks before it runs most commands, so a Claude agent can stop until you answer. If you pick an answer that turns on Claude's auto mode, that terminal stops asking. **Shift+Tab** in it switches back. Codex runs commands inside its own sandbox and asks for anything outside it.
+- With a task from an approved plan, an agent may edit files in its own copy without asking. Claude Code still asks before it runs most commands, so a Claude agent can stop until you answer. If you pick an answer that turns on Claude's auto mode, that terminal stops asking. **Shift+Tab** in it switches back. Codex runs commands inside its own sandbox and asks for anything outside it. Antigravity asks before most commands too. BuildSpace starts it without its auto mode, which a personal account otherwise has on.
+- Claude Code and Antigravity ask once whether you trust a folder. Each agent's copy is a new folder, so its row says **Check its terminal** until you answer.
 - Test commands you save run on each finished task, in that agent's copy, with your account's access to the computer. API keys are removed first.
 - The first time you use Codex this way, it says **Hooks need review**. Choose **Review hooks**, check that all three commands start with `buildspace hook` and trust them. It asks once, and again if an update changes them.
 - One AI reads what another one wrote, so parts of a Codex conversation can reach Claude, for example. Messages are also saved in BuildSpace's data folder. Keep secrets out.

@@ -69,16 +69,15 @@ test('AIs can leave out --task and --report, and nothing extra gets through', as
 
 test('settings for one launch never loosen anything', () => {
   const read = f => JSON.parse(readFileSync(new URL('../src/cli/' + f, import.meta.url), 'utf8'));
-  const lead = read('claude-hooks.json'), agent = read('claude-agent.json'), agy = read('antigravity.json');
+  const lead = read('claude-hooks.json'), agent = read('claude-agent.json');
   assert.deepEqual(lead.permissions, { allow: ['Bash(buildspace *)'] });
   // Only its own folder. `Edit(*)` would mean every folder in older versions of Claude Code.
   assert.deepEqual(agent.permissions, { allow: ['Edit(./**)', 'Bash(buildspace *)'], blockWritesOutsideWorkingDirectories: true });
   assert.deepEqual(agent.hooks, lead.hooks);
   for (const s of [lead, agent]) assert.deepEqual(Object.keys(s).sort(), ['hooks', 'permissions']);
   for (const h of Object.values(lead.hooks).flat().flatMap(x => x.hooks)) assert.match(h.command, /^buildspace hook(-\w+)?$/);
-  assert.deepEqual(agy, { useG1Credits: false });
-  const all = ['crew-terminals.js', 'crew.js', 'crew-work.js', 'adapters/codex/queue.js'].map(f => readFileSync(new URL('../src/main/' + f, import.meta.url), 'utf8')).join('');
-  assert.doesNotMatch(all, /dangerously|bypassPermissions|acceptEdits|trust-hook|skip-hook|yolo|full-auto/i);
+  const all = ['crew-terminals.js', 'crew.js', 'crew-work.js', 'adapters/codex/queue.js', 'adapters/antigravity/terminal-settings.js'].map(f => readFileSync(new URL('../src/main/' + f, import.meta.url), 'utf8')).join('');
+  assert.doesNotMatch(all, /dangerously|bypassPermissions|accept-?Edits|trust-hook|skip-hook|yolo|full-auto|always-proceed|proceed-in-sandbox/i);
 });
 
 test('an older database keeps everything and gains the team’s tables once', t => {

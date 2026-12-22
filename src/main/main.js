@@ -34,6 +34,8 @@ import { cleanDisplayName, matchProject, workspaceFor } from './state.js';
 import { createShellClaudeWatch } from './shell-claude.js';
 import { createCodexProcs, matchCodexTabs } from './codex-procs.js';
 import { agyRunning, matchAntigravityTabs } from './antigravity-procs.js';
+import { writeTerminalSettings } from './adapters/antigravity/terminal-settings.js';
+import { cliFolder } from './crew-terminals.js';
 import * as files from './files.js';
 import * as preflight from './preflight.js';
 import { writeFile } from 'node:fs/promises';
@@ -313,11 +315,12 @@ function registerIpc() {
       .then((left) => log('interrupted copy ' + w.id + ': ' + (left ? left.kind : 'whole')), (err) => log('mending a copy failed: ' + errText(err)))
       .finally(() => monitor.refresh());
   }
-  links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request, req) => crew.handle(id, request, req), settled: (id, req, taken) => crew.settle(id, req, taken), log });
+  links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request, req) => crew.handle(id, request, req), settled: (id, req, taken) => crew.settle(id, req, taken), asks: (id, yes) => crew.asks(id, yes), log });
   const resources = createResources();
   setInterval(() => resources.look(), 3000).unref();
   copyWatch = createCopyWatch({ project: projectById, changed: sendCopies, log });
   crew = createCrew({ store: db.crew(), copies: { latest: copyWatch.latest, fresh: copyWatch.fresh, text: changesIn }, projects: () => db.listProjects(), terminals, links, env: () => childEnv(), log,
+    agySettings: (edits) => writeTerminalSettings(path.join(app.getPath('userData'), 'terminal-settings'), { edits, cli: cliFolder }),
     // A subagent's copy starts from its agent's last commit, anyone else's from the project's.
     copy: (project, name, from) => locks.run(project.id, async () => {
       const p = projectById(project.id);
@@ -327,7 +330,7 @@ function registerIpc() {
       return createWorkspace(db, p, name, { ai: true, start: w ? await workspaceTip(w) : null });
     }),
     git: copyWork, checks: runChecks, resources, locked: (id, fn) => locks.run(id, fn),
-    // Codex has a command of its own for this. Claude Code is woken by its hook, and Antigravity can't be.
+    // Codex has a command of its own for this. Claude Code is woken by its hook, and Antigravity by the end of its `buildspace wait`.
     wake: { codex: (m) => queueNews(m.session?.replace(/^codex-/, ''), { cwd: projectById(m.project)?.path, env: childEnv() }) },
     alert: (id, ev) => {
       const prefs = readSettings(db), p = projectById(id);

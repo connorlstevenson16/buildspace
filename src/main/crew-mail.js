@@ -25,7 +25,8 @@ const instructions = ['assignment', 'revision', 'answer', 'message', 'tests', 'r
 
 // rules(project), held(project, address), team(project) → open members, sessionOf(member) → its row or null,
 // wake: { codex: async (member) => boolean }, passed(project, from, to) when a message is really handed over.
-export function createMail({ store, rules, held, team, sessionOf, wake = {}, passed = () => {}, stop = () => {}, changed = () => {}, now = Date.now, log = () => {} }) {
+const running = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+export function createMail({ store, rules, held, team, sessionOf, wake = {}, alive = running, passed = () => {}, stop = () => {}, changed = () => {}, now = Date.now, log = () => {} }) {
   // to and from: 'lead', the copy an agent works in, 'user' or 'app'.
   function post(project, m) {
     const body = clip(String(m.body), BODY);
@@ -90,6 +91,12 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, pas
     m.missed = 0;
   }
 
+  // Is something still waiting that would hear it? Antigravity's own command can be stopped without a word.
+  const listening = m => {
+    if (m.waiter?.pid && !alive(m.waiter.pid)) m.waiter = null;
+    return !!m.waiter;
+  };
+
   const idle = m => {
     const s = sessionOf(m);
     if (!s || m.turn || m.asking || s.appState === 'working' || s.waitingFor) return false;
@@ -101,7 +108,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, pas
     const { mode, hold } = rules(m.project), t = now();
     if (mode === 'manual' || hold || withheld(m)) return null;
     // It asked to wait for news in the middle of its turn, so it is listening.
-    if (m.waiter?.inTurn) return waiting(m).length ? waiting(m) : null;
+    if (listening(m) && m.waiter.inTurn) return waiting(m).length ? waiting(m) : null;
     if (!idle(m)) return null;
     if (t - (m.typedAt ?? -Infinity) < TYPING_MS || t - (m.lastWake ?? -Infinity) < AGAIN_MS) return null;
     const rows = waiting(m).filter(r => r.wake);
@@ -121,12 +128,12 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, pas
     m.errors = sessionOf(m)?.problem ? (m.errors ?? 0) + 1 : 0;
     m.wakes = [...(m.wakes ?? []).filter(t => now() - t < WAKES.ms), now()];
     if (m.wakes.length > WAKES.most) return stop(m.project, m.name + ' was woken ' + WAKES.most + ' times in ten minutes');
-    if (m.waiter) {
+    if (listening(m)) {
       const text = take(m, m.waiter.req);
       if (!text) return;
       m.wokenAt = now();
       release(m, text);
-      log('woke ' + m.name + ' (' + providerName(m.tool) + ') through its own hook');
+      log('woke ' + m.name + ' (' + providerName(m.tool) + ') through its own ' + (m.tool === 'antigravity' ? 'command' : 'hook'));
       return changed(m.project);
     }
     const way = wake[m.tool];
@@ -143,14 +150,14 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, pas
   }
 
   return {
-    post, take, seen, settle, waiting, release,
+    post, take, seen, settle, waiting, release, listening,
     // Its terminal closed. What it never picked up is for whoever works there next.
     lose(m) { for (const req of [...m.flying?.keys() ?? []]) settle(m, req, false); },
     idle,
     // The program is waiting for news in the background. Only its newest wait counts.
-    wait(m, inTurn = false, req = null) {
+    wait(m, inTurn = false, req = null, pid = null) {
       release(m);
-      return new Promise(done => { m.waiter = { done, inTurn, req }; });
+      return new Promise(done => { m.waiter = { done, inTurn, req, pid }; });
     },
     // After every poll and every new message.
     async deliver(project) {

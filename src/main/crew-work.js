@@ -34,6 +34,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   const isHeld = (id, workspace) => !!workspace && store.held(id).some(h => h.workspace === workspace);
   const memberAt = (id, address) => crew.team(id).find(m => m.address === address) ?? null;
   const nameAt = (id, address) => address === LEAD ? 'the orchestrator' : memberAt(id, address)?.name ?? projectOf(id)?.workspaces.find(w => w.id === address)?.name ?? 'a closed agent';
+  // Everyone but Antigravity can be told something at any time. Antigravity only while its `buildspace wait` runs.
+  const hears = m => m.tool !== 'antigravity' || mail.listening(m);
   const isOpen = (id, address) => { const m = memberAt(id, address); return !!m && !m.ended; };
   const kidsOf = t => t.workspace ? store.tasks(t.project).filter(o => o.owner === t.workspace && !over(o.state)) : [];
   const fits = text => need(text.length <= LETTER, 'That is too long for one message (' + text.length + ' characters, at most ' + LETTER + '). Put the details in a file in the project, or split it up.');
@@ -301,7 +303,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     if (!late) { if (first.bad) throw new Error(first.text); return first.text; }
     job.then(r => { if (r.bad || kind === 'check') mail.post(t.project, { task: t.id, from: 'app', to: m.address, kind: 'tests', body: '## Test results for ' + t.name + '\n' + quote(clip(r.text, 4500)), wake: true }); return mail.deliver(t.project); })
       .catch(error => log('tests for ' + t.id + ': ' + error.message));
-    return 'The tests are still running. ' + (m.tool === 'antigravity' ? 'Run "buildspace wait" to hear how they went.' : 'You can end your turn. You will hear if they fail.');
+    return 'The tests are still running. You can end your turn. You will hear if they fail.';
   }
   async function submit(t, w, files) {
     const { rules: touched, tests } = await git.notable(w, t.base, t.result, files, rules(t.project).checks), checked = t.checked;
@@ -316,7 +318,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       tests.length > 0 && 'It rewrote existing tests: ' + list(tests.slice(0, 6).map(plain)) + '. Check they still test what they should.',
       'Read it with "buildspace changes ' + t.agent + '". Then "buildspace accept ' + t.name + '" or "buildspace revise ' + t.name + ' --task \\"what to change\\"".'].filter(Boolean).join('\n'));
     pump(t.project);
-    return 'Reported to ' + nameAt(t.project, boss(t)) + '. You can end your turn. ' + (memberAt(t.project, t.workspace)?.tool === 'antigravity' ? 'If you have nothing else to do, run "buildspace wait" once.' : 'You will hear if something needs changing.');
+    return 'Reported to ' + nameAt(t.project, boss(t)) + '. You can end your turn. You will hear if something needs changing.';
   }
 
   // ---- Whoever handed it out, about the result ----
@@ -373,7 +375,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     pump(m.project);
     return t.agent + (isOpen(m.project, t.workspace) ? ' gets your changes.' + reach(t) : ' is opened again with your changes.');
   }
-  const reach = t => { const o = memberAt(t.project, t.workspace); return !o ? ' It isn’t open, so it gets them when it is opened again.' : o.tool === 'antigravity' ? ' Antigravity can’t be woken, so it sees them when it next runs a buildspace command or the user writes to it.' : ''; };
+  const reach = t => { const o = memberAt(t.project, t.workspace); return !o ? ' It isn’t open, so it gets them when it is opened again.' : hears(o) ? '' : ' It isn’t waiting for news right now, so it sees them when it next runs a buildspace command.'; };
 
   // It stopped with an error before. That one doesn't stop it a second time, only a new one does.
   function forgive(t) {
@@ -593,7 +595,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       if (!quiet) m.quietAt = null;
       else if (r.mode !== 'manual' && !r.hold && !isHeld(id, m.address) && t0 - (m.quietAt ??= t0) > QUIET_MS) {
         m.quietAt = null;
-        if (!reminded.get(t.id) && m.tool !== 'antigravity') {
+        if (!reminded.get(t.id) && hears(m)) {
           reminded.set(t.id, 1);
           mail.post(id, { task: t.id, from: 'app', to: m.address, kind: 'message', body: reminder(t), wake: true });
         } else {
@@ -860,7 +862,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           m.rested = m.newTurn = false;
           tellBoss(t, 'question', '## ' + t.agent + ' asks about “' + t.name + '”\n' + quote(words) + '\nAnswer with: buildspace answer ' + t.agent + ' --task "...". If only the user can decide it, ask them.');
           deliver(id);
-          return nameAt(id, boss(t)) + ' gets your question. Work on something else in your task that doesn’t depend on it, or end your turn. ' + (m.tool === 'antigravity' ? 'Run "buildspace wait" to hear the answer.' : 'The answer reaches you by itself.');
+          return nameAt(id, boss(t)) + ' gets your question. Work on something else in your task that doesn’t depend on it, or end your turn. The answer reaches you by itself.';
         }
         case 'blocked': {
           const t = own(m), words = args.task || args.report || args.name;

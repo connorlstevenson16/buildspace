@@ -251,7 +251,7 @@ Checked offline with the real programs, a fake key and a stand-in server (SPIKE.
 |---|---|---|
 | Claude Code | A `Stop` and `SessionStart` hook with `asyncRewake`, for that launch only. Claude Code labels it as not user input | No |
 | Codex | Its own command, `codex queue --thread <id>`, with one fixed sentence that says it is from BuildSpace | No |
-| Antigravity | None documented. It uses `buildspace wait` while it works. When idle, its row says news is waiting | Not possible |
+| Antigravity | It keeps `buildspace wait` running in the background. The command ends when there is news, and Antigravity starts a turn by itself (since 2026-12-22) | No |
 
 ### Plan
 
