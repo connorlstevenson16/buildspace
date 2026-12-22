@@ -194,7 +194,7 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 1. Open a project and choose **Start orchestrator**. Pick an AI. It opens in its own terminal, in your project folder.
 2. Talk to it about what you want to build. This is the project's main chat. If it can do the job alone, that's all there is.
 3. When splitting the work would help, it suggests agents and asks you first. Say yes, and allow the `buildspace start` command when its AI asks. Each agent opens in its own terminal with its own copy of the project, and starts on its task.
-4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it or talk to it. **Check its terminal** means it hasn't started yet, usually because its AI is asking whether to trust the new folder.
+4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it or talk to it. Click the project's name at the top to get back to the galaxy. **Check its terminal** means it hasn't started yet, usually because its AI is asking whether to trust the new folder.
 5. You don't have to report back. Before it answers you, the orchestrator reads what the others finished, including AI sessions you started yourself in this project.
 6. When an agent is done, choose **Review** on its row to see the changes and merge them. Your own branch changes only when you merge.
 

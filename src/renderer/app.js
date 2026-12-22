@@ -212,6 +212,15 @@ function goHome() {
   graph.setSelected(null);
   render();
 }
+// The project's name at the top: put away whatever covers its galaxy and show all of it.
+// Terminals keep running, and open files and unsaved edits stay as they are.
+function showGalaxy() {
+  if (sheetOpen) hideSheet();
+  filesView.hide();
+  select(null);
+  graph.resetCamera();
+}
+$('crumb-project').onclick = showGalaxy;
 function select(key) {
   const target = key && findSession(key);
   if (target && target.p.id !== view.projectId) {

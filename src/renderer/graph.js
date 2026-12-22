@@ -395,7 +395,15 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
         node(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f, 3, '#bae6fd', 1, 5, true);
       }
     }
+    const wide = (name, size, line, small) => {
+      ctx.font = `600 ${size}px ${FONT}`;
+      const n = ctx.measureText(name ?? '').width;
+      ctx.font = `500 ${small}px ${FONT}`;
+      return Math.ceil(Math.max(n, ctx.measureText(line ?? '').width)) + 1;
+    };
+    for (const pl of planets) pl.wide = wide(pl.s.name, 12.5, pl.s.teamLine ?? sessionLine(pl.s), 11);
     const bounds = {
+      wide: wide(p.sun?.name ?? p.name, 15, p.sun?.teamLine ?? p.countLine, 12),
       cx, cy, left: cx - (available / 2 + cam.x) / k, right: cx + (available / 2 - cam.x) / k,
       top: cy - (cy + cam.y) / k, bottom: cy + (cy - cam.y) / k,
     };
@@ -640,6 +648,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
         hover = null;
       }
     },
+    resetCamera,
     setSelected(key) {
       selectedKey = key;
     },
