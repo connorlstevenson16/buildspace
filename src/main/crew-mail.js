@@ -93,7 +93,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
 
   // Is something still waiting that would hear it? Antigravity's own command can be stopped without a word.
   const listening = m => {
-    if (m.waiter?.pid && !alive(m.waiter.pid)) m.waiter = null;
+    while (m.waiter?.pid && !alive(m.waiter.pid)) m.waiter = m.spare?.pop() ?? null;
     return !!m.waiter;
   };
 
@@ -118,9 +118,11 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
 
   // An answer to something the AI program itself left running: its own hook, or `buildspace wait`.
   function release(m, text = '') {
-    const w = m.waiter;
+    const w = m.waiter, spare = m.spare ?? [];
     m.waiter = null;
+    m.spare = [];
     w?.done(text);
+    for (const other of spare) other.done(text && 'What you were waiting for came through your other "buildspace wait". Nothing to do here.');
   }
 
   async function wakeUp(m, rows) {
@@ -159,6 +161,8 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
       release(m);
       return new Promise(done => { m.waiter = { done, inTurn, req, pid }; });
     },
+    // Another one while the first still waits. Its end would start a turn for nothing, so it stays until the first is done.
+    waitToo: (m, req, pid) => new Promise(done => { (m.spare ??= []).push({ done, inTurn: false, req, pid }); }),
     // After every poll and every new message.
     async deliver(project) {
       const jobs = [];

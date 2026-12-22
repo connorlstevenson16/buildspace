@@ -30,10 +30,10 @@ test('it asks first, never spends credits, and an agent only edits its own copy'
 test('only plain buildspace commands go through without a question', () => {
   const rule = new RegExp('^(?:' + COMMAND + ')$', 'u'), ok = s => rule.test(s);
   for (const fine of ['buildspace brief', 'buildspace wait', 'buildspace start Data --with codex --task "Import players.csv (all 5 columns), then test it."', 'buildspace done --report "Added the page; it\'s in src\\page.js!"',
-    'buildspace task "Final check" --with claude --task "x" --after "Data, Seite für Über"', 'buildspace accept Data']) assert.ok(ok(fine), fine);
+    'buildspace task "Final check" --with claude --task "x" --after "Data, Seite für Über"', 'buildspace accept Data', 'buildspace changes cli; buildspace changes', 'buildspace accept Data && buildspace finish --report "Done; all good."']) assert.ok(ok(fine), fine);
   for (const bad of ['buildspace team; echo x', 'buildspace team & calc', 'buildspace team | iex', 'buildspace note (calc)', 'buildspace note "$(calc)"', 'buildspace note "`$x"', 'buildspace note "a&calc"', 'buildspace note "%PATH%"',
     'buildspace note "a" > x', 'buildspace note "a^b"', 'buildspace team\ncalc', 'buildspace note "a\ncalc"', 'buildspace note “a”', 'buildspace note "a”; calc; “b"', "buildspace note 'a'", 'buildspace note "a" "', 'buildspace', 'buildspacex team',
-    'x; buildspace team', '.\\buildspace team', 'buildspace note @(calc)', 'buildspace note {calc}', 'buildspace team ', 'buildspace note "a"b;c']) assert.equal(ok(bad), false, bad);
+    'x; buildspace team', '.\\buildspace team', 'buildspace note @(calc)', 'buildspace note {calc}', 'buildspace team ', 'buildspace note "a"b;c', 'buildspace team; calc', 'buildspace team;', 'buildspace team; if ($?) { buildspace go }', 'buildspace team; buildspace note $(calc)', 'buildspace team & buildspace team', 'buildspace team | buildspace team', 'buildspace team;\nbuildspace team']) assert.equal(ok(bad), false, bad);
 });
 
 test('a permission question becomes an empty file, and nothing else is passed on', t => {

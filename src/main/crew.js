@@ -23,7 +23,7 @@ const CALM_MS = 20_000;
 // How long `buildspace wait` stays. AI programs give a command about two minutes. Antigravity runs it in
 // the background for as long as it takes, and starts a turn by itself when a command there ends.
 const WAIT_MS = 100_000;
-const LISTEN = 'start this in the background: buildspace wait. Use WaitMsBeforeAsync 500 and leave NotificationTimeoutSeconds out. It ends by itself when there is something for you, and that wakes you. Don’t check on it, and end your turn while it runs.';
+const LISTEN = 'start this in the background: buildspace wait. Use WaitMsBeforeAsync 500 and leave NotificationTimeoutSeconds out. It ends by itself when there is something for you, and that wakes you. Don’t check on it, and end your turn while it runs. If one is still running, don’t start another.';
 const AGAIN = '\n\nThat was your "buildspace wait", so nothing is waiting for news now. Before you end your turn, ' + LISTEN;
 // A turn that starts this soon after a key was pressed is the user's own message.
 const SENT_MS = 10_000;
@@ -198,7 +198,7 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
   // Stays until there is a message. Antigravity runs this in the background, and its end is what wakes it.
   async function wait(m, req, pid) {
     if (m.tool === 'antigravity') {
-      if (mail.listening(m)) return 'You are already waiting for news in the background. End your turn.';
+      if (mail.listening(m)) return mail.waitToo(m, req, pid);
       const text = mail.take(m, req) || await mail.wait(m, false, req, pid);
       return text && text + AGAIN;
     }
@@ -260,7 +260,7 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
   // Permission questions are the user's to answer, so the fewer there are, the longer a team can go on alone.
   const away = m => (m.kind === 'orchestrator' ? 'While a plan runs, the user may be away, and' : 'The user may be away, and') + ' a permission question stops you until they answer it. ' + (m.tool === 'claude-code' ?
     'Most shell commands ask, but buildspace commands don’t. So read and search with your file tools instead of the shell' + (m.kind === 'orchestrator' ? ', read work with "buildspace changes", and leave trying things out to the agents' : ', run the tests with "buildspace check"') + ', and use other commands only when the work needs them.' :
-    m.tool === 'antigravity' ? 'Most shell commands ask, but buildspace commands don’t, as long as every text is on one line in double quotes with plain words and punctuation: no $ ` & | < > ^ % and no curly quotes. So read and search with your file tools instead of the shell' + (m.kind === 'orchestrator' ? ', and read work with "buildspace changes"' : ', and run the tests with "buildspace check"') + '.' :
+    m.tool === 'antigravity' ? 'Most shell commands ask, but buildspace commands don’t, as long as every text is on one line in double quotes with plain words and punctuation: no $ ` & | < > ^ % and no curly quotes. Run each one on its own: "if" or anything else on the same line makes it ask. So read and search with your file tools instead of the shell' + (m.kind === 'orchestrator' ? ', and read work with "buildspace changes"' : ', and run the tests with "buildspace check"') + '.' :
     'Where you can, stay within what you may do without asking.');
 
   function brief(m) {

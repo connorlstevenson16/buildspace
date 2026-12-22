@@ -2,7 +2,7 @@
 
 Goal: give the orchestrator a big objective, walk away for an hour, and come back to finished, tested work that is ready to review.
 
-**In short:** the team works. Two real projects were built by Claude Code and Codex from one request each, without copying anything between terminals. Walking away for an hour isn't reliable yet when Claude Code agents take part, because they stop for permission questions.
+**In short:** the team works with all three AIs. Four small projects were built from one request each, without copying anything between terminals. Walking away for an hour isn't reliable yet when Claude Code agents take part, because they stop for permission questions.
 
 "Orchestrator, agent, subagent" are the names on screen for what the brief calls Sun, planet and moon.
 
@@ -40,7 +40,7 @@ In every mode, only you can merge, throw work away, answer permission questions 
 ## 4. How agents hear from each other
 
 - A message is saved first, then delivered, and only counts as read once the AI has shown that it got it.
-- **Claude Code** is woken by a hook that waits in the background. **Codex** is woken with its own `codex queue` command. Nothing is typed into a terminal.
+- **Claude Code** is woken by a hook that waits in the background. **Codex** is woken with its own `codex queue` command. **Antigravity** keeps `buildspace wait` running in the background, and wakes by itself when that ends. Nothing is typed into a terminal.
 - Nobody is woken while you type there, during a permission question or in the middle of a turn. Several results at once make one wake-up.
 - Finished means the agent reported it, BuildSpace saved it, your test commands passed and the orchestrator accepted it. A quiet terminal never counts as finished.
 - Another AI's words are always marked as such, so they can't pass for yours.
@@ -79,7 +79,7 @@ In every mode, only you can merge, throw work away, answer permission questions 
 
 ## 10. Files changed
 
-New in `src/main`: `crew-copies.js`, `crew-mail.js`, `crew-rules.js`, `crew-store.js`, `crew-work.js`, `resources.js`, `adapters/codex/queue.js`. New elsewhere: `src/renderer/team-menu.js`, `src/cli/claude-agent.json`, `src/cli/antigravity.json`, and the tests `crew-copies`, `crew-parts` and `crew-work`.
+New in `src/main`: `crew-copies.js`, `crew-mail.js`, `crew-rules.js`, `crew-store.js`, `crew-work.js`, `resources.js`, `adapters/codex/queue.js`. New elsewhere: `src/renderer/team-menu.js`, `src/cli/claude-agent.json`, `src/cli/asking`, `src/main/adapters/antigravity/terminal-settings.js`, and the tests `crew-copies`, `crew-parts`, `crew-work` and `antigravity-terminal`.
 
 Changed in `src/main`: `crew.js`, `crew-terminals.js`, `db.js`, `link.js`, `main.js`, `monitor.js`, `notify.js`, `orchestration-schema.js`, `platform.js`, `preload.cjs`, `settings.js`, `tab-registry.js`, `terminal.js`. Changed elsewhere: the `buildspace` command in `src/cli`, `app.js`, `index.html`, `settings.js`, `styles.css` and `workspace-view.js` in `src/renderer`, `crew-view.js` and `session-labels.js` in `src/shared`, related tests, and the documents. Exact list: `git diff --stat 099ad6b..HEAD`.
 
@@ -89,16 +89,20 @@ Version 12 adds seven tables for team rules, objectives, tasks, requests, messag
 
 ## 12. Automated tests
 
-474 of 474 pass on Windows, up from 399. The AIs in them are stand-ins. An independent review of the first version found 22 problems, 6 of them serious. All are fixed, each with a test.
+484 of 484 pass on Windows, up from 399. The AIs in them are stand-ins. An independent review of the first version found 22 problems, 6 of them serious. All are fixed, each with a test.
 
 ## 13. Live tests
 
-Claude Code 2.1.355 and Codex 0.179.0, in throwaway projects, with the owner's OK. 30 of the allowed 85 replies were used.
+In throwaway projects, with the owner's OK. Tests 1 and 2: Claude Code 2.1.355 and Codex 0.179.0, 30 of the allowed 85 replies. Tests 3 and 4 added Antigravity 1.6.2, about 12 of the allowed 40 replies.
 
 1. **Tip calculator, Approval-based, 15 replies.** A refused plan, an approved one, a takeover and a restart in the middle. Result: a working program with 13 passing tests.
 2. **Weather notes, Autonomous, 15 replies, 21 minutes.** Page, server, database, tests and documentation. Codex built the server while Claude built the page. A second Codex agent combined, checked and corrected them. The finished app was then started and tested once more outside BuildSpace: it works, and its 49 tests pass.
+3. **Unit converter, Autonomous, Antigravity as the orchestrator, 7 replies, under 3 minutes.** It planned, had Codex write the calculation and then Claude Code the program, was woken by both results, read them and accepted them. The program works, and its 7 tests pass.
+4. **Word counter, Autonomous, Antigravity as an agent under Claude Code, 5 replies, 3 minutes.** It wrote the code and tests, opened a Codex subagent for the README, was woken by its result, checked and accepted it, and reported. The program works, and its 13 tests pass. This was also the first real subagent.
 
-Neither project's main branch was touched.
+No project's main branch was touched.
+
+**Seen in tests 3 and 4, and fixed:** Antigravity started its waiting command twice, which cost one unneeded reply. Three times it put several `buildspace` commands on one line, and each time that needed permission. "Always allow" was chosen there, so those three exact lines are now saved in the owner's own Antigravity settings. Apart from trusting its folder, no agent stopped for permission in either test.
 
 **What went less well in the second test**
 
@@ -111,19 +115,20 @@ Neither project's main branch was touched.
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
-| Orchestrator | Verified | Rehearsed | Tested |
-| Agent | Verified | Verified | Tested |
-| Opens a subagent | Tested | Rehearsed | Tested |
-| Hears news by itself | Verified | Verified | Not built yet. Its guide describes a way, see 17 |
-| Permission question shows on its row | Verified | Verified | Not verified |
-| Edits its own copy without asking | Verified | Verified | Its own settings decide |
-| Runs commands without asking | Only `buildspace` | Inside its sandbox | Its own settings decide |
-| Continues after a restart | Verified | Rehearsed | Tested |
+| Orchestrator | Verified | Rehearsed | Verified |
+| Agent | Verified | Verified | Verified |
+| Opens a subagent | Tested | Rehearsed | Verified |
+| Hears news by itself | Verified | Verified | Verified |
+| Permission question shows on its row | Verified | Verified | Rehearsed |
+| Edits its own copy without asking | Verified | Verified | Rehearsed |
+| Runs commands without asking | Only `buildspace` | Inside its sandbox | Only `buildspace` |
+| Continues after a restart | Verified | Rehearsed | Rehearsed |
 | Out of quota is recognized | Rehearsed | Rehearsed | Best guess |
 
 ## 15. Limits of the providers and subscriptions
 
-- Claude Code asks before most commands.
+- Claude Code and Antigravity ask before most commands, and once per folder whether you trust it. Every agent's copy is a new folder.
+- On a personal account Antigravity starts in its own auto mode unless told otherwise. BuildSpace starts it in the mode that asks.
 - BuildSpace can't see how much quota is left. It only notices when an AI says it ran out.
 - If extra usage is turned on at Claude, or Codex credits were bought, going past a plan's limit can use them. BuildSpace can't see or block that.
 - Codex asks once to trust three `buildspace` hooks, and again if an update changes them.
@@ -141,8 +146,8 @@ Neither project's main branch was touched.
 
 - **Partly built:** walking away for an hour, see 13. Agents that only read still get a copy of their own.
 - **Not shown:** when you switch a Claude Code terminal to auto mode, BuildSpace doesn't say so.
-- **Antigravity isn't equal yet.** It was left out of the live tests because the brief's scenario named Claude Code and Codex, and nobody was asked about adding it. BuildSpace can't wake it, and may not show its permission questions on its row. An earlier version of this report said its maker offers no way to wake it. That was wrong: its bundled guide describes `agentapi send-message`, which queues a message for a conversation. Whether BuildSpace can use that safely still has to be checked.
-- **Awaiting real use:** subagents, Codex as the orchestrator, Antigravity in any role, solving a clash between two real agents, and noticing changes that merge cleanly but break each other.
+- **Antigravity** now hears news by itself and shows its permission questions. An earlier version of this report said that wasn't possible, which was wrong. If its waiting command is stopped, it hears nothing until you write to it, and its row says so.
+- **Awaiting real use:** Codex as the orchestrator, Antigravity as a subagent, solving a clash between two real agents, and noticing changes that merge cleanly but break each other.
 - **Not looked at during the live tests:** the galaxy. Its lines and signals come from real relationships and messages, and are covered by tests.
 - **Mac:** written, never run on one.
 - **Kept for a later decision:** the old Team panel engine.
@@ -159,7 +164,7 @@ Checked in the real app without a team: several terminals, `claude` and `codex` 
 - [x] Follow-up work starts by itself, dependencies respected, code available where it's needed
 - [x] Tests, review and final report. Only you can merge
 - [x] Changes requested (seen in the first live test)
-- [ ] A real subagent: rehearsed only, the work didn't call for one
+- [x] A real subagent (seen in the fourth live test: Codex, under an Antigravity agent)
 - [ ] The galaxy during the run: not looked at
 - [ ] An hour without anyone there: it needed answers at least eight times
 
@@ -178,8 +183,7 @@ Checked in the real app without a team: several terminals, `claude` and `codex` 
 
 ## 20. Ready for Phase 8?
 
-**Not yet.** The parts Phase 8 needs are there and held up: rules, messages, tasks, recovery and your control over all of it. Three things should come first:
+**Not yet.** The parts Phase 8 needs are there and held up: rules, messages, tasks, recovery and your control over all of it. Two things should come first:
 
-1. **Bring Antigravity level with the other two**, and test it live as an agent and as the orchestrator.
-2. **Decide what Claude Code agents may do without asking.** An improvement loop that stops every few minutes isn't useful, and one that asks nothing isn't safe.
-3. **Use it on real work for a while**, including a clash between two agents and at least one subagent.
+1. **Decide what Claude Code agents may do without asking.** An improvement loop that stops every few minutes isn't useful, and one that asks nothing isn't safe.
+2. **Use it on real work for a while**, including a clash between two agents.

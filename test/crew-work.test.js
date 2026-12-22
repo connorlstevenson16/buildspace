@@ -235,7 +235,7 @@ test('Antigravity is woken by the end of its own waiting command', async t => {
   assert.match(await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' }), /Before you end your turn, start this in the background: buildspace wait/);
   x.see({ name: 'Orchestrator' }, { name: 'Data' });
   const first = await listen();
-  assert.match(await x.ask(m, 'wait', { pid: '2' }), /already waiting/); // a second one would only wake it for nothing
+  const spare = await listen('2'); assert.equal(spare(), null); // its end would only wake it for nothing
   assert.doesNotMatch(await x.ask(m, 'note', { task: 'Going well' }), /buildspace wait/); // no need to say it again
   await x.finish('Data'); await x.later(1_000);
   assert.equal(first(), null); // several reports together make one wake-up
@@ -245,6 +245,7 @@ test('Antigravity is woken by the end of its own waiting command', async t => {
   assert.equal(first(), null); // nor while the user types
   await x.later(20_000);
   assert.match(first(), /Data reports[\s\S]*That was your "buildspace wait"/);
+  assert.match(spare(), /came through your other/);
   assert.deepEqual([x.s.woken, x.view().stuck], [[], []]);
   // Its next turn shows that it arrived, so it isn't sent again.
   assert.equal(x.store.mail(x.project.id, 'lead', 'handed').length, 1);
@@ -253,10 +254,14 @@ test('Antigravity is woken by the end of its own waiting command', async t => {
   await x.later(90_000);
   assert.doesNotMatch(await x.ask(m, 'updates'), /Data reports/);
   // The waiting command was stopped without a word: that is noticed and shown, and nothing is lost.
-  const second = await listen('3'); x.s.dead.add(3);
+  const second = await listen('3'), third = await listen('4'); x.s.dead.add(3).add(4);
   await x.ask(m, 'revise', { name: 'Data', task: 'More' }); await x.finish('Data'); await x.later(20_000);
-  assert.deepEqual([second(), x.view().stuck], [null, [m.id]]);
+  assert.deepEqual([second(), third(), x.view().stuck], [null, null, [m.id]]);
   assert.match(await x.ask(m, 'updates'), /Data reports/);
+  // Only the first was stopped: the other one takes over.
+  await listen('5'); const last = await listen('6'); x.s.dead.add(5);
+  await x.ask(m, 'revise', { name: 'Data', task: 'Again' }); await x.finish('Data'); await x.later(90_000);
+  assert.match(last(), /Data reports/);
 });
 
 test('news joins what the user writes to Antigravity, also in Manual', async t => {

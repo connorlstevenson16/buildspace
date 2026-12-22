@@ -280,16 +280,17 @@ Checked offline with the real programs, a fake key and a stand-in server (SPIKE.
 
 Steps 7.5.1 to 7.5.9 are built. The owner allowed the live scenarios (7.5.10) on 2026-12-22. Results are in FINAL-TESTS.md.
 
-- **Tests**: 474 of 474 on Windows, up from 399. The AIs in them are stand-ins.
+- **Tests**: 484 of 484 on Windows, up from 399. The AIs in them are stand-ins.
 - **Rehearsals**: whole objectives in the real app with the real Claude Code and Codex programs, talking to a local stand-in server instead of an account. The list is in FINAL-TESTS.md. They prove the plumbing, not how well real AIs plan or code.
 - **Independent review** of the first version: 22 findings, 6 of them serious, among them running a command through a crafted message, accepting work that wasn't tested, and one AI's text passing for the user's decision. All are fixed, each with a test.
 - **Found by rehearsing**: Codex refuses `--add-dir` when continuing a conversation, so agents stayed silent after a restart. A question could close itself. The orchestrator could answer an agent that was waiting for the user's permission. An agent that was just starting when the user pressed Stop was still told to begin. A half-written plan was forgotten after a restart. All fixed.
 - **Found with real AIs**: the orchestrator couldn't add to a task that hadn't started, an agent that had finished its turn was described as waiting for the user, quitting without the window's close button could hang, and Claude Code agents asked permission for shell commands they didn't need. The first three are fixed. Agents are now told what doesn't need a question; no permission was loosened. In the second live run that advice wasn't enough: see the limits below.
+- **Antigravity as an equal**: the owner asked why it was left out. It now wakes by itself, shows its permission questions, starts in the mode that asks, and edits only its own copy without asking. Rehearsed offline with its real program, including a restart, then tested live as the orchestrator and as an agent.
 - **Database**: version 12 adds `crew_rules`, `crew_goals`, `crew_tasks`, `crew_asks`, `crew_mail`, `crew_control` and `crew_log`. Existing data isn't changed.
 
 ### Limits that remain
 
-- Antigravity can't be woken when idle, and hasn't been rehearsed with its real program.
+- Antigravity hears nothing while its waiting command isn't running. Its row says so.
 - **Walking away for an hour only works as long as no Claude Code agent needs a shell command.** It asks before most of them, and waits. `buildspace check` runs the saved test commands without asking, but in the live run the agent also wanted its own scripts and a browser. Codex asks far less, because it has its own sandbox. Whether the user may allow more for Claude Code agents, per project, is the owner's decision. The rule against starting sessions in `auto` stands until then.
 - A user can switch a Claude Code terminal to its auto mode, also while answering a question. BuildSpace doesn't show that. A reopened conversation starts in manual mode again.
 - On Windows, Codex passes `buildspace` text through cmd.exe, so `%NAME%`, inner double quotes and a lone `&` in it can arrive changed.

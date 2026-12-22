@@ -180,5 +180,8 @@ With real AIs, on Windows, authorized by the owner on 2026-12-22. Claude Code 2.
 - [x] **C** Took control of the Codex agent and gave it an extra task. The orchestrator said it couldn't send it anything meanwhile. After the return it read the new version, asked for the outstanding change, checked it and accepted it.
 - [x] **D** BuildSpace ended without closing properly while an agent was starting. After reopening it was paused with nothing running. **Resume** went on, nothing was done twice, and the objective finished with 13 passing tests. The main branch was untouched.
 - [x] **E** In the real app with stand-ins, no quota: three terminals, `claude` and `codex` typed by hand and both recognized, a second project with its own terminal, back to the first with everything still running, a file edited and saved by itself, its Git change shown, and an independent agent in its own copy. No orchestrator, mode Manual, and nothing started by itself.
-- [ ] Antigravity as an agent and as the orchestrator. It can't be woken.
+- [x] **Antigravity** 1.6.2 as the orchestrator of a Codex and a Claude Code agent (unit converter, 7 AI replies, under 3 minutes), and as an agent under Claude Code with a Codex subagent (word counter, 5 replies, 3 minutes). It was woken by every result without anything being typed. Both programs were run afterwards and their 7 and 13 tests pass. Main branches untouched. Authorized by the owner, up to 40 replies.
+  - [ ] Its permission question on its row, and continuing after a restart, were only seen with stand-in replies.
+  - [ ] Antigravity as a subagent.
+  - The projects were in the Temp folder, where Antigravity never asks before writing files. That it asks outside its copy was checked elsewhere, offline.
 - [ ] Everything above on a real Mac.

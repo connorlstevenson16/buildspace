@@ -11,7 +11,9 @@ import { scriptCommand } from '../../platform.js';
 // through. Curly quotes count as quotes in PowerShell, so they are out too. Anything else asks.
 const WORD = '(--[a-z]+|[\\p{L}\\p{N}._/\\\\,:-]+)';
 const TEXT = '"[\\p{L}\\p{N} .,:;_/\\\\\'?!+=@#()\\[\\]{}*~-]*"';
-export const COMMAND = 'buildspace [a-z-]+( (' + WORD + '|' + TEXT + '))*';
+const ONE = 'buildspace [a-z-]+( (' + WORD + '|' + TEXT + '))*';
+// Several on one line are fine when each of them is.
+export const COMMAND = ONE + '( ?(;|&&) ?' + ONE + ')*';
 // Folders in a copy that decide what runs or what counts as saved. Writing there always asks.
 const GUARDED = ['.git', '.agents', '.agent', '_agents', '_agent', '.gemini'];
 

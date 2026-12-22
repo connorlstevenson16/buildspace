@@ -237,7 +237,8 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
 - **Antigravity** 1.6.2, `--settings <file>`: counts for that launch and isn't saved. The user's own deny rules still apply.
   - Left out, `agentMode` is **auto** on a personal account ("edits & safe commands auto-approved"). `"agentMode": ""` with `"toolPermission": "request-review"` asks. Seen on a real account without sending anything.
   - `write_file(.)` allows the working folder and below, not `../`. An `ask` rule for `.agents` also catches `.Agents`. Files in the system's Temp folder never ask, so test outside it.
-  - `command(regex:…)` has to match the whole command. `;`, `(…)`, `$(…)` and a second line behind a `buildspace` command all asked.
+  - `command(regex:…)` has to match the whole command. `;`, `(…)`, `$(…)` and a second line behind a `buildspace` command all asked. Since then several plain `buildspace` commands joined with `;` or `&&` are allowed, and `buildspace team; whoami` still asks.
+  - "Always allow" saves that exact line in the user's own settings.
   - `title` runs a command with the state as JSON on its input, up to three times a second during an answer. `tool_confirmation_pending` is true exactly while a permission question shows.
   - Trust counts for one exact folder, so each new copy asks once.
   - It updates itself in the background. `AGY_CLI_DISABLE_AUTO_UPDATE=true` stops that in tests.
