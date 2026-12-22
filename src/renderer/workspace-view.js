@@ -1,41 +1,22 @@
 import { showModal } from './modal.js';
 
-export function createWorkspaceView({ h, openTerminal, showFiles }) {
+// Reviewing one copy of the project: what changed, then merge or discard.
+export function createWorkspaceView({ h, askToSolve }) {
   const api = window.buddy;
-  const opened = new Set(); // projects whose agents' copies are unfolded
   const note = (title, body) => showModal({ icon: 'i', title, body, actions: [{ label: 'OK' }] });
-
-  async function create(project) {
-    const name = h('input', { class: 'workspace-input', maxlength: 60, placeholder: 'e.g. Keyboard shortcuts', 'aria-label': 'Workspace name' });
-    const result = showModal({
-      icon: '⑂', title: 'New workspace',
-      body: [
-        'Create a Git branch and a separate folder next to ' + project.name + '. It starts at the current commit. Unsaved and uncommitted changes stay here.',
-        h('label', { class: 'workspace-field' }, 'Workspace name', name),
-        'A terminal opens in the new folder. Run Claude Code, Codex, Antigravity or any other CLI there.',
-      ],
-      actions: [
-        { label: 'Cancel' },
-        { label: 'Create & open', kind: 'primary-sm', busyLabel: 'Creating…', run: () => api.createWorkspace(project.id, name.value) },
-      ],
-    });
-    name.focus();
-    const created = await result;
-    if (created?.workspace) await openTerminal(project.id, created.workspace);
-  }
 
   async function discard(p, w, report) {
     await showModal({
       icon: '×', color: '#f87171', title: 'Discard “' + w.name + '”?',
       body: [
-        'This deletes the workspace folder, its branch and all changes in this copy, including uncommitted and ignored files. This cannot be undone.',
+        'This deletes this copy’s folder, its branch and everything changed in it, including uncommitted and ignored files. This cannot be undone.' + (report.closes ? ' It also closes ' + report.closes + '’s terminal.' : ''),
         h('code', {}, w.root), h('p', {}, w.branch),
       ],
       typeToConfirm: w.name,
       actions: [
         { label: 'Cancel' },
-        { label: 'Discard workspace', kind: 'danger', needsTyped: true, busyLabel: 'Discarding…',
-          run: typed => api.finishWorkspace(p.id, w.id, { action: 'discard', typed, version: report.version }) },
+        { label: 'Discard copy', kind: 'danger', needsTyped: true, busyLabel: 'Discarding…',
+          run: typed => api.finishWorkspace(p.id, w.id, { action: 'discard', typed, version: report.version, closeAgent: !!report.closes }) },
       ],
     });
   }
@@ -49,21 +30,29 @@ export function createWorkspaceView({ h, openTerminal, showFiles }) {
     button.textContent = original;
     if (!document.getElementById('modal').hidden) return;
     if (!report.ok) return note('Could not review “' + w.name + '”', report.error);
-    const { files, preview, busy, blocked, ignored, uncommitted, tests } = report;
+    const { files, preview, blocked, ignored, uncommitted, tests, clash, alsoIn, agent, closes, base } = report;
+    const busy = closes ? null : agent && !agent.quiet ? agent.name + ' is still working or waiting for an answer. Review again when it’s done.' : report.busy;
     const tested = tests && (tests.stale ? 'Edited since it was last tested.' :
       { passed: 'Your tests passed on exactly this result.', failed: 'Your tests failed on this result.', error: 'Your tests could not finish on this result.' }[tests.status]);
-    const actions = [{ label: 'Keep workspace', initialFocus: true }];
+    const actions = [{ label: 'Keep for now', initialFocus: true }];
     if (!busy) actions.push({ label: 'Discard…', value: 'discard' });
-    if (!busy && !blocked) actions.push({
-      label: (uncommitted.length ? 'Commit & merge into ' : 'Merge into ') + report.base,
-      kind: 'primary-sm', busyLabel: 'Merging…',
-      run: () => api.finishWorkspace(p.id, w.id, { action: 'merge', version: report.version }),
+    if (clash && agent?.quiet) actions.push({ label: 'Ask ' + agent.name + ' to solve it', kind: 'primary-sm', value: 'solve' });
+    if (!busy && !blocked && !clash) actions.push({
+      label: !files.length ? 'Remove empty copy' : (closes ? 'Close ' + closes + ' and merge into ' : uncommitted.length ? 'Commit & merge into ' : 'Merge into ') + base,
+      kind: 'primary-sm', busyLabel: files.length ? 'Merging…' : 'Removing…',
+      run: () => api.finishWorkspace(p.id, w.id, { action: 'merge', version: report.version, closeAgent: !!closes }),
     });
+    const list = names => names.slice(0, 5).join(', ') + (names.length > 5 ? ' and ' + (names.length - 5) + ' more' : '');
+    const removed = w.team || w.ai ? 'A successful merge removes this copy and its branch' + (ignored.length ? ', together with its ignored files: ' + list(ignored) : '') + '.' :
+      ignored.length ? 'Ignored files are excluded. The copy will stay on disk after merging.' : 'A successful merge removes this copy and its branch.';
     const choice = await showModal({
       wide: true, title: 'Review “' + w.name + '”',
       body: [
-        h('p', { class: 'workspace-branch' }, w.branch, '  →  ', report.base),
-        files.length ? files.length + (files.length === 1 ? ' changed file' : ' changed files') : 'No file changes.',
+        h('p', { class: 'workspace-branch' }, w.branch, '  →  ', base),
+        clash && h('p', { class: 'clash-note' }, 'This clashes with ' + base + ' in ' + list(clash) + '. ' + base + ' is unchanged. ' +
+          (agent ? agent.name + ' can bring ' + base + ' into its copy and solve it there. Then review it again.' : 'Open its agent from the sidebar and ask it to bring in ' + base + ' and solve it. Then review it again.')),
+        alsoIn.map(o => h('p', {}, (o.name ?? 'Another copy') + ' changed the same lines in ' + list(o.files) + '. Whichever is merged second has to solve that.')),
+        files.length ? files.length + (files.length === 1 ? ' changed file' : ' changed files') : 'Nothing changed in this copy.',
         w.team && files.length && (tested || 'Not tested.'),
         tests?.output && h('details', {}, h('summary', {}, 'Test output'), h('pre', { class: 'workspace-diff' }, tests.output)),
         files.length && h('ul', { class: 'files' }, files.map(f =>
@@ -71,33 +60,15 @@ export function createWorkspaceView({ h, openTerminal, showFiles }) {
         preview && h('pre', { class: 'workspace-diff' }, preview.split('\n').map(line =>
           h('span', { class: line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : '' }, line + '\n'))),
         preview.length >= 64000 && 'Preview shortened. Check the full changes in Files before merging.',
-        busy || blocked || (uncommitted.length ? 'Merge commits all listed local edits on the workspace branch first.' : ''),
-        w.team ? 'A successful merge removes this workspace and its branch' + (ignored.length ? ', together with its ignored files: ' + ignored.slice(0, 5).join(', ') + (ignored.length > 5 ? ' and ' + (ignored.length - 5) + ' more' : '') : '') + '.' :
-          ignored.length ? 'Ignored files are excluded. The workspace will stay on disk after merging.' : 'A successful merge removes this workspace and its branch.',
-      ],
+        !clash && (busy || blocked || (uncommitted.length ? 'Merging first commits all listed edits on this copy’s branch.' : '')),
+        !clash && files.length && (closes ? closes + '’s terminal closes first. ' : '') + removed,
+      ].flat(),
       actions,
     });
     if (choice === 'discard') return discard(p, w, report);
-    if (choice?.ok) await note('Merged into ' + report.base, choice.cleanupError || 'The workspace and its branch were removed.');
+    if (choice === 'solve') return askToSolve(p.id, w.id);
+    if (choice?.ok) await note(files.length ? 'Merged into ' + base : 'Copy removed', choice.cleanupError || (files.length ? 'The copy and its branch were removed.' : 'It had no changes in it.'));
   }
 
-  function section(project) {
-    const all = project.workspaces ?? [];
-    const workspaces = all.filter(w => w.team !== 'agent'), agents = all.filter(w => w.team === 'agent');
-    const line = w => h('div', { class: 'workspace-row' },
-      h('div', { class: 'workspace-title', title: w.root }, w.name),
-      h('div', { class: 'workspace-base', title: w.branch }, 'From ' + w.base),
-      h('div', { class: 'workspace-tools' },
-        h('button', { title: 'New terminal in ' + w.name, onclick: () => openTerminal(project.id, w) }, 'Terminal'),
-        h('button', { title: 'Browse ' + w.name, onclick: () => showFiles(project.id, w.id) }, 'Files'),
-        h('button', { title: 'Review changes in ' + w.name, onclick: e => review(project, w, e.currentTarget) }, 'Review')));
-    return h('div', { class: 'workspaces', onclick: e => e.stopPropagation(), onkeydown: e => e.stopPropagation() },
-      h('div', { class: 'workspace-head' }, 'Workspaces',
-        h('button', { class: 'link', title: 'Create an isolated Git workspace', onclick: () => create(project) }, '＋ New workspace')),
-      workspaces.map(line),
-      agents.length > 0 && h('details', { class: 'workspace-agents', open: opened.has(project.id) || undefined,
-        ontoggle: e => opened[e.currentTarget.open ? 'add' : 'delete'](project.id) },
-      h('summary', {}, 'Agents’ copies (' + agents.length + ')'), agents.map(line)));
-  }
-  return { section, review };
+  return { review };
 }

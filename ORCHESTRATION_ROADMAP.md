@@ -188,3 +188,11 @@ Built (steps 1 to 3). `src/cli/` is the `buildspace` command, `src/main/link.js`
 Next (step 4). Deliver updates by each AI's own hook when the user sends a message, so the orchestrator doesn't have to run `buildspace updates`. Claude Code and Codex document this. Codex asks the user to trust the hook once. Antigravity documents a similar step, but its hook file must not end up in the user's repositories.
 
 Not proven yet: real AIs using the command, real trust questions in agents' copies, and everything on a Mac. Decide later whether to remove the earlier engine.
+
+### Own copies, clashes and the orchestrator's watch • 2026-12-21
+
+After trying the terminals, the owner asked for every agent to branch off by default, a clear difference between an agent and a terminal, and a way to handle two agents changing the same lines. They made watching for clashes and hidden breakage the orchestrator's job.
+
+`src/main/clash.js` compares the copies when someone finishes a turn, a copy comes or goes, every minute during work and every three minutes otherwise. `buildspace changes` gives the orchestrator the overview, and each agent's actual changes. SQLite version 10 lets an agent exist without an orchestrator. The Workspaces list is gone: each agent's row has its state and **Review**.
+
+Limits. A clean test-merge says nothing about whether the code works together. That depends on the orchestrator reading the changes, or on an agent testing them together. Not yet tried with real AIs or on a large project.

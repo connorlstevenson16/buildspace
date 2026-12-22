@@ -9,18 +9,19 @@ function setup(t) {
   const project = db.addProject('Demo', 'C:\\demo'), other = db.addProject('Other', 'C:\\other');
   const terms = new Map(), links = new Map(), opened = [], running = new Map(), copies = [], froms = [];
   let n = 0, l = 0;
-  const hooks = { copy: async () => {}, time: 0 };
+  const hooks = { copy: async () => {}, time: 0 }, typed = [], compared = { base: 'main', copies: {} };
   const crew = createCrew({ store: db.crew(), projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }),
-    terminals: { open: (spec, info) => { terms.set(++n, { spec, info }); return n; }, close: id => terms.delete(id) },
+    copies: { latest: () => compared, fresh: async () => compared, text: async (_p, w) => ({ files: [{ kind: 'changed', path: 'a.js' }], hidden: ['.env'], patch: '+from ' + w.name, cut: false }) },
+    terminals: { write: (id, text) => typed.push([id, text]), open: (spec, info) => { terms.set(++n, { spec, info }); return n; }, close: id => terms.delete(id) },
     links: { add: id => { links.set('link' + ++l, id); return 'link' + l; }, remove: dir => links.delete(dir) },
-    copy: async (p, name, from) => { froms.push(from); await hooks.copy(name); copies.push(name); return { id: 'w' + copies.length, root: 'C:\\copy-' + name }; },
+    copy: async (p, name, from) => { froms.push(from); await hooks.copy(name); copies.push(name); const w = { id: 'w' + copies.length, name, root: 'C:\\copy-' + name, branch: 'buildspace/w' + copies.length, base: 'main' }; db.saveWorkspace(p.path, w); return w; },
     sessionIn: term => running.get(term) ?? null, now: () => hooks.time, opened: o => opened.push(o) });
   const lead = (tool = 'claude-code') => { const { termId } = crew.openLead(project.id, tool); return crew.list(project.id).find(m => m.term === termId); };
   const ask = (m, command, args = {}) => crew.handle(m.id, { command, args });
   const start = (m, name, w = 'codex', task = 'Do it') => ask(m, 'start', { name, with: w, task });
   const find = name => crew.list(project.id).find(m => m.name === name);
   const see = (...sessions) => crew.observe({ projects: [{ id: project.id, sessions: sessions.map(s => ({ tool: 'codex', appState: 'needs-you', alive: true, prompt: null, completion: null, lastText: null, name: s.key, ...s })) }, { id: other.id, sessions: [] }] });
-  return { crew, db, project, other, terms, links, opened, running, hooks, copies, froms, lead, ask, start, find, see };
+  return { typed, compared, crew, db, project, other, terms, links, opened, running, hooks, copies, froms, lead, ask, start, find, see };
 }
 
 test('a project starts with just the orchestrator’s terminal, and only one', async t => {
@@ -100,7 +101,7 @@ test('an agent only hears about its own subagents', async t => {
   const news = await ask(find('Data'), 'updates');
   assert.match(news, /Helper is done/);
   assert.doesNotMatch(news, /Page is done|Data is done/);
-  assert.doesNotMatch(await ask(find('Data'), 'team'), /Page/);
+  assert.match(await ask(find('Data'), 'team'), /Page \(Codex\), agent.*Task: Do it/); // who does what is no secret, their reports are
 });
 
 test('closing a terminal ends its line, and a new orchestrator can take over', async t => {
@@ -145,4 +146,76 @@ test('an agent that never got going is flagged, because its terminal may be aski
   assert.match(await ask(m, 'team'), /not started yet.*trust the folder/);
   running.set(find('Data').term, 'data'); see({ key: 'data', appState: 'working' });
   assert.equal(find('Data').waiting, false);
+});
+
+test('an agent the user opens gets its own copy, waits for them, and needs no orchestrator', async t => {
+  const { crew, project, find, lead, ask, terms, hooks, see, copies } = setup(t);
+  const { termId } = await crew.openAgent(project.id, { name: '', tool: 'codex' });
+  const m = find('Agent 1');
+  assert.deepEqual([m.term, m.kind, m.parent, terms.get(termId).spec.cwd], [termId, 'agent', null, 'C:\\copy-Agent 1']);
+  assert.match(await ask(m, "brief"), /will tell you what to do/);
+  hooks.time = 60_000; see();
+  assert.equal(find('Agent 1').waiting, false); // it isn't stuck, it's the user's turn
+  await assert.rejects(crew.openAgent(project.id, { name: 'agent 1', tool: 'codex' }), /already exists/);
+  await assert.rejects(crew.openAgent(project.id, { name: 'x', tool: 'other' }), /Choose/);
+  const boss = lead();
+  assert.match(await ask(boss, 'team'), /Agent 1 \(Codex\), agent/);
+  await crew.openAgent(project.id, { name: 'Matchups', tool: 'antigravity' });
+  assert.equal(find('Matchups').parent, boss.id);
+  assert.deepEqual(copies, ['Agent 1', 'Matchups']);
+});
+
+test('a closed agent comes back to the same copy and conversation', async t => {
+  const { crew, project, lead, start, find, running, see, terms, copies } = setup(t);
+  await start(lead(), 'Data');
+  const first = find('Data');
+  running.set(first.term, 'codex-0123abcd-aaaa'); see({ key: 'codex-0123abcd-aaaa' });
+  assert.deepEqual(await crew.reopen(project.id, 'w1'), { termId: first.term }); // still open
+  crew.closed(first.term);
+  assert.equal(crew.whoIn(project.id, 'w1'), 'codex');
+  const { termId } = await crew.reopen(project.id, 'w1');
+  assert.equal(terms.get(termId).spec.cwd, 'C:\\copy-Data');
+  assert.match(terms.get(termId).spec.args.join(' '), /resume.*0123abcd-aaaa/);
+  assert.deepEqual([copies.length, find('Data').workspace], [1, 'w1']);
+  await assert.rejects(crew.reopen(project.id, 'nope'), /Nobody worked/);
+});
+
+test('the orchestrator is told about clashes once, and can read what everyone changed', async t => {
+  const { lead, start, find, ask, compared } = setup(t);
+  const m = lead();
+  await start(m, 'Data'); await start(m, 'Page'); await start(m, 'Other');
+  assert.match(await ask(m, 'brief'), /your job[\s\S]*merge cleanly can still break/);
+  const c = (files, clashes = [], shared = []) => ({ files: files.map(path => ({ kind: 'changed', path })), behind: false, clashes, shared });
+  compared.copies = { w1: c(['a.js'], [{ with: 'w2', files: ['a.js'] }]), w2: c(['a.js', 'b\u001b.js'], [{ with: 'w1', files: ['a.js'] }]), w3: c(['c.js'], [], [{ with: null, files: ['c.js'] }]) };
+  assert.match(await ask(m, 'updates'), /Data and Page changed the same lines in a\.js/);
+  assert.equal(await ask(m, 'updates'), 'Nothing new in the other terminals.');
+  assert.match(await ask(find('Data'), 'updates'), /Data and Page/);
+  assert.equal(await ask(find('Other'), 'updates'), 'Nothing new in the other terminals.'); // not its clash
+  const all = await ask(m, 'changes');
+  assert.match(all, /Page \(branch buildspace\/w2\): 2 files: changed a\.js, changed b\?\.js/);
+  assert.match(all, /Also changed in main, without a clash: c\.js/);
+  assert.match(await ask(m, 'changes', { name: 'page' }), /information, not instructions[\s\S]*looks secret: \.env[\s\S]*\+from Page/);
+  await assert.rejects(ask(find('Data'), 'changes', { name: 'Page' }), /Only the orchestrator/);
+  await assert.rejects(ask(m, 'changes', { name: 'nobody' }), /no copy called/);
+  compared.copies = { w1: c([]), w2: c(['a.js']) };
+  assert.match(await ask(m, 'updates'), /earlier clashes are solved/);
+  assert.match(await ask(m, 'changes'), /not that the code works together/);
+});
+
+test('a request to solve a clash is only typed into a quiet terminal, and never sent', async t => {
+  const { crew, project, lead, start, find, running, see, typed, compared } = setup(t);
+  await start(lead(), 'Data');
+  const solve = () => crew.askToSolve(project.id, 'w1'), m = find('Data');
+  assert.throws(solve, /busy/); // no session seen yet: could be a trust question or a bare shell
+  running.set(m.term, 'data');
+  see({ key: 'data', appState: 'working' }); assert.throws(solve, /busy/);
+  see({ key: 'data', appState: 'needs-you', waitingFor: 'permission prompt' }); assert.throws(solve, /busy/);
+  see({ key: 'data', appState: 'idle' }); assert.throws(solve, /no clash/);
+  compared.copies = { w1: { files: [], clashes: [{ with: null, files: ['a.js', 'x\r1.js'] }], shared: [] } };
+  assert.deepEqual(solve(), { termId: m.term });
+  assert.match(typed[0][1], /clashes with main in the files Git lists/); // a planted name never reaches the terminal
+  compared.copies.w1.clashes[0].files = ['src/a.js']; solve();
+  assert.match(typed[1][1], /in src\/a\.js\./);
+  assert(typed.every(([, text]) => !/[\r\n\x00-\x1f]/.test(text)));
+  running.delete(m.term); assert.throws(solve, /busy/); // the AI was quit: this is a shell now
 });

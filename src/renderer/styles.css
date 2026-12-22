@@ -148,6 +148,19 @@ button.link:hover { background: #ff4d6d14; }
 .agent-row:not(:hover):not(:focus-within) .agent-name { grid-column: 2 / 4; }
 .agent-row:not(:hover):not(:focus-within) .agent-tools { position: absolute; right: 8px; top: 7px; }
 .agent-row .agent-sum { grid-column: 2 / 4; }
+/* Where it works: the main folder, or a copy with its own branch. */
+.copy-line { grid-column: 2 / 4; display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.copy-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.copy-line.clash .copy-text, .clash-note, .term-shared { color: #fbbf24; }
+.copy-line.clash { flex-wrap: wrap; }
+.copy-line.clash .copy-text { flex: 1 0 100%; }
+.copy-btn { flex: none; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--text); background: #ffffff12; }
+.copy-btn:hover { background: #ffffff24; }
+.closed-row .agent-name { color: var(--text-2); }
+.new-rows { display: flex; align-items: center; gap: 4px; }
+.new-row.small { flex: none; width: auto; font-size: 12px; color: var(--text-2); }
+.term-shared { font-size: 12.5px; margin-top: 2px; display: block; }
+.term-shared[hidden] { display: none; }
 .agent-tools { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
 .agent-row:hover .agent-tools, .agent-row:focus-within .agent-tools { opacity: 1; }
 .agent-tool {
@@ -684,20 +697,9 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .ft-row.ft-switch:hover .ft-go { color: var(--accent); }
 
 /* Project workspaces */
-.workspaces { margin-top: 14px; padding: 10px 0 2px; border-top: 1px solid var(--line); cursor: default; }
-.workspace-head, .workspace-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.workspace-head { justify-content: space-between; color: var(--text-2); font-size: 12px; font-weight: 600; }
-.workspace-row { margin-top: 9px; padding: 9px; border-radius: 10px; background: #ffffff08; }
-.workspace-title, .workspace-base { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.workspace-title { font-size: 13px; font-weight: 600; }
-.workspace-base { color: var(--text-2); font-size: 12px; margin: 3px 0 7px; }
-.workspace-tools button { color: var(--text); padding: 5px 7px; font-size: 12px; background: #ffffff0a; border-radius: 6px; }
-.workspace-tools button:hover { background: #ffffff1c; }
 .workspace-field { display: grid; gap: 6px; margin: 16px 0; }
 .workspace-input { padding: 10px; border-radius: 9px; color: var(--text); background: var(--bg); border: 1px solid var(--line); }
 .workspace-branch { font-family: monospace; overflow-wrap: anywhere; }
 .workspace-diff { max-height: 30vh; overflow: auto; padding: 12px; border-radius: 10px; background: var(--bg); font: 12px/1.55 Consolas, monospace; }
 .workspace-diff .added { color: #86efac; }
 .workspace-diff .removed { color: #fda4af; }
-.workspace-agents { margin-top: 10px; }
-.workspace-agents summary { color: var(--text-2); font-size: 12px; cursor: pointer; }

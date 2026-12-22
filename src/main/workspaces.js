@@ -217,15 +217,15 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
   try {
     await verifyWorkspace(project, w);
     if (await head(w.root) !== tip) throw new Error('The workspace branch changed.');
-    // The confirm card says a team workspace goes together with its ignored files.
-    if (!discard && !w.team && (await run(w.root, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'])).trim()) {
+    // The review lists the ignored files that go together with an agent's copy.
+    if (!discard && !w.team && !w.ai && (await run(w.root, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'])).trim()) {
       throw new Error('Ignored files remain. The workspace was kept.');
     }
     if (!discard) {
       await checkBusy();
       await run(project.path, ['merge-base', '--is-ancestor', tip, 'HEAD']);
     }
-    await removeTree(project, w, discard || !!w.team);
+    await removeTree(project, w, discard || !!w.team || !!w.ai);
     db.forgetWorkspace(project.path, w.id);
     await run(project.path, ['update-ref', '-d', 'refs/heads/' + w.branch, tip]);
     if (w.team) await forgetBookmarks(project, w, discard ? null : 'HEAD');

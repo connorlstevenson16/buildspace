@@ -117,3 +117,14 @@ Replaces the Team panel. Checked on Windows with scratch data and stand-in AIs: 
 - [ ] Close BuildSpace, reopen it and continue the last orchestrator conversation.
 - [ ] Review and merge an agent's copy.
 - [ ] All of it on a real Mac.
+
+### Own copies and clashes (2026-12-21)
+
+Checked in the app on Windows with a stand-in Claude: New agent, both clash labels, merging one agent with one click, the other's merge being blocked, **Solve** typing its request without sending it, closed agents, and the warning for two AIs in the main folder. Still to check with real AIs:
+
+- [ ] **New agent** with each of the three AIs. It waits for you, and the orchestrator hears about it.
+- [ ] Two agents change the same line. Both rows show it, and the orchestrator brings it up.
+- [ ] Merge one, use **Solve** on the other, press Enter. It brings in your branch, solves the clash and runs the tests. Try it with Codex and Antigravity too.
+- [ ] One agent renames something another uses. The orchestrator notices from `buildspace changes`.
+- [ ] Close an agent, click its row and carry on in the same conversation.
+- [ ] A large project: comparing copies stays quick and quiet.

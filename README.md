@@ -111,17 +111,30 @@ Safety rules for these features:
 - **Never auto-approves.** The app always uses Claude Code's manual permission mode and never answers permission prompts for you: you review those in the terminal.
 - **Your Claude login, not API billing.** Sessions started from the app never get `ANTHROPIC_API_KEY`, so they use your Claude Code login rather than pay-per-use API credit.
 
-## Working in isolation
+## Agents and terminals
 
-Choose **New workspace** under **Workspaces** in a Git project. Give it a name and BuildSpace opens a terminal in a separate Git worktree beside the project folder. The copy starts at the current branch’s last commit. Uncommitted changes in the project stay there. Type `claude`, `codex` or any shell command yourself.
+| | Where it works | Use it for |
+|---|---|---|
+| **New agent** | Its own copy of the project, on its own Git branch | Any AI that changes code |
+| **New terminal** | The main project folder | Running your app, quick commands |
+| **Orchestrator** | The main project folder | Planning, and code when that makes sense |
 
-- **Terminal** opens a shell in that copy. Closing a tab leaves the workspace available for later.
-- **Files** opens the copy for editing and shows changes from the workspace branch and local edits.
-- **Review** shows changed paths, a limited preview and the original target branch. Finish active sessions, close workspace terminals and save editor changes first. Keep the project folder clean and on the original branch.
+An agent can't overwrite anyone else's work, because nobody else is in its copy. The copy starts from your last commit, so unsaved changes, installed packages and ignored files like `.env` aren't in it. If you start an AI in an ordinary terminal while another one is working in the main folder, BuildSpace warns you.
 
-Confirming a merge commits listed local edits on the workspace branch before merging. If Git reports conflicts, BuildSpace aborts the merge and keeps the workspace for you to resolve them. After a successful merge it removes the worktree and its generated `buildspace/…` branch when safe. Ignored files stay out of the commit and keep the workspace on disk.
+Each agent's row shows how many files it changed. **Review** shows the changes and merges them into your branch. If the agent is finished, one click closes its terminal, commits what's left, merges and removes the copy with its branch. Files your `.gitignore` matches aren't merged, and the review lists any that go away with the copy. Keep the main folder committed, or merging waits. Closed agents stay in the list until you merge or discard their copy. Click one to carry on where it left off.
 
-**Discard** requires typing the workspace name. It removes the copy, including ignored files and uncommitted edits, and deletes its branch. Use **Keep workspace** to leave everything in place.
+**Discard** asks you to type the name, then deletes the copy with everything in it.
+
+### When two agents change the same lines
+
+Git combines changes to different parts of a file by itself. For the rest:
+
+1. BuildSpace test-merges the copies in the background, including unsaved work, without touching any of them. A clash shows on the agents' rows, and the orchestrator is told.
+2. Merge the one you want first.
+3. The other agent's row now shows **Solve**. It puts a request in that agent's terminal: bring your branch into its copy, solve the clash there, run the tests. You press Enter to send it.
+4. Review it again and merge.
+
+Changes can fit together line by line and still break each other, such as when one agent renames something another still uses. Watching for that is the orchestrator's job. It can read every agent's changes and suggest an agent to test them together. It can still miss things, so try your project before you ship it.
 
 ## Finding a session
 
@@ -183,9 +196,11 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 3. When splitting the work would help, it suggests agents and asks you first. Say yes, and allow the `buildspace start` command when its AI asks. Each agent opens in its own terminal with its own copy of the project, and starts on its task.
 4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it or talk to it. **Check its terminal** means it hasn't started yet, usually because its AI is asking whether to trust the new folder.
 5. You don't have to report back. Before it answers you, the orchestrator reads what the others finished, including AI sessions you started yourself in this project.
-6. When an agent is done, close its terminal and choose **Review** on its copy under **Workspaces** to see the changes and merge them. Your own branch changes only when you merge.
+6. When an agent is done, choose **Review** on its row to see the changes and merge them. Your own branch changes only when you merge.
 
-Agents can open subagents the same way. Closing BuildSpace ends these terminals. Next time, **Start orchestrator** offers to continue the last conversation, and agents' conversations are in **Session history**.
+You can also open one yourself with **New agent**. It waits for you to say what to do, and the orchestrator hears about its work like any other.
+
+Agents can open subagents the same way. Closing BuildSpace ends these terminals. Next time, **Start orchestrator** offers to continue the last conversation, and clicking a closed agent does the same.
 
 **Good to know**
 

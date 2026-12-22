@@ -8,13 +8,14 @@ import path from 'node:path';
 const HELP = `buildspace brief                      who you are here and what to do
 buildspace updates                    what happened in the other terminals since you last looked
 buildspace team                       who is on the team and what each one is doing
+buildspace changes [name]              what each copy changed and what would clash. With a name: its actual changes
 buildspace start <name> --with <claude|codex|antigravity> --task "<what to do>"
                                       open a new agent in its own terminal and its own copy of the project`;
 
 const fail = message => { console.error(message); process.exit(1); };
 const [command = 'help', ...rest] = process.argv.slice(2);
 if (['help', '--help', '-h'].includes(command)) { console.log(HELP); process.exit(0); }
-if (!['brief', 'updates', 'team', 'start'].includes(command)) fail('Unknown command.\n\n' + HELP);
+if (!['brief', 'updates', 'team', 'changes', 'start'].includes(command)) fail('Unknown command.\n\n' + HELP);
 
 const args = {}, words = [];
 for (let i = 0; i < rest.length; i++) {
@@ -32,8 +33,8 @@ try {
 } catch (error) {
   fail('Could not reach BuildSpace (' + error.code + '). If this ran in a sandbox, ask to run it outside the sandbox.');
 }
-// Opening an agent makes a copy of the project first, which can take a while.
-const until = Date.now() + (command === 'start' ? 120_000 : 15_000);
+// Opening an agent copies the project first and comparing reads every copy, which can take a while.
+const until = Date.now() + (['start', 'changes'].includes(command) ? 120_000 : 15_000);
 while (!existsSync(file('answer'))) {
   if (Date.now() > until) { rmSync(file('ask'), { force: true }); fail('BuildSpace did not answer. Is it still open?'); }
   await new Promise(resolve => setTimeout(resolve, 100));

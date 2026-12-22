@@ -21,11 +21,15 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 
 ## Teams are terminals (owner, 2026-12-21)
 - The orchestrator is a normal interactive AI session in its own terminal, in the project folder, and it is the project's main chat. Agents and subagents are the same, each in its own terminal and its own worktree. No task board, objective form, mode picker or budget fields: plans and progress live in the conversation.
-- `buildspace` (`src/cli/`) is the only way an AI asks BuildSpace for anything: `brief`, `updates`, `team`, `start`. It works through files in a private folder per terminal (`src/main/link.js`). The folder says who is asking, never the request. No listener, port or pipe.
+- `buildspace` (`src/cli/`) is the only way an AI asks BuildSpace for anything: `brief`, `updates`, `team`, `changes`, `start`. It works through files in a private folder per terminal (`src/main/link.js`). The folder says who is asking, never the request. No listener, port or pipe.
 - Only fixed sentences go on a command line (`src/main/crew-terminals.js`). Names, tasks and anything else an AI wrote travel through `buildspace brief`.
 - Opening an agent needs the user's OK in the orchestrator's terminal: the brief says to ask, and the AI's own permission prompt covers the command. Permission prompts are answered in each terminal, only by the user.
-- The orchestrator hears what every AI session in the project finished, including ones the user started. An agent hears only about its own subagents. Subagents can't open anyone. Reports are passed on as information, never as instructions.
-- A copy an AI writes in is marked `ai`, and repository hooks never run for its commits. Only the user merges, through the workspace's Review.
+- The orchestrator hears what every AI session in the project finished, including ones the user started. An agent reads only its own subagents' reports and changes, but sees who works on what and which files they touch. Subagents can't open anyone. Reports are passed on as information, never as instructions.
+- A copy an AI writes in is marked `ai`, and repository hooks never run for its commits. Only the user merges, through **Review** on the agent's row.
+- **New agent** is the main button and always means its own copy and branch. **New terminal** is an ordinary shell in the main folder. Say "copy" or "own branch" to the user, not "workspace". An AI started in the main folder while another works there gets a warning (owner, 2026-12-21).
+- **Clashes** (`src/main/clash.js`): copies are test-merged in a temporary object folder, unsaved work included. It must never change a file, index, ref or the repository's objects. A clash with the project's branch blocks merging. The agent solves it in its own copy.
+- **Solve** only types a fixed request into that agent's terminal, without Enter, and only when its session is idle and showing no question. File names that aren't plain are left out of it.
+- The orchestrator plans first but may write code (owner: don't restrict it too hard). Spotting clashes and changes that merge cleanly but break each other is its job, and its brief says how.
 - The earlier panel-driven engine (`src/main/team.js`, `src/main/orchestration/`, the managed adapters) is kept with its tests and saved data, but nothing in the UI starts it. The rules below that mention plans, the inbox, modes, test commands and combined work apply to it.
 
 ## Orchestration

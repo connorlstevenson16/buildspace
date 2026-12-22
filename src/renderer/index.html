@@ -77,7 +77,8 @@
       <div class="overlay bottom-right">
         <button id="files-btn" class="term-chip" hidden title="Browse this project’s files (Ctrl+Shift+E)"><span aria-hidden="true">▦</span> Files</button>
         <button id="term-chip" class="term-chip" hidden title="Show your open terminals">▤ Terminals <span id="term-chip-count" class="count"></span></button>
-        <button id="new-term" class="fab" hidden title="Open a terminal in this project (Ctrl+N)"><span aria-hidden="true">＋</span> New terminal</button>
+        <button id="new-term" class="term-chip" hidden title="An ordinary terminal in the main folder (Ctrl+N)"><span aria-hidden="true">＋</span> New terminal</button>
+        <button id="new-agent" class="fab" hidden title="An AI in its own terminal, with its own copy of the project"><span aria-hidden="true">＋</span> New agent</button>
       </div>
 
       <section id="term-sheet" class="term-sheet" aria-label="Terminal">
@@ -92,7 +93,7 @@
             <button id="term-close" class="btn" title="Hide the terminals. Tabs stay open and sessions keep working.">Hide</button>
           </div>
         </header>
-        <div class="term-subbar"><span id="term-sub" class="term-sub"></span></div>
+        <div class="term-subbar"><span id="term-sub" class="term-sub"></span><span id="term-shared" class="term-shared" hidden><span id="term-shared-text"></span> <button id="term-shared-agent" class="link">Open an agent instead</button></span></div>
         <div id="term-body" class="term-body"></div>
       </section>
 

@@ -187,6 +187,19 @@ const migrations = [`
     session TEXT NOT NULL, completion TEXT NOT NULL, name TEXT NOT NULL, tool TEXT NOT NULL,
     asked TEXT, said TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(project,session,completion)
   ) STRICT;
+`, `
+  -- An agent the user opens needs no orchestrator, so its parent can be empty.
+  CREATE TABLE crew_next (
+    id TEXT PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent TEXT REFERENCES crew_next ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('orchestrator','agent','subagent')),
+    name TEXT NOT NULL, tool TEXT NOT NULL, workspace TEXT, task TEXT, session TEXT,
+    seen INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, closed INTEGER,
+    CHECK(kind!='orchestrator' OR parent IS NULL), CHECK(kind!='subagent' OR parent IS NOT NULL)
+  ) STRICT;
+  INSERT INTO crew_next SELECT id,project,parent,kind,name,tool,workspace,task,session,seen,created,closed FROM crew ORDER BY created,rowid;
+  DROP TABLE crew;
+  ALTER TABLE crew_next RENAME TO crew;
+  CREATE UNIQUE INDEX crew_lead ON crew(project) WHERE kind='orchestrator' AND closed IS NULL;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

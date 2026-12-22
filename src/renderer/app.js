@@ -97,14 +97,55 @@ window.buddy.onCrewOpened((info) => {
     background: info.kind !== 'orchestrator', // a new agent never takes the screen away from your chat
   });
 });
+// How each copy of a project is doing: { base, copies: { id: { files, clashes, tool } } } (from clash.js)
+const copiesNow = new Map();
+window.buddy.onCopiesChanged(({ projectId, base, copies }) => {
+  copiesNow.set(projectId, { base, copies });
+  render();
+});
+const cannot = (title, body) => showModal({ icon: '!', color: '#fbbf24', title, body, actions: [{ label: 'OK', kind: 'btn' }] });
+function goToTab(id) {
+  activateTab(id);
+  showSheet();
+}
+const installedTools = async (projectId) => {
+  const { installed, past } = await window.buddy.crewTools(projectId).catch(() => ({}));
+  return { past, choices: ['claude-code', 'codex', 'antigravity'].filter((t) => !installed || installed.includes(t)) };
+};
+async function newAgentFor(projectId) {
+  if (currentProject()?.id !== projectId) openProject(projectId);
+  const { choices } = await installedTools(projectId);
+  const name = h('input', { class: 'workspace-input', maxlength: 40, placeholder: 'e.g. Matchups', 'aria-label': 'Name' });
+  const opened = showModal({
+    icon: '✦', color: '#7c9cff', title: 'New agent',
+    body: choices.length ? ['An AI in its own terminal, with its own copy and branch of the project, so it can’t overwrite anyone else’s work. The copy starts from your last commit.',
+      h('label', { class: 'workspace-field' }, 'Name (optional)', name), 'Which AI?']
+      : 'Install Claude Code, Codex or Antigravity first. Ordinary terminals work without them.',
+    actions: [{ label: 'Cancel', kind: 'btn', value: null }, ...choices.map((t) => ({
+      label: providerName(t), kind: 'primary-sm', busyLabel: 'Opening…', run: () => window.buddy.openAgent(projectId, name.value, t),
+    }))],
+  });
+  if (choices.length) name.focus();
+  const res = await opened;
+  if (res?.termId != null) goToTab(res.termId);
+}
+// Back to the agent that worked in this copy, or a plain terminal there if nobody did.
+async function reopenCopy(p, w) {
+  if (!copiesNow.get(p.id)?.copies[w.id]?.tool) return newTerminalFor(p.id, w);
+  const res = await window.buddy.reopenAgent(p.id, w.id);
+  if (!res.ok) return cannot('Couldn’t reopen “' + w.name + '”', res.error);
+  goToTab(res.termId);
+}
+// Puts the request in the agent's terminal. You read it and press Enter.
+async function askToSolve(projectId, copyId) {
+  const res = await window.buddy.askToSolve(projectId, copyId);
+  if (!res.ok) return cannot('Couldn’t ask yet', res.error);
+  goToTab(res.termId);
+}
 async function openLead(projectId) {
   const now = crewOf(projectId).find((m) => m.kind === 'orchestrator');
-  if (now) {
-    activateTab(now.term);
-    return showSheet();
-  }
-  const { installed, past } = await window.buddy.crewTools(projectId).catch(() => ({}));
-  const choices = ['claude-code', 'codex', 'antigravity'].filter((t) => !installed || installed.includes(t));
+  if (now) return goToTab(now.term);
+  const { past, choices } = await installedTools(projectId);
   const goOn = past && choices.includes(past);
   const tool = await showModal({
     icon: '✦', color: '#7c9cff', title: 'Start the orchestrator',
@@ -117,16 +158,13 @@ async function openLead(projectId) {
   });
   if (!tool) return;
   const res = await window.buddy.openLead(projectId, tool === 'continue' ? null : tool);
-  if (!res.ok) showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t start the orchestrator', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
+  if (!res.ok) cannot('Couldn’t start the orchestrator', res.error);
 }
 $('lead-open').onclick = () => currentProject() && openLead(currentProject().id);
 // Clicking someone in the galaxy goes to their terminal. Without one, it shows their details.
 function visit(s) {
   if (!s) return select(null);
-  if (s.term != null) {
-    activateTab(s.term);
-    return showSheet();
-  }
+  if (s.term != null) return goToTab(s.term);
   return openSessionTab(s) ? openAgent(s) : select(s.key);
 }
 
@@ -193,6 +231,7 @@ function render() {
   renderPanel();
   renderTabs();
   $('new-term').hidden = !project;
+  $('new-agent').hidden = !project;
   $('files-btn').hidden = !project;
   filesView.setProject(project?.id ?? null);
 }
@@ -201,7 +240,7 @@ function render() {
 // You type claude, codex, or anything else yourself. It lives only as long as its tab (or the app).
 let opening = false;
 const shellCounter = new Map(); // project id -> how many terminals it has had (for "Terminal 3")
-const workspaceView = createWorkspaceView({ h, openTerminal: newTerminalFor, showFiles: (pid, id) => filesView.show(pid, id) });
+const workspaceView = createWorkspaceView({ h, askToSolve });
 async function newTerminalFor(projectId, workspace = null) {
   if (opening) return; // a double-click opens one, not two
   if (currentProject()?.id !== projectId) openProject(projectId);
@@ -378,8 +417,13 @@ function renderTabs() {
     : t.workspace ? 'Workspace · ' + t.workspace.name + ' · ' + t.workspace.root
     : t.kind === 'shell' ? [IS_MAC ? 'Terminal' : 'PowerShell', snapshot.projects.find((p) => p.id === t.projectId)?.path].join(' · ')
     : 'Waiting for session details…';
+  // Two AIs in one folder can overwrite each other. The orchestrator belongs there, so the other one is told.
+  const mine = t?.kind === 'shell' && !t.ended && !t.workspace && memberOf(t)?.kind !== 'orchestrator' && inShell[t.id];
+  const other = mine && snapshot.projects.find((p) => p.id === t.projectId)?.sessions.find((o) => o.alive && !o.worktree && o.key !== mine.key);
+  $('term-shared').hidden = !other;
+  if (other) $('term-shared-text').textContent = '⚠ ' + other.name + ' works in this folder too. They can overwrite each other’s changes.';
   $('term-popout').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.attach;
-  $('term-bg').hidden = !(t?.kind === 'shell' && !t.ended && inShell[t.id]?.background);
+  $('term-bg').hidden = !(t?.kind === 'shell' && !t.ended && inShell[t.id]?.background && !memberOf(t)); // it would leave the team
   $('term-reopen').hidden = !(t?.ended && s && reopens(s));
   $('term-end').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.stop;
   $('term-chip').hidden = sheetOpen || !tabs.length;
@@ -535,7 +579,7 @@ function sessionMenu(e, s) {
     h('div', { class: 'menu-caption' }, sessionLine(s)),
     (open || reopens(s)) && item(terminalAction(s, open), openAgent),
     item('Show details', current => { hideSheet(); select(current.key); }),
-    open?.kind === 'shell' && s.capabilities.background &&
+    open?.kind === 'shell' && s.capabilities.background && !memberOf(open) &&
       item('Keep running after I close', current => moveToBackground(open, current.key)),
     stopMode(s, open || reopens(s)) && item(s.capabilities.stop ? 'Stop…' : 'Stop in terminal…', requestStop),
     item('Rename session', current => { renaming = current.key; render(); }),
@@ -615,7 +659,8 @@ function agentRow(s, host = null) {
         },
       }, 'ⓘ'),
       host && closeShellButton(host, s.name)),
-    h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], sessionLine(s)].filter(Boolean).join(' · ')));
+    h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], sessionLine(s)].filter(Boolean).join(' · ')),
+    host && whereLine(host));
 }
 
 function closeShellButton(t, name) {
@@ -685,7 +730,8 @@ function shellRow(t) {
         },
       }, '✎'),
       closeShellButton(t, t.name)),
-    h('span', { class: 'agent-sum' }, memberOf(t) ? crewKind[memberOf(t).kind] + ' · ' + (memberOf(t).waiting ? 'Check its terminal' : providerName(memberOf(t).tool)) : inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : t.workspace ? 'Terminal · ' + t.workspace.name : 'Terminal · project folder'));
+    h('span', { class: 'agent-sum' }, memberOf(t) ? crewKind[memberOf(t).kind] + ' · ' + (memberOf(t).waiting ? 'Check its terminal' : providerName(memberOf(t).tool)) : inShell[t.id] ? providerName(inShell[t.id].tool) + ' · Status unknown' : 'Terminal'),
+    whereLine(t));
 }
 
 // The inline name box used by agent and terminal rows. Enter or clicking away saves, Esc cancels.
@@ -740,6 +786,57 @@ const shellsOf = (projectId) => {
 };
 const crewDepth = (t) => crewOrder(crewOf(t.projectId)).find((m) => m.term === t.id)?.depth ?? 0;
 
+// The line under a name that says where it works, how much changed and whether that would clash.
+function copyLine(p, id) {
+  const w = p.workspaces?.find((x) => x.id === id);
+  if (!w) return null;
+  const now = copiesNow.get(p.id), c = now?.copies[id];
+  const clash = c?.clashes.find((x) => x.with === null) ?? c?.clashes[0];
+  const other = clash && (clash.with === null ? now.base : p.workspaces.find((x) => x.id === clash.with)?.name ?? 'another copy');
+  const stop = (fn) => (e) => {
+    e.stopPropagation();
+    fn(e.currentTarget);
+  };
+  return h('span', { class: 'copy-line' + (clash ? ' clash' : '') },
+    h('span', { class: 'copy-text', title: clash ? 'The same lines were changed in ' + clash.files.join(', ') : w.branch + ' · ' + w.root },
+      clash ? 'Clashes with ' + other
+        : c?.files ? 'Own branch · ' + c.files + (c.files === 1 ? ' file' : ' files') : c?.files === 0 ? 'Own branch · no changes' : 'Own branch'),
+    clash?.with === null && crewOf(p.id).some((m) => m.workspace === id) &&
+      h('button', { class: 'copy-btn', title: 'Puts a request in its terminal for you to send', onclick: stop(() => askToSolve(p.id, id)) }, 'Solve'),
+    h('button', { class: 'copy-btn', title: 'See the changes in ' + w.name + ', then merge them', onclick: stop((b) => workspaceView.review(p, w, b)) }, 'Review'));
+}
+const mainLine = () => h('span', { class: 'copy-line' }, h('span', { class: 'copy-text' }, 'Main folder'));
+const whereLine = (t) => {
+  const p = snapshot.projects.find((x) => x.id === t.projectId);
+  return !p ? null : t.workspace ? copyLine(p, t.workspace.id) : mainLine();
+};
+// Copies whose terminal is closed stay listed, so unmerged work is never out of sight.
+const closedCopies = (p) => (p.workspaces ?? []).filter((w) => !tabs.some((t) => t.kind === 'shell' && t.projectId === p.id && t.workspace?.id === w.id));
+function closedRow(p, w) {
+  const tool = copiesNow.get(p.id)?.copies[w.id]?.tool;
+  const go = () => reopenCopy(p, w);
+  return h('div', {
+    class: 'agent-row shell-row closed-row', role: 'button', tabindex: '0',
+    title: tool ? 'Reopen its terminal and carry on' : 'Open a terminal in this copy',
+    onclick: (e) => {
+      e.stopPropagation();
+      go();
+    },
+    onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && go(),
+  },
+    mini('stopped'),
+    h('span', { class: 'agent-name' }, w.name),
+    h('span', { class: 'agent-tools' }, h('button', {
+      class: 'agent-tool', title: 'Browse its files', 'aria-label': 'Browse files of ' + w.name,
+      onclick: (e) => {
+        e.stopPropagation();
+        filesView.show(p.id, w.id);
+      },
+    }, '▦')),
+    h('span', { class: 'agent-sum' }, tool ? providerName(tool) + ' · Closed' : 'No terminal open'),
+    copyLine(p, w.id));
+}
+
 function renderSidebar(project, vis) {
   // Don't rebuild under your fingers while you're typing a new name (live updates resume after).
   const editor = document.querySelector('.agent-rename');
@@ -782,23 +879,34 @@ function renderSidebar(project, vis) {
             }, 'Show'))),
         !active && p.sessions.length > 0 &&
           h('div', { class: 'card-dots' }, p.sessions.slice(0, 14).map((s) => mini(s.appState, `${s.name} · ${sessionLine(s)}`))),
-        active && (p.sessions.length > 0 || shellsOf(p.id).length > 0) &&
-          h('div', { class: 'agents' }, shellsOf(p.id).map((t) => shellRow(t)), p.sessions.filter((s) => !hostTab(s)).map((s) => agentRow(s))),
-        active && h('button', {
-          class: 'new-row',
-          onclick: (e) => {
-            e.stopPropagation();
-            newTerminalFor(p.id);
-          },
-        }, '＋ New terminal'),
-        active && workspaceView.section(p),
+        active && (p.sessions.length > 0 || shellsOf(p.id).length > 0 || closedCopies(p).length > 0) &&
+          h('div', { class: 'agents' }, shellsOf(p.id).map((t) => shellRow(t)),
+            closedCopies(p).map((w) => closedRow(p, w)),
+            // A conversation that ended in a copy listed above is that same agent.
+            p.sessions.filter((s) => !hostTab(s) && (s.alive || !closedCopies(p).some((w) => w.id === s.workspaceId))).map((s) => agentRow(s))),
+        active && h('div', { class: 'new-rows' },
+          h('button', {
+            class: 'new-row',
+            onclick: (e) => {
+              e.stopPropagation();
+              newAgentFor(p.id);
+            },
+          }, '＋ New agent'),
+          h('button', {
+            class: 'new-row small',
+            title: 'An ordinary terminal in the main folder',
+            onclick: (e) => {
+              e.stopPropagation();
+              newTerminalFor(p.id);
+            },
+          }, '＋ Terminal')),
         !active && h('button', {
           class: 'card-add',
-          title: `New terminal in ${p.name}`,
-          'aria-label': `New terminal in ${p.name}`,
+          title: `New agent in ${p.name}`,
+          'aria-label': `New agent in ${p.name}`,
           onclick: (e) => {
             e.stopPropagation();
-            newTerminalFor(p.id);
+            newAgentFor(p.id);
           },
         }, '＋'),
         h('button', {
@@ -991,7 +1099,7 @@ function renderPanel() {
         h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed) },
           s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
       s.worktree && h('button', { class: 'btn', title: 'See files in this working copy', onclick: () => filesView.show(found.p.id, s.workspaceId ?? s.key) }, 'Browse its files'),
-      open?.kind === 'shell' && s.capabilities.background && h('button', {
+      open?.kind === 'shell' && s.capabilities.background && !memberOf(open) && h('button', {
         class: 'btn', onclick: () => moveToBackground(open, s.key),
       }, 'Keep running after I close'),
       s.workspaceId && h('button', { class: 'btn', onclick: e => {
@@ -1267,6 +1375,8 @@ $('nav-history').addEventListener('click', async () => {
 $('nav-overview').addEventListener('click', goHome);
 $('add-project').addEventListener('click', addProject);
 $('panel-close').addEventListener('click', () => select(null));
+$('new-agent').addEventListener('click', () => currentProject() && newAgentFor(currentProject().id));
+$('term-shared-agent').addEventListener('click', () => activeTabInfo() && newAgentFor(activeTabInfo().projectId));
 $('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));
 // Closing the window ends plain terminals, so ask first (agents started earlier keep running).
 window.buddy.onCloseRequested(async ({ managed = 0, shells = 0, claudes = 0, codexes = 0, antigravities = 0, unsaved = 0 }) => {

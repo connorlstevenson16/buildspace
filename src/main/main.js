@@ -1,5 +1,6 @@
 import { createTeamController } from './team.js';
 import { createCrew } from './crew.js';
+import { changesIn, createCopyWatch } from './clash.js';
 import { createLinks } from './link.js';
 import { createLocks } from './locks.js';
 import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace, workspaceTip } from './workspaces.js';
@@ -96,6 +97,7 @@ let finisher = null;
 let teams = null;
 let crew = null; // the orchestrator and agents, each in a terminal of its own
 let links = null;
+let copyWatch = null; // which copies would clash if they were merged now
 let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
 let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
 // Claude Code sessions can be started, stopped and merged; Codex and Antigravity sessions are
@@ -299,7 +301,8 @@ function registerIpc() {
     changed: () => {} });
   teams.work.recover().catch(err => log('checking team workspaces failed: ' + errText(err)));
   links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request) => crew.handle(id, request), log });
-  crew = createCrew({ store: db.crew(), projects: () => db.listProjects(), terminals, links, env: () => childEnv(), log,
+  copyWatch = createCopyWatch({ project: projectById, changed: sendCopies, log });
+  crew = createCrew({ store: db.crew(), copies: { latest: copyWatch.latest, fresh: copyWatch.fresh, text: changesIn }, projects: () => db.listProjects(), terminals, links, env: () => childEnv(), log,
     // A subagent's copy starts from its agent's last commit, anyone else's from the project's.
     copy: (project, name, from) => locks.run(project.id, async () => {
       const p = projectById(project.id);
@@ -312,9 +315,38 @@ function registerIpc() {
     // Its own first words would be "run buildspace brief", so use the name it was given.
     named: (key, name) => { if (!db.displayName(key)) db.setDisplayName(key, name); },
     opened: (info) => send('crew:opened', info),
-    changed: (id) => send('crew:changed', { projectId: id, members: crew.list(id) }) });
-  ipcMain.handle('crew:list', (_e, id) => crew.list(Number(id)));
+    changed: (id) => {
+      send('crew:changed', { projectId: id, members: crew.list(id) });
+      sendCopies(id, copyWatch.latest(id));
+    } });
+  // What each copy's row shows: how much changed, clashes, and which AI could carry on in it.
+  function sendCopies(id, found) {
+    const copies = (projectById(id)?.workspaces ?? []).map((w) => {
+      const c = found?.copies[w.id];
+      return [w.id, { files: c?.files.length ?? null, clashes: c?.clashes ?? [], tool: crew.whoIn(id, w.id) }];
+    });
+    send('copies:changed', { projectId: id, base: found?.base ?? null, copies: Object.fromEntries(copies) });
+  }
   ipcMain.handle('crew:tools', async (_e, id) => ({ installed: await adapter.managed?.installed?.() ?? null, past: crew.past(Number(id)) }));
+  const crewHandler = (channel, fn) => ipcMain.handle(channel, async (_e, id, ...args) => {
+    try {
+      const project = projectById(id);
+      if (!project) return { ok: false, error: 'Unknown project.' };
+      return { ok: true, ...await fn(project, ...args) };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
+  crewHandler('crew:agent', async (p, name, tool) => {
+    const info = await git.inspectFolder(p.path);
+    if (!info.isRepo || !info.hasCommits) throw new Error('An agent works in its own copy, which needs a Git project with at least one commit. New terminal works without Git.');
+    return crew.openAgent(p.id, { name: String(name ?? ''), tool: String(tool) });
+  });
+  crewHandler('crew:reopen', async (p, copy) => crew.reopen(p.id, String(copy)));
+  crewHandler('crew:solve', async (p, copy) => {
+    await copyWatch.fresh(p.id);
+    return crew.askToSolve(p.id, String(copy));
+  });
   ipcMain.handle('crew:open', async (_e, id, tool) => {
     try {
       const project = projectById(id);
@@ -440,25 +472,51 @@ function registerIpc() {
     if (!w) throw new Error('This workspace is no longer listed.');
     return w;
   }
-  workspaceHandler('workspace:create', async (p, name) => ({ workspace: await createWorkspace(db, p, name) }));
   workspaceHandler('workspace:review', async (p, id) => {
     const w = owned(p, id);
     if (w.team && workspacePresent(p, w)) await teams.work.settle(p.id, w);
     const report = await reviewWorkspace(p, w);
     // Results belong to one exact commit, so later edits make them out of date.
     const tests = w.team ? db.orchestration(p.id).checkFor(report.tip) : null;
+    const found = (await copyWatch.fresh(p.id).catch(() => null))?.copies[w.id];
+    const sessions = await adapter.list(), agent = crew.memberIn(p.id, w.id);
     return { ...report, tests: tests && { status: tests.status, output: tests.output.slice(-4000), stale: report.uncommitted.length > 0 },
-      busy: workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles) };
+      clash: found?.clashes.find((c) => c.with === null)?.files ?? null,
+      alsoIn: (found?.clashes ?? []).filter((c) => c.with !== null).map((c) => ({ name: p.workspaces.find((o) => o.id === c.with)?.name, files: c.files })),
+      agent: agent && { name: agent.name, quiet: crew.quiet(agent) },
+      closes: agent && onlyItsAgent(p, w, agent, sessions) ? agent.name : null,
+      busy: workspaceBusy(p, w, terminals.list(), sessions, unsavedFiles) };
   });
+  // The one thing keeping the copy in use is its own agent, and that agent has finished.
+  const onlyItsAgent = (p, w, agent, sessions) => crew.quiet(agent) &&
+    !workspaceBusy(p, w, terminals.list().filter((t) => t.id !== agent.term), sessions.filter((s) => s.key !== agent.session), unsavedFiles);
+  async function closeItsAgent(p, w, options) {
+    const agent = crew.memberIn(p.id, w.id);
+    if (!agent) return;
+    // Anything that would stop the merge has to come up while its terminal is still open.
+    const report = await reviewWorkspace(p, w);
+    if (report.version !== options.version) throw new Error('The workspace or project changed. Review it again.');
+    if (options.action === 'merge' && report.blocked) throw new Error(report.blocked);
+    const clash = options.action === 'merge' && (await copyWatch.fresh(p.id)).copies[w.id]?.clashes.find((c) => c.with === null);
+    if (clash) throw new Error('This clashes with ' + report.base + ' now. Review it again.');
+    if (!onlyItsAgent(p, w, agent, await adapter.list())) throw new Error(agent.name + ' is busy again. Review it when it’s done.');
+    terminals.close(agent.term);
+    send('term:exit', { id: agent.term, exitCode: 0, closedByApp: true });
+    crew.closed(agent.term);
+    for (let i = 0; i < 40 && workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles); i++) await new Promise((r) => setTimeout(r, 300));
+  }
   workspaceHandler('workspace:finish', async (p, id, options) => {
     const w = owned(p, id);
     if (teams.work.testing(w.id) || (w.team === 'combined' && locks.busy('combine:' + p.id))) throw new Error('The team is adding work to this workspace. Try again when its tests are done.');
-    return finishWorkspace(db, p, w, options, async () => {
+    if (options?.closeAgent === true && (options.action !== 'discard' || options.typed === w.name)) await closeItsAgent(p, w, options);
+    const done = await finishWorkspace(db, p, w, options, async () => {
       const sessions = await adapter.list();
       if (projectById(p.id)?.path !== p.path) throw new Error('Project changed.');
       const busy = workspaceBusy(p, w, terminals.list(), sessions, unsavedFiles);
       if (busy) throw new Error(busy);
     });
+    copyWatch.fresh(p.id).catch(() => {}); // the others may clash with what was just merged
+    return done;
   });
 
   // ---- Files view. The page names a project and a source: 'project', or an agent's
@@ -835,6 +893,7 @@ app.whenReady().then(() => {
     onSnapshot: (snap) => {
       send('snapshot', snap);
       crew?.observe(snap);
+      copyWatch?.poll(snap.projects);
       alertOnChanges(snap);
     },
   });

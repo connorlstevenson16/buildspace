@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const LIMIT = 32 * 1024;
 const ASK = /^ask-([0-9a-f-]{36})\.json$/;
-const commands = ['brief', 'updates', 'team', 'start'];
+const commands = ['brief', 'updates', 'team', 'changes', 'start'];
 
 // → { command, args } or null. Only the known commands and short text get through.
 export function parseRequest(raw) {

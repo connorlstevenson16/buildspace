@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld('buddy', {
   openLead: (projectId, tool) => ipcRenderer.invoke('crew:open', projectId, tool),
   crewTools: (projectId) => ipcRenderer.invoke('crew:tools', projectId),
   crewList: (projectId) => ipcRenderer.invoke('crew:list', projectId),
+  openAgent: (projectId, name, tool) => ipcRenderer.invoke('crew:agent', projectId, name, tool),
+  reopenAgent: (projectId, copyId) => ipcRenderer.invoke('crew:reopen', projectId, copyId),
+  askToSolve: (projectId, copyId) => ipcRenderer.invoke('crew:solve', projectId, copyId),
+  onCopiesChanged: (cb) => subscribe('copies:changed', cb),
   onCrewOpened: (cb) => subscribe('crew:opened', cb),
   onCrewChanged: (cb) => subscribe('crew:changed', cb),
   sessionHistory: () => ipcRenderer.invoke('session:history'),
@@ -56,7 +60,6 @@ contextBridge.exposeInMainWorld('buddy', {
   writeFile: (projectId, sourceId, rel, text, expected, force) => ipcRenderer.invoke('files:write', projectId, sourceId, rel, text, expected, force),
   setUnsavedCount: (n) => ipcRenderer.send('files:unsaved', n),
 
-  createWorkspace: (projectId, name) => ipcRenderer.invoke('workspace:create', projectId, name),
   reviewWorkspace: (projectId, id) => ipcRenderer.invoke('workspace:review', projectId, id),
   finishWorkspace: (projectId, id, options) => ipcRenderer.invoke('workspace:finish', projectId, id, options),
   openShell: (projectId, workspaceId) => ipcRenderer.invoke('shell:open', projectId, workspaceId),
