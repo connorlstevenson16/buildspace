@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { allowedProviders, providerIds } from '../../shared/providers.js';
 
 function requirePlan(ok, reason) {
   if (!ok) throw new Error(reason);
@@ -10,21 +11,22 @@ const fields = (obj, names) => obj && !Array.isArray(obj) && typeof obj === 'obj
   Object.keys(obj).length === names.length && names.every(k => Object.hasOwn(obj, k));
 
 export function bounds(input, policy) {
-  const { turns = 12, minutes = 15, concurrency = 2, providers = 'both', automatic = false } = input;
+  const { turns = 12, minutes = 15, concurrency = 2, providers = 'any', automatic = false } = input;
   for (const [value, max] of [[turns, 500], [minutes, 240], [concurrency, 16]]) {
     requirePlan(Number.isSafeInteger(value) && value >= 1 && value <= max, 'Invalid execution budget.');
   }
-  requirePlan(['both', 'codex', 'claude-code'].includes(providers), 'Invalid worker provider.');
+  const allowed = allowedProviders(providers);
+  requirePlan(allowed.length && allowed.every(p => providerIds.includes(p)), 'Invalid worker provider.');
   requirePlan(typeof automatic === 'boolean' && (!automatic || policy === 'autonomous'),
     'Automatic provisioning requires explicit autonomous mode.');
-  return { turns, minutes, concurrency, providers, automatic };
+  return { turns, minutes, concurrency, providers: [...new Set(allowed)], automatic };
 }
 
 export function planPrompt(header, objective, team, limits) {
   const prompt = [header,
     'Propose a read-only analysis plan. Return only a JSON object with exactly this shape:',
     '{"agents":[{"key":"analyst","name":"Analyst","role":"Analyze","provider":"codex","parent":"sun"}],"tasks":[{"key":"analysis","worker":"analyst","title":"Assess","instructions":"Analyze supplied evidence","criteria":"Cite evidence","dependsOn":[]}]}',
-    'Use lower-case local keys starting with a letter. No extra fields. Reuse a listed worker by its exact id instead of declaring it. Declare only new workers. Parent is sun or a planet key or id. A moon cannot have children. Each new worker must have work or a working child. Use only the allowed worker providers. Both means codex or claude-code.',
+    'Use lower-case local keys starting with a letter. No extra fields. Reuse a listed worker by its exact id instead of declaring it. Declare only new workers. Parent is sun or a planet key or id. A moon cannot have children. Each new worker must have work or a working child. Use only the worker providers listed in limits.providers. They are equals: none has a fixed job, and mixing them gives different perspectives. Any provider can report to any other. To compare perspectives on an important question, give the same question to workers from different providers as separate independent tasks. The final review compares their answers.',
     'Each planet task costs at least three turns, a moon task four. Reserve one turn each for planning and final review. Use independent tasks where possible. Dependencies reference task keys. No file edits or running tests. Ask for evidence in task instructions.',
     JSON.stringify({ objective, team, limits })].join('\n');
   requirePlan(prompt.length <= 32000, 'Planning context too large.');
@@ -37,7 +39,7 @@ export function parsePlan(raw, team, limits) {
   try { plan = JSON.parse(raw); } catch { throw new Error('Expected a JSON plan.'); }
   requirePlan(fields(plan, ['agents', 'tasks']) && Array.isArray(plan.agents) && Array.isArray(plan.tasks) &&
     plan.tasks.length, 'Invalid plan structure.');
-  const allowed = p => ['codex', 'claude-code'].includes(p) && (limits.providers === 'both' || limits.providers === p);
+  const allowed = p => providerIds.includes(p) && allowedProviders(limits.providers).includes(p);
   const workers = new Map(team.map(a => [a.id, a]));
   const names = new Set(team.map(a => a.name.toLowerCase()));
   const fresh = new Map();

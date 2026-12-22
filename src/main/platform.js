@@ -242,7 +242,7 @@ export function popoutScript(spec) {
 // The npm Windows launcher is a shell script. Use its packaged native binary
 // directly so prompts never cross a shell and the app owns the actual process.
 export function managedPrograms(name, search, platform = here, arch = process.arch) {
-  if (!['claude', 'codex'].includes(name)) return [];
+  if (!['claude', 'codex', 'agy'].includes(name)) return [];
   const win = isWindows(platform);
   const paths = win ? path.win32 : path.posix;
   return search.split(paths.delimiter).filter(dir => paths.isAbsolute(dir)).flatMap(dir => {

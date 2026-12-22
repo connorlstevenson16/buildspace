@@ -1,7 +1,7 @@
 import { createTeamController } from '../src/main/team.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -13,9 +13,11 @@ import { managedEnv } from '../src/main/adapters/stdio.js';
 import { managedCapabilities } from '../src/main/adapters/managed.js';
 import { claudeLogin, includedUsage as claudeUsage, claudeResult } from '../src/main/adapters/claude-code/managed.js';
 import { includedUsage, checkedThread, codexActivity } from '../src/main/adapters/codex/managed.js';
+import { googleLogin, includedUsage as agyUsage, checkedSession, settings } from '../src/main/adapters/antigravity/managed.js';
 import { otherAgentIn } from '../src/main/finish.js';
 
 const frames = JSON.parse(readFileSync(new URL('../spike/fixtures/managed-turns.json', import.meta.url)));
+const agy = JSON.parse(readFileSync(new URL('../spike/fixtures/antigravity-acp.json', import.meta.url)));
 const account = { type: 'chatgpt', planType: 'pro' };
 const quota = { ordinaryUsageAllowed: true, rateLimits: { credits: { hasCredits: false, unlimited: false }, primary: { usedPercent: 12 } } };
 const login = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max' };
@@ -33,7 +35,9 @@ test('provider detection avoids relative paths, scripts and credentials on Windo
   assert.deepEqual(managedPrograms('other', '/bin', 'darwin'), []);
   assert.deepEqual(managedEnv({ Path: 'safe', CODEX_API_KEY: 'x', CODEX_THREAD_ID: 'x', OPENAI_API_KEY: 'x',
     ANTHROPIC_AUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', NODE_OPTIONS: 'x' }), { Path: 'safe' });
-  assert.equal(managedCapabilities('antigravity').managed, false);
+  assert.deepEqual(managedPrograms('agy', 'C:\\tools', 'win32'), ['C:\\tools\\agy.exe']);
+  for (const provider of ['claude-code', 'codex', 'antigravity']) assert.equal(managedCapabilities(provider).managed, true);
+  assert.equal(managedCapabilities('other').managed, false);
   assert.equal(managedCapabilities('codex').terminal, false);
 });
 
@@ -86,7 +90,7 @@ function setup(t, provider = 'codex') {
     transport.end = ended;
     transport.args = args;
     const session = args[args.indexOf('--session-id') + 1];
-    transport.session = session;
+    transport.session = provider === 'antigravity' ? transport.session : session;
     return {
       abort: () => ended(null), close: () => ended(0),
       write(frame) {
@@ -100,13 +104,20 @@ function setup(t, provider = 'codex') {
         } else if (method && id != null) {
           const result = { initialize: {}, 'account/read': { account }, 'account/rateLimits/read': transport.usage,
             'thread/start': { ...thread, cwd }, 'turn/start': { turn: { id: 'turn' } }, 'turn/interrupt': {} }[method];
+          if (method.startsWith('session/') || provider === 'antigravity') {
+            const reply = { initialize: agy.initialize, 'session/new': { ...agy.session, ...transport.session } }[method];
+            if (method === 'session/prompt') transport.prompt = id;
+            else queueMicrotask(() => receive({ jsonrpc: '2.0', id, result: reply }));
+            return;
+          }
           queueMicrotask(() => receive({ id, result }));
         }
       },
     };
   }
   const adapter = combineAdapters({ id: provider, list: async () => [], listSubagents: async () => [] });
-  const manager = adapter.bindManaged(db, { resolve: async () => provider, connect, read: async () => JSON.stringify(login) });
+  const manager = adapter.bindManaged(db, { resolve: async () => provider, connect, data: path.join(cwd, 'settings'),
+    read: async (file, args) => provider !== 'antigravity' ? JSON.stringify(login) : args[0] === 'login' ? agy.login : JSON.stringify(transport.quota ?? agy.usage) });
   t.after(() => manager.shutdown());
   const monitor = createMonitor({ adapter, db, onSnapshot() {} });
   const options = { projectId, provider };
@@ -117,7 +128,7 @@ test('only known, enabled projects and owned workspaces may start', async t => {
   const { config, manager, options, open, writes } = setup(t);
   await assert.rejects(manager.open({ ...options, workspaceId: 'other' }), /workspace/);
   await assert.rejects(manager.open({ ...options, projectId: 404 }), /orchestrated/);
-  await assert.rejects(manager.open({ ...options, provider: 'antigravity' }), /observation/);
+  await assert.rejects(manager.open({ ...options, provider: 'other' }), /observation/);
   config.configure('manual');
   await assert.rejects(open(), /orchestrated/);
   assert.equal(writes.length, 0);
@@ -157,7 +168,7 @@ test('owned thread is observable and enrollable, with no duplicate turns or comp
 
 async function untilSent(writes) {
   for (let i = 0; i < 5000; i++) {
-    if (writes.some(m => m.method === 'turn/start' || m.type === 'user')) return;
+    if (writes.some(m => ['turn/start', 'session/prompt'].includes(m.method) || m.type === 'user')) return;
     await tick();
   }
   assert.fail('No turn submitted');
@@ -219,12 +230,12 @@ test('Claude uses an owned manual stream, filters private blocks and validates s
   assert.equal(writes.filter(m => m.type === 'user').length, 1);
 });
 
-for (const provider of ['codex', 'claude-code']) {
+for (const provider of ['codex', 'claude-code', 'antigravity']) {
   test(provider + ' final authorization failure writes no prompt', async t => {
     const { open, writes } = setup(t, provider);
     const chat = await open();
     await assert.rejects(chat.send('stale', () => { throw new Error('taken over'); }), /taken over/);
-    assert(!writes.some(f => f.method === 'turn/start' || f.type === 'user'));
+    assert(!writes.some(f => ['turn/start', 'session/prompt'].includes(f.method) || f.type === 'user'));
     assert(!chat.snapshot().events.some(e => e.type === 'delivery'));
     assert(!chat.snapshot().busy);
   });
@@ -250,4 +261,73 @@ test('team controller enrolls once, inspects without sending, and preserves dire
   assert.equal(state.agents[0].manual, 1);
   assert.equal(state.policy, 'manual');
   assert.equal(writes.filter(m => m.method === 'turn/start').length, 1);
+});
+
+test('Antigravity needs its Google sign-in, included quota and the mode that asks first', () => {
+  assert(googleLogin(agy.login));
+  assert(!googleLogin('Not signed in.'));
+  assert(!googleLogin('Signed in with an API key.'));
+  assert(agyUsage(JSON.stringify(agy.usage), 'Gemini Helium (High)'));
+  const spent = structuredClone(agy.usage);
+  spent.command.data.groups[0].buckets[1].remaining_fraction = 0;
+  assert(!agyUsage(JSON.stringify(spent), 'Gemini Helium (High)'));
+  spent.command.data.groups.unshift({ ...agy.usage.command.data.groups[0], description: 'Models within this group: Other' });
+  assert(agyUsage(JSON.stringify(spent), 'Other (High)'));
+  assert(!agyUsage(JSON.stringify(spent), 'Unlisted'));
+  for (const raw of ['', '{}', '{"command":{"data":{"groups":[]}}}', 'text']) assert(!agyUsage(raw));
+  assert.equal(checkedSession(agy.session).model, 'Gemini Helium (High)');
+  for (const mode of ['auto', 'accept-edits', undefined])
+    assert.throws(() => checkedSession({ ...agy.session, modes: { currentModeId: mode } }), /asks before/);
+  assert.equal(settings.useG1Credits, false);
+});
+
+test('Antigravity conversations keep reasoning private, ask through BuildSpace and use its own settings folder', async t => {
+  const { open, transport, writes, cwd } = setup(t, 'antigravity');
+  const chat = await open();
+  assert.equal(chat.key, 'antigravity-session');
+  assert(transport.args.includes('--sandbox'));
+  assert(!transport.args.some(a => /skip-permissions|accept-edits|^auto$/.test(a)));
+  const home = transport.args[transport.args.indexOf('--gemini-dir') + 1];
+  assert.deepEqual(JSON.parse(readFileSync(path.join(home, 'antigravity-cli', 'settings.json'))), settings);
+  await assert.rejects(chat.send('/swarm'), /ordinary/);
+  const turn = chat.send('test');
+  await untilSent(writes);
+  const update = u => transport.receive({ method: 'session/update', params: { sessionId: 'session', update: u } });
+  const say = text => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'private' } });
+  say('Let me look.');
+  update({ sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Run tests', kind: 'execute' });
+  const ask = (id, sessionId = 'session') => transport.receive({ id, method: 'session/request_permission', params: { sessionId,
+    toolCall: { toolCallId: 'c' + id, title: 'Run tests', kind: 'execute', rawInput: { command: 'npm test' } },
+    options: [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] } });
+  ask(50, 'other');
+  assert.equal(writes.at(-1).error.code, -32601);
+  ask(51);
+  const [request] = chat.pending();
+  assert.equal(request.command, 'npm test');
+  assert.equal(request.canAccept, true);
+  await chat.decide(request.request, true);
+  assert.deepEqual(writes.at(-1).result, { outcome: { outcome: 'selected', optionId: 'yes' } });
+  transport.receive({ id: 52, method: 'fs/write_text_file', params: { sessionId: 'session', path: path.join(cwd, 'x'), content: '' } });
+  assert(writes.at(-1).error);
+  say('{"type":"completion",');
+  say('"content":"done"}');
+  transport.receive({ id: transport.prompt, result: { stopReason: 'end_turn' } });
+  assert.equal((await turn).text, '{"type":"completion","content":"done"}');
+  assert.doesNotMatch(JSON.stringify(chat.snapshot()), /private/);
+  transport.quota = {};
+  await assert.rejects(chat.send('again'), /quota/);
+});
+
+test('Antigravity stops if its mode changes, and never starts beside project hooks', async t => {
+  const { open, transport, writes, cwd } = setup(t, 'antigravity');
+  const chat = await open();
+  const turn = chat.send('test');
+  await untilSent(writes);
+  transport.receive({ method: 'session/update', params: { sessionId: 'session', update: { sessionUpdate: 'current_mode_update', currentModeId: 'auto' } } });
+  await assert.rejects(turn, /unknown/);
+  assert(chat.disconnected);
+  mkdirSync(path.join(cwd, '.agents'));
+  writeFileSync(path.join(cwd, '.agents', 'hooks.json'), '{}');
+  await assert.rejects(open(), /hooks/);
 });

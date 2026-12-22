@@ -1,9 +1,9 @@
 import { showModal } from './modal.js';
 import { agentState, galaxy, feed } from '../shared/team-view.js';
 import { timeLeft } from '../shared/budget.js';
+import { teamProviders, providerMixes, providerName as label, reviewedBy } from '../shared/providers.js';
 
 const $ = id => document.getElementById(id);
-const label = v => v === 'claude-code' ? 'Claude Code' : v === 'codex' ? 'Codex' : v;
 const title = a => a ? a.name + ' · ' + label(a.provider) : 'You';
 
 export function createTeamView({ h, render, enter, browse, navigate }) {
@@ -139,7 +139,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     const spaces = [['', 'Project folder'], ...(project.workspaces ?? []).map(w => [w.id, w.name])];
     act('create', { parent: parent?.id }, 'Add ' + kind + '?',
       'Open a new read-only conversation with your local subscription login. No prompt is sent yet.', {
-        provider: ['Provider', select([['claude-code', 'Claude Code'], ['codex', 'Codex']])],
+        provider: ['Provider', select(teamProviders)],
         name: field('Name', kind === 'Sun' ? 'Sun' : ''),
         role: field('Role', kind === 'Sun' ? 'Lead reviewer' : ''),
         workspace: ['Working directory', select(spaces)],
@@ -221,7 +221,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
       'Uses subscription turns. The Sun receives recent project objectives and summaries. Selected excerpts go to the Sun and assigned sessions. Only include files safe to share. No edits or commands.', {
         text: text('Objective'),
         paths: text('Optional relative paths, one per line. First 3,500 characters each.'),
-        providers: ['Worker providers', select([['both','Claude Code and Codex'], ['codex','Codex'], ['claude-code','Claude Code']])],
+        providers: ['AIs the Sun can use', select(providerMixes())],
         turns: budget('Total turns including planning and review', 12, 500),
         minutes: budget('Minutes of agent work', 15, 240),
         concurrency: budget('Simultaneous scheduled turns', 2, 16),
@@ -304,7 +304,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
       .map(d => data().tasks.find(p => p.id === d.prerequisite));
     const delegated = data().messages.some(m => m.task === t.id && m.type === 'delegation-request');
     return h('article', { class: 'team-card', 'data-ref': t.id },
-      h('strong', {}, t.title), note(t.status + ' · ' + title(a)),
+      h('strong', {}, t.title), note([t.status, title(a), reviewedBy(t, data())].filter(Boolean).join(' · ')),
       dependencies.map(p => note('Requires ' + p.title + ' · ' + p.status)),
       [t.instructions, t.description, t.criteria, t.summary].filter(Boolean).map(block),
       row(a && button('Inspect', () => inspect(a.id)),

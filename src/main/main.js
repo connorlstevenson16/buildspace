@@ -770,7 +770,7 @@ function cleanStrayShortcutSoon() {
 
 app.whenReady().then(() => {
   db = openDb(path.join(app.getPath('userData'), DB_FILE));
-  adapter.bindManaged(db);
+  adapter.bindManaged(db, { data: app.getPath('userData') });
   cleanStrayShortcuts();
   log(`data folder: ${app.getPath('userData')}${app.isPackaged ? ' (installed app)' : ''}`);
   if (dataMigration !== 'none') log(`old Project Buddy data: ${dataMigration}`);

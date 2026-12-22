@@ -527,6 +527,16 @@ export function orchestration(db, projectId, monitor) {
         },
         transition: (id, actor, ...args) => commands(id, actor, true).transition(...args),
         ongoing: active,
+        team: () => all("SELECT * FROM orch_agents WHERE scope=? AND retired IS NULL AND parent IS NOT NULL ORDER BY kind='moon',rowid", scope),
+        // Turns left after everything still planned, so an optional extra
+        // look never uses up what the approved work needs.
+        spare(run, author) {
+          const c = coordination(run);
+          if (!c) return true;
+          const { planned } = one(`SELECT COALESCE(SUM(CASE WHEN t.status='pending' THEN 3 ELSE 2 END + (a.kind='moon')),0) planned
+            FROM orch_tasks t JOIN orch_agents a ON a.id=t.assignee WHERE t.run=? AND t.assignee!=? AND t.finished IS NULL AND t.status!='review'`, run, author.id);
+          return c.limits.turns - c.used > planned + 2 + (author.kind === 'moon');
+        },
         settle: fn => transaction(db, () => { verify(); return fn(); }),
         settled: (id, actor, ...args) => commands(id, actor, true, true).transition(...args),
       }, run, managed);

@@ -1,6 +1,7 @@
 import { briefing, excerpts, reviewPrompt } from './briefing.js';
 import { bounds, parsePlan, planPrompt } from './plan.js';
 import { timeLeft } from '../../shared/budget.js';
+import { allowedProviders } from '../../shared/providers.js';
 
 function check(ok, message = 'Coordination paused. Review current state.') {
   if (!ok) throw new Error(message);
@@ -24,7 +25,12 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
     'This plan has already started.');
   const automatic = asking && input.automatic === true && prefs.policy === 'autonomous';
   const limits = fresh ? bounds(input, prefs.policy) : before.limits;
-  const available = { ...limits, turns: limits.turns - (before?.used ?? 0) };
+  // Plan only with AIs that are installed here.
+  const installed = asking && await managed.installed?.();
+  const available = { ...limits, turns: limits.turns - (before?.used ?? 0),
+    providers: allowedProviders(limits.providers).filter(p => !installed || installed.includes(p)) };
+  check(available.providers.length, 'None of the chosen AIs is installed.');
+  check(!running.has(id), 'Another pass is already running.');
   const epoch = before?.epoch ?? 0;
   const team = initial.agents.filter(a => !a.retired && !a.native && !a.manual && a.id !== lead.id &&
     managed.find(id, a.session_key)?.disconnected === false);
@@ -156,7 +162,8 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
     }
     save('summarizing');
     const chars = Math.floor(25000 / s.tasks.length);
-    const reports = s.tasks.map(t => ({ title: t.title.slice(0, Math.floor(chars / 5)),
+    const author = t => s.agents.find(a => a.id === t.assignee);
+    const reports = s.tasks.map(t => ({ worker: author(t)?.name, provider: author(t)?.provider, title: t.title.slice(0, Math.floor(chars / 5)),
       criteria: t.criteria?.slice(0, Math.floor(chars / 5)), evidence: t.summary?.slice(0, Math.floor(chars / 2)) }));
     const report = await ask(reviewPrompt(briefing(lead, null, prefs.policy, project.name), objective, reports));
     check(report.length <= 32000, 'Summary too long.');
@@ -228,9 +235,15 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
           inflight.set(recipient, { message, done });
         };
         // Finish what is under way before handing out more work.
+        let again = false;
         for (const mid of [...authorized]) {
           const m = messages.get(mid);
-          if (m?.recipient && m.delivery === 'pending' && routed.get(mid)?.status === 'queued' &&
+          const helper = agents.get(m?.recipient);
+          if (broker.optional(mid) && (!helper || helper.manual || managed.find(id, helper.session_key)?.disconnected !== false)) {
+            authorized.delete(mid);
+            authorized.add(broker.skip(mid));
+            again = true;
+          } else if (m?.recipient && m.delivery === 'pending' && routed.get(mid)?.status === 'queued' &&
               !jobs.find(t => t.id === m.task)?.reconcile) send(m.recipient, () => mid);
         }
         const done = new Set(jobs.filter(t => t.status === 'completed').map(t => t.id));
@@ -245,6 +258,7 @@ export async function coordinate({ api, managed, project, input, lead, view, cha
           send(a.parent, () => broker.delegate(t.id));
           if (slots < before) queued.add(a.id);
         }
+        if (again) continue;
         if (!inflight.size) break;
         await Promise.race([...inflight.values()].map(j => j.done));
       }

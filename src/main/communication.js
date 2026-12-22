@@ -54,6 +54,22 @@ export function createCommunication(context, run, managed) {
     check(worker.workspace === t.workspace && worker.parent, 'Invalid delegation workspace or parent.');
     return worker;
   }
+  // When everyone above the author runs on the author's own AI, a different AI on
+  // the team looks first. It's a preference: nobody free means the work goes on.
+  function secondLook(author, r) {
+    if ([agent(author.parent), agent(r.lead)].some(a => a.provider !== author.provider) || !context.spare(run, author)) return null;
+    return context.team().find(a => {
+      const view = !a.native && !a.manual && a.provider !== author.provider && managed.find(projectId, a.session_key);
+      return view && !view.busy && !view.disconnected;
+    }) ?? null;
+  }
+  const looksFirst = m => m.stage === 'peer' && m.task && m.destination;
+  // Carry on without the extra look. The report still says who reviewed it.
+  function passOn(m) {
+    const t = task(run, m.task);
+    return queue({ sender: t.assignee, recipient: m.destination, task: t.id, type: 'completion', content: t.summary,
+      stage: 'report', replyTo: m.id });
+  }
   function delegate(taskId) {
     return write(() => {
       running();
@@ -185,10 +201,12 @@ export function createCommunication(context, run, managed) {
     if (m.stage === 'work') {
       if (['completion', 'review-request'].includes(reply.type)) settled(run, actor, t.id, 'review', reply.content);
       if (['question', 'blocker'].includes(reply.type)) settled(run, actor, t.id, 'blocked', reply.content);
+      const look = ['completion', 'review-request'].includes(reply.type) && secondLook(actor, r);
+      if (look) return queue({ ...packet, type: 'review-request', recipient: look.id, destination: actor.parent, stage: 'peer' });
       return queue({ ...packet, recipient: actor.parent, stage: 'report' });
     }
     if (m.stage === 'compose') return queue({ ...packet, recipient: m.destination, stage: 'peer' });
-    if (m.stage === 'peer') return queue({ ...packet, recipient: m.sender, stage: 'report' });
+    if (m.stage === 'peer') return queue({ ...packet, recipient: m.destination ?? m.sender, stage: 'report' });
     // An open question or blocker is answered by whoever above the worker can:
     // its parent first, then the Sun. Only what neither can settle reaches the user.
     if (m.stage === 'report' && t?.status === 'blocked' && ['question', 'blocker'].includes(m.type) &&
@@ -221,6 +239,7 @@ export function createCommunication(context, run, managed) {
         prerequisites: t ? context.prerequisites(t.id).map(p => ({ title: p.title, summary: p.summary?.slice(0, 1500) })) : undefined,
         kind: m.type, content: m.content, role: agent(m.recipient).role,
         from: m.sender ? agent(m.sender).role : 'local user',
+        submission: t && m.stage === 'report' && m.sender !== t.assignee ? t.summary : undefined,
         to: m.destination ? agent(m.destination).role : undefined,
         objective: m.stage === 'delegate' && r.lead === m.recipient ? r.objective : undefined,
         task: t ? { title: t.title, instructions: t.instructions, criteria: t.criteria, description: m.stage === 'work' ? t.description : undefined } : undefined,
@@ -247,11 +266,18 @@ export function createCommunication(context, run, managed) {
         return respond(m, reply, checked.t, checked.r);
       });
     } catch (error) {
+      let next = null;
       settle(() => {
         const current = read(id);
         if (!['reserved', 'sent'].includes(current.status)) return;
         // Nothing reached the provider and nobody took over: keep it queued so
         // a pause, a mode change or a failed check never strands the task.
+        if (looksFirst(m) && (current.status === 'sent' || ongoing()?.status === 'running')) {
+          mark(m, current.status === 'sent' ? 'uncertain' : 'failed', turn);
+          exec("UPDATE orch_messages SET delivery='failed' WHERE id=? AND delivery='pending'", id);
+          next = passOn(m);
+          return;
+        }
         if (current.status === 'reserved' && current.delivery === 'pending' && ongoing()?.id === run &&
             Object.entries(JSON.parse(current.guards)).every(([a, generation]) => agent(a).generation === generation)) {
           return mark(m, 'queued');
@@ -264,12 +290,23 @@ export function createCommunication(context, run, managed) {
         mark(m, current.status === 'sent' ? 'uncertain' : 'failed', turn);
         exec("UPDATE orch_messages SET delivery='failed' WHERE id=? AND delivery='pending'", id);
       });
+      if (next) return next;
       throw error;
     }
   }
 
   return {
     delegate, discuss, followUp, revise, reassign, deliver,
+    optional: id => looksFirst(read(id)),
+    skip(id) {
+      return write(() => {
+        const m = read(id);
+        check(looksFirst(m) && m.status === 'queued', 'Only an optional review can be skipped.');
+        mark(m, 'failed');
+        exec("UPDATE orch_messages SET delivery='failed' WHERE id=?", id);
+        return passOn(m);
+      });
+    },
     async relay(id, limit = 3) {
       check(Number.isInteger(limit) && limit >= 1 && limit <= 6, 'Invalid exchange limit.');
       for (let i = 0; id && i < limit; i++) {

@@ -1,29 +1,33 @@
 // Owned provider conversations in main only. Never promote a watched session,
 // take a path/command from a message, or hand an agent the user control handle.
 import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import { verifyWorkspace } from '../workspaces.js';
 import { executable } from './stdio.js';
 import { openClaude } from './claude-code/managed.js';
 import { openCodex } from './codex/managed.js';
+import { openAntigravity } from './antigravity/managed.js';
 
 const providers = new Map([
   ['claude-code', { program: 'claude', open: openClaude }],
-  ['codex', { program: 'codex', open: openCodex }],
+  ['codex', { program: 'codex', open: openCodex, prefix: 'codex-' }],
+  ['antigravity', { program: 'agy', open: openAntigravity, prefix: 'antigravity-' }],
 ]);
 
 export function managedCapabilities(provider) {
   const supported = providers.has(provider);
   return {
     managed: supported, structured: supported, followUp: supported, interrupt: supported,
-    approvalRequests: provider === 'codex', resumeManaged: false, terminal: false,
+    approvalRequests: ['codex', 'antigravity'].includes(provider), resumeManaged: false, terminal: false,
     workspaceWrites: false, nativeHelperControl: false,
   };
 }
 
-export function createManagedSessions(db, { resolve = executable, connect, read } = {}) {
+export function createManagedSessions(db, { resolve = executable, connect, read, data = null } = {}) {
   const sessions = new Map();
   const transports = new WeakMap();
   let closing = false;
+  const home = data && path.join(data, 'antigravity');
 
   async function prepare({ provider, projectId, workspaceId = null }) {
     const adapter = providers.get(provider);
@@ -62,7 +66,7 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
     const { adapter, file, cwd } = await prepare(options);
     if (!file) return { capabilities, installed: false, ready: false };
     try {
-      await adapter.open({ cwd, file, inspect: true, connect, read, emit() {} });
+      await adapter.open({ cwd, file, inspect: true, connect, read, home, emit() {} });
       return { capabilities, installed: true, ready: true };
     } catch (err) {
       return { capabilities, installed: true, ready: false, reason: err.message };
@@ -96,9 +100,9 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
         try { listener(structuredClone(events.at(-1))); } catch { subscribers.delete(listener); }
       }
     }
-    const session = await adapter.open({ file, cwd, emit, connect, read });
+    const session = await adapter.open({ file, cwd, emit, connect, read, home });
     try { await revalidate(); } catch (error) { session.close(); throw error; }
-    const key = provider === 'codex' ? 'codex-' + session.id : session.id;
+    const key = (adapter.prefix ?? '') + session.id;
     if (sessions.has(key) || disconnected) {
       session.close();
       throw new Error('Unavailable or duplicate provider session.');
@@ -190,6 +194,11 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
 
   return {
     readiness, open,
+    // Which AIs are installed here. Missing ones are normal.
+    async installed() {
+      const found = await Promise.all([...providers].map(async ([id, p]) => await resolve(p.program) ? id : null));
+      return found.filter(Boolean);
+    },
     observations() {
       if (!sessions.size) return [];
       const projects = db.listProjects();

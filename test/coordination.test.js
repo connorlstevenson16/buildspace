@@ -7,6 +7,7 @@ import { openDb } from '../src/main/db.js';
 import { createTeamController } from '../src/main/team.js';
 import { bounds, parsePlan } from '../src/main/orchestration/plan.js';
 import { excerpts } from '../src/main/orchestration/briefing.js';
+import { allowedProviders, providerMixes, reviewedBy } from '../src/shared/providers.js';
 
 const agent = (key, parent = 'sun') => ({ key, parent, provider: 'codex', name: key, role: 'analyst' });
 const task = (key, worker = 'alice', dependsOn = []) => ({ key, worker, title: key,
@@ -44,7 +45,7 @@ function setup(t, plan = proposal(), policy = 'autonomous') {
             hooks.overlap--;
             await hooks.after?.(body);
             const type = body.kind === 'delegation-request' ? 'assignment' :
-              body.kind === 'assignment' ? 'completion' : 'summary';
+              body.kind === 'assignment' ? 'completion' : body.kind === 'review-request' ? 'review-result' : 'summary';
             const reply = body.team ? plan : body.reports ? 'Consolidated results' :
               { type, content: type + ' evidence' };
             return { status: 'completed', turnId: 'receipt-' + sent.length,
@@ -66,8 +67,8 @@ function setup(t, plan = proposal(), policy = 'autonomous') {
   const read = () => teams.read(project.id);
   const act = (action, args = {}) => teams.act(project.id, { action, confirmed: true,
     revision: read().revision, run: read().runs.find(r => !r.finished)?.id ?? null, ...args });
-  async function start(args = {}) {
-    const lead = await act('create', { provider: 'claude-code', name: 'Lead', role: 'lead' });
+  async function start({ sun = 'claude-code', ...args } = {}) {
+    const lead = await act('create', { provider: sun, name: 'Lead', role: 'lead' });
     return act('plan', { agent: lead, text: 'Investigate a regression', automatic: policy === 'autonomous', ...args });
   }
   function reopen() {
@@ -411,4 +412,58 @@ test('a lost turn can be tried again by the same worker only after the user reco
   assert(sent.length > before);
   assert.equal(read().tasks[0].status, 'review');
   assert.equal(read().tasks[0].retries, 1);
+});
+
+const using = (provider, key, parent) => ({ ...agent(key, parent), provider });
+const looks = sent => sent.filter(s => s.body.kind === 'review-request');
+
+test('any AI can lead or work, and the same AI can report to itself', async t => {
+  assert.deepEqual(bounds({}, 'approval').providers, ['claude-code', 'codex', 'antigravity']);
+  assert.deepEqual(allowedProviders('both'), ['claude-code', 'codex']);
+  assert.equal(providerMixes().length, 7);
+  for (const [value] of providerMixes()) assert(bounds({ providers: value }, 'approval').providers.length);
+  for (const provider of ['claude-code', 'codex', 'antigravity']) {
+    const { start, read, sent } = setup(t, { agents: [using(provider, 'alice')], tasks: [task('one')] });
+    await start({ sun: provider });
+    assert.equal(read().coordination.phase, 'review');
+    assert.equal(sent.length, 5);
+    assert.equal(reviewedBy(read().tasks[0], read()), 'Reviewed by the same AI');
+  }
+});
+
+test('a different AI looks first when the Sun and the author share one', async t => {
+  const { start, read, sent } = setup(t, { agents: [using('claude-code', 'alice'), using('antigravity', 'bob')],
+    tasks: [task('one'), task('two', 'bob')] });
+  await start({ turns: 20 });
+  assert.equal(looks(sent).length, 1);
+  const { tasks, agents, messages } = read();
+  const one = tasks.find(t => t.title === 'one');
+  assert.equal(messages.find(m => m.type === 'review-request').recipient, agents.find(a => a.name === 'bob').id);
+  assert.equal(sent.find(s => s.body.submission)?.body.submission, 'completion evidence');
+  assert.equal(reviewedBy(one, read()), 'Reviewed by a different AI (Antigravity)');
+  assert.equal(read().coordination.phase, 'review');
+});
+
+test('work never waits for a different AI that is closed, failing or beyond the budget', async t => {
+  const plan = { agents: [using('claude-code', 'alice'), using('codex', 'bob')], tasks: [task('one'), task('two', 'bob')] };
+  const tight = setup(t, plan);
+  await tight.start({ turns: 8 });
+  assert.equal(looks(tight.sent).length, 0);
+  assert.equal(tight.read().coordination.phase, 'review');
+  const failing = setup(t, plan);
+  failing.hooks.reply = body => body.kind === 'review-request' ? 'not json' : undefined;
+  await failing.start({ turns: 20 });
+  assert.equal(failing.read().coordination.phase, 'review');
+  const one = failing.read().tasks.find(t => t.title === 'one');
+  assert.equal(one.reconcile, 0);
+  assert.equal(reviewedBy(one, failing.read()), 'Reviewed by the same AI');
+  const closed = setup(t, plan);
+  closed.hooks.after = async body => {
+    if (body.kind === 'assignment' && body.task.title === 'one') setImmediate(() => {
+      const bob = closed.read().agents.find(a => a.name === 'bob');
+      if (closed.read().dispatch.some(d => d.stage === 'peer' && d.status === 'queued')) closed.views.get(bob.session_key).disconnected = true;
+    });
+  };
+  await closed.start({ turns: 20 });
+  assert.notEqual(closed.read().tasks.find(t => t.title === 'one').status, 'blocked');
 });

@@ -2,6 +2,7 @@ import { coordinate } from './orchestration/coordinator.js';
 import { briefing } from './orchestration/briefing.js';
 import { createClock } from './orchestration/clock.js';
 import { timeLeft } from '../shared/budget.js';
+import { allowedProviders } from '../shared/providers.js';
 import { randomUUID } from 'node:crypto';
 
 function requireState(ok, message = 'Project changed. Refresh and try again.') {
@@ -142,8 +143,8 @@ export function createTeamController({ db, managed, monitor, changed }) {
     if (running.has(id) && !guard) requireState(['cancel','pause','priority','cancelTask','ack'].includes(input.action),
       'Wait for this pass to finish, or pause it.');
     if (cycle && !guard && run.status === 'planning') requireState(input.action === 'cancel', 'Approve the proposed plan, ask for a new one or cancel.');
-    if (cycle && ['assign', 'replace'].includes(input.action)) requireState(cycle.limits.providers === 'both' ||
-      cycle.limits.providers === agent?.provider, 'Provider outside the approved plan.');
+    if (cycle && ['assign', 'replace'].includes(input.action)) requireState(
+      allowedProviders(cycle.limits.providers).includes(agent?.provider), 'Provider outside the approved plan.');
     switch (input.action) {
       case 'create': {
         confirmed();

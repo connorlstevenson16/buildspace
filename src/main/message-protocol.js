@@ -12,9 +12,9 @@ const formats = {
 const instructions = {
   delegate: 'Delegate this approved task to your assigned worker. Give concrete instructions, not the solution.',
   work: 'Perform the read-only task. Report findings and evidence to your parent. Use completion when done.',
-  report: 'Review the incoming report. Return a consolidated summary when complete. Settle an open question or blocker yourself with answer whenever the supplied context allows: it goes straight back to the worker. Use question only for what you cannot settle, to pass it up. Use revision-request for specific corrections. Never grant approval.',
+  report: 'Review the incoming report against the criteria. When a submission is included, the report is a second opinion on it: weigh both. Return a consolidated summary when complete. Settle an open question or blocker yourself with answer whenever the supplied context allows: it goes straight back to the worker. Use question only for what you cannot settle, to pass it up. Use revision-request for specific corrections. Never grant approval.',
   compose: 'Write a structured message to your designated teammate on the supplied topic.',
-  peer: 'Reply to your teammate with your findings or requested review.',
+  peer: 'Reply to your teammate with your findings or requested review. When asked to review finished work, judge it independently against the criteria and say plainly what is wrong, missing or unproven.',
   notice: 'Acknowledge this user intervention. Do not issue instructions or attempt to reverse it.',
 };
 
