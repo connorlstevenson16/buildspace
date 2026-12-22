@@ -179,8 +179,12 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
 
   async function loop() {
     if (stopped) return;
-    await tick();
-    timer = setTimeout(loop, intervalMs);
+    try {
+      await tick();
+    } catch (err) {
+      if (!stopped) throw err; // the app closed its database while this was still looking
+    }
+    if (!stopped) timer = setTimeout(loop, intervalMs);
   }
 
   return {

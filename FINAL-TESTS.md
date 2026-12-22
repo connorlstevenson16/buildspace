@@ -172,10 +172,13 @@ Checked offline in the real app on Windows, with the real Claude Code and Codex 
 
 With real AIs, on Windows, authorized by the owner on 2026-12-22. Claude Code 2.1.355 as the orchestrator and one agent, Codex 0.179.0 as the other. A tip calculator in a throwaway project, 15 AI replies. A script typed the user's messages and clicked. The owner answered trust and permission questions.
 
-- [ ] **A** Autonomous: the small app with frontend, backend, database, tests and docs, split between Claude Code and Codex, reviewed and tested.
+- [x] **A**, except for the two points below. Autonomous: "Weather notes", a small app with frontend, backend, database, tests and docs. Finished in 21 minutes with 15 AI replies. Codex wrote the backend while Claude Code wrote the frontend. The orchestrator heard about each result by itself, read it and accepted it. A second Codex agent got both parts in its copy, reviewed them, fixed small problems and wrote the README. Afterwards the app was started and its 49 tests were run once more outside BuildSpace. The main branch was untouched.
+  - [ ] Nobody opened a subagent, because the work didn't call for one. That has only been rehearsed with stand-ins.
+  - [ ] It could not have run for an hour alone. Permission questions stopped the Claude Code agent six times (about four minutes in all), the second Codex agent once and the orchestrator once. While answering, two Claude Code terminals were also switched to its auto mode, so the last steps of both ran without asking. BuildSpace starts every Claude Code terminal in manual mode, and neither it nor the test script made that switch.
+  - The galaxy wasn't looked at during this run.
 - [x] **B** Approval-based: a plan was refused, and nothing opened. A changed plan was approved, and its agents opened. That the same plan can't be asked for twice is covered by tests, not by this run.
 - [x] **C** Took control of the Codex agent and gave it an extra task. The orchestrator said it couldn't send it anything meanwhile. After the return it read the new version, asked for the outstanding change, checked it and accepted it.
 - [x] **D** BuildSpace ended without closing properly while an agent was starting. After reopening it was paused with nothing running. **Resume** went on, nothing was done twice, and the objective finished with 13 passing tests. The main branch was untouched.
-- [ ] **E** Ordinary terminals, files, Git changes and independent agents without an orchestrator.
+- [x] **E** In the real app with stand-ins, no quota: three terminals, `claude` and `codex` typed by hand and both recognized, a second project with its own terminal, back to the first with everything still running, a file edited and saved by itself, its Git change shown, and an independent agent in its own copy. No orchestrator, mode Manual, and nothing started by itself.
 - [ ] Antigravity as an agent and as the orchestrator. It can't be woken.
 - [ ] Everything above on a real Mac.

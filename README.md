@@ -232,7 +232,7 @@ The same menu has **Pause the team**, **Stop the team** and **Team settings**: w
 
 ### Good to know
 
-- With a task from an approved plan, an agent may edit files in its own copy without asking. Claude Code still asks before it runs most commands, so a Claude agent can stop until you answer. Codex runs commands inside its own sandbox and asks for anything outside it.
+- With a task from an approved plan, an agent may edit files in its own copy without asking. Claude Code still asks before it runs most commands, so a Claude agent can stop until you answer. If you pick an answer that turns on Claude's auto mode, that terminal stops asking. **Shift+Tab** in it switches back. Codex runs commands inside its own sandbox and asks for anything outside it.
 - Test commands you save run on each finished task, in that agent's copy, with your account's access to the computer. API keys are removed first.
 - The first time you use Codex this way, it says **Hooks need review**. Choose **Review hooks**, check that all three commands start with `buildspace hook` and trust them. It asks once, and again if an update changes them.
 - One AI reads what another one wrote, so parts of a Codex conversation can reach Claude, for example. Messages are also saved in BuildSpace's data folder. Keep secrets out.

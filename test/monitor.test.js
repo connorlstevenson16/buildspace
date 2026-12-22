@@ -32,6 +32,23 @@ function setup() {
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
+test('closing the app during a check is not an error', async () => {
+  const db = openDb(':memory:');
+  db.addProject('demo', project);
+  let answer;
+  const mon = createMonitor({ db, onSnapshot() {}, adapter: {
+    list: async () => [{ key: 'k1', shortId: 'abcd1234', name: 'fix', kind: 'background', cwd: project, pid: null, state: 'done', activity: 'idle', waitingFor: null, startedAt: 1 }],
+    readTranscript: () => new Promise((r) => { answer = r; }),
+    listSubagents: async () => [],
+  } });
+  const running = mon.start();
+  while (!answer) await new Promise((r) => setImmediate(r));
+  mon.stop();
+  db.close();
+  answer(null);
+  await running;
+});
+
 test('counts changed files once per finish, not on every poll', async () => {
   const t = setup();
   await t.mon.poll();
