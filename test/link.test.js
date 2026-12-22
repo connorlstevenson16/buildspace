@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLinks, parseRequest } from '../src/main/link.js';
@@ -49,6 +49,46 @@ test('the hook adds only what is new, and never gets in the way of a message', a
   const { links } = setup(t, async (who, request) => { assert.deepEqual(request, { command: 'hook', args: {} }); if (who === 'Broken') throw new Error('Oops'); return news[who]; });
   const replies = await Promise.all([run(links.add('Data'), 'hook'), run(links.add('Quiet'), 'hook'), run(links.add('Broken'), 'hook'), run(null, 'hook')]);
   assert.deepEqual(replies, [{ code: 0, out: 'Fixed the logo.', err: '' }, ...Array(3).fill({ code: 0, out: '', err: '' })]);
+});
+
+test('an answer nobody picks up is noticed, and one that is picked up too', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'bs-link-')), settled = [];
+  const links = createLinks({ root: path.join(root, 'link'), every: 10, patience: 150, handle: async (_who, _request, id) => 'for ' + id, settled: (who, id, taken) => settled.push([who, id, taken]) });
+  t.after(() => { links.close(); rmSync(root, { recursive: true, force: true, maxRetries: 3 }); });
+  const dir = links.add('Data'), id = '0123abcd-0000-4000-8000-000000000000';
+  assert.equal((await run(dir, 'updates')).code, 0);
+  writeFileSync(path.join(dir, 'ask-' + id + '.json'), '{"command":"updates"}'); // its command was stopped
+  for (let i = 0; i < 100 && settled.length < 2; i++) await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(settled.map(s => [s[0], s[2]]), [['Data', true], ['Data', false]]);
+  assert.equal(settled[1][1], id);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('an agent can’t make the app write somewhere else', async t => {
+  const { root, links } = setup(t, async () => 'owned'), dir = links.add('Data'), id = '0123abcd-0000-4000-8000-000000000001';
+  const target = path.join(root, 'profile'); writeFileSync(target, 'mine');
+  for (const name of ['draft-', 'answer-']) linkSync(target, path.join(dir, name + id + '.json'));
+  writeFileSync(path.join(dir, 'ask-' + id + '.json'), '{"command":"team"}');
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(readFileSync(target, 'utf8'), 'mine');
+  assert.match(readFileSync(path.join(dir, 'answer-' + id + '.json'), 'utf8'), /owned/);
+  // The same for the whole folder.
+  const other = path.join(root, 'other'), two = links.add('Page'); mkdirSync(other);
+  rmSync(two, { recursive: true }); symlinkSync(other, two, 'junction');
+  writeFileSync(path.join(other, 'ask-' + id + '.json'), '{"command":"team"}');
+  await new Promise(r => setTimeout(r, 200));
+  assert.deepEqual(readdirSync(other), ['ask-' + id + '.json']);
+});
+
+test('in the shell Claude Code uses, a text is only ever a text', { skip: process.platform === 'win32' && !existsSync('C:/Program Files/Git/bin/bash.exe') }, async t => {
+  const seen = [], { links } = setup(t, async (_who, request) => { seen.push(request.args.name); return 'ok'; }), dir = links.add('Data');
+  const texts = ['x&whoami', 'a b" & whoami & rem ', '/login works', 'R&D is at 100% of %PATH%', 'C:\\new\\folder; $HOME `id`'];
+  const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'sh';
+  for (const text of texts) {
+    const out = await new Promise(done => execFile(bash, ['-c', '"$CLI" note "$TEXT"'], { env: { ...process.env, CLI: path.join(cli, 'buildspace').replaceAll('\\', '/'), TEXT: text, BUILDSPACE_LINK: dir, BUILDSPACE_APP: process.execPath }, windowsHide: true }, (_e, a, b) => done(a + b)));
+    assert.equal(out.trim(), 'ok');
+  }
+  assert.deepEqual(seen, texts.map(s => s.trim()));
 });
 
 test('only known commands and plain text get through', () => {

@@ -7,6 +7,9 @@ import { aiTerminalSpec, withProgramFolder } from './platform.js';
 
 export const cliFolder = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli');
 const ABOUT = 'You are in a BuildSpace terminal. Before your first reply, run the command: buildspace brief. It says who you are here and which buildspace commands you can use.';
+// On Windows, PowerShell hands a .cmd file to cmd.exe, which would run part of a text as a command of its
+// own. So Claude Code only gets `buildspace` without a question in its Bash tool, where that can't happen.
+const CLAUDE = ABOUT + ' Always run buildspace commands with the Bash tool, one at a time.';
 const BEGIN = 'Run the command: buildspace brief. Then do the task it gives you.';
 
 // The AI program itself runs these, for this launch only. Nothing in the user's own settings or
@@ -25,9 +28,9 @@ const HOOKS = {
 // doesn't say whether permission rules for one launch replace the user's own, so none are passed.
 const agy = ['--settings', { env: 'BUILDSPACE_AGY_SETTINGS' }];
 // `buildspace` commands never need a question of their own: the app decides on every one of them.
-// The -agent files also let an agent with an approved task edit files inside its own copy.
+// The -agent file also lets an agent with an approved task edit files inside its own copy, and nowhere else.
 const settings = (tool, edits) => path.join(cliFolder, tool + (edits ? '-agent' : '-hooks') + '.json');
-const claude = ['--permission-mode', 'manual', '--append-system-prompt', ABOUT, '--settings', { env: 'BUILDSPACE_CLAUDE_HOOKS' }];
+const claude = ['--permission-mode', 'manual', '--append-system-prompt', CLAUDE, '--settings', { env: 'BUILDSPACE_CLAUDE_HOOKS' }];
 // Its sandbox may write in the copy and in this terminal's own request folder, nowhere else.
 const codex = ['--ask-for-approval', 'on-request', '--sandbox', 'workspace-write', '--add-dir', { env: 'BUILDSPACE_LINK' }, '-c', 'developer_instructions=' + ABOUT,
   '-c', { env: 'BUILDSPACE_CODEX_HOOKS' }, '-c', { env: 'BUILDSPACE_CODEX_END' }, '-c', { env: 'BUILDSPACE_CODEX_ASK' }];

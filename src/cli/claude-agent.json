@@ -3,9 +3,9 @@
     "allow": [
       "Edit(*)",
       "Write(*)",
-      "Bash(buildspace *)",
-      "PowerShell(buildspace *)"
-    ]
+      "Bash(buildspace *)"
+    ],
+    "blockWritesOutsideWorkingDirectories": true
   },
   "hooks": {
     "UserPromptSubmit": [

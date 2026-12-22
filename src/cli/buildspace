@@ -1,3 +1,6 @@
 #!/bin/sh
 # For Mac terminals and Git Bash. Windows terminals use buildspace.cmd.
-ELECTRON_RUN_AS_NODE=1 exec "$BUILDSPACE_APP" "$(dirname "$0")/buildspace.mjs" "$@"
+# Git Bash would turn a text like "/login works" into a Windows path, so that is switched off and
+# the folder is written the Windows way here.
+here=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ELECTRON_RUN_AS_NODE=1 exec "$BUILDSPACE_APP" "$here/buildspace.mjs" "$@"

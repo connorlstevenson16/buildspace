@@ -51,7 +51,7 @@ export const states = {
   clarification: ['working', 'user', 'blocked', 'review', 'ready', 'failed', 'cancelled'],
   user: ['working', 'clarification', 'blocked', 'review', 'ready', 'failed', 'cancelled'],
   blocked: ['working', 'dependency', 'ready', 'user', 'clarification', 'review', 'failed', 'cancelled'],
-  review: ['completed', 'revision', 'user', 'cancelled'],
+  review: ['completed', 'revision', 'working', 'user', 'cancelled'],
   revision: ['working', 'clarification', 'user', 'blocked', 'review', 'ready', 'failed', 'cancelled'],
   failed: ['ready', 'dependency', 'cancelled'],
   completed: [],
@@ -67,6 +67,11 @@ export const stateName = {
 
 // The same request in other capitals or spacing is still the same request.
 export const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts.map(p => typeof p === 'string' ? p.toLowerCase().replace(/\s+/g, ' ').trim() : p))).digest('hex').slice(0, 32);
+
+// What an AI wrote, set apart line by line, so it can never pass for BuildSpace's words or the user's.
+export const quote = s => String(s ?? '').split(/\r\n|[\r\n\u2028\u2029]/).map(l => '> ' + l.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')).join('\n');
+// The same for a few words inside a line of ours.
+export const flat = s => String(s ?? '').replace(/[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ').trim();
 
 const fold = s => s.trim().toLowerCase();
 // `fresh`: [{ name, agent, after: [names] }]. `known`: tasks that already exist, [{ id, name, state }].

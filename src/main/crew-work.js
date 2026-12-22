@@ -1,7 +1,8 @@
 // The team's objective, its tasks and who may do what next. AIs propose through `buildspace`
 // commands, and this decides. A task moves only along the steps in crew-rules.js.
-import { active, checkPlan, digest, modeName, modes, NAME, needsClick, over, stateName, states } from './crew-rules.js';
+import { active, checkPlan, digest, flat, modeName, modes, NAME, needsClick, over, quote, stateName, states } from './crew-rules.js';
 import { LEAD } from './crew-mail.js';
+import { STARTING_MS } from './resources.js';
 import { providerName } from '../shared/providers.js';
 
 const ATTEMPTS = 3; // starts per task, before the user has to look
@@ -12,6 +13,9 @@ const QUIET_MS = 45_000; // its turn ended and it said nothing about its task
 const STALL_MS = 15 * 60_000;
 const IDLE_MS = 60_000; // the whole team is quiet with work left
 const NUDGES = 3;
+const SLOW_MS = 3 * 60_000; // opened with a task, and still nothing has started
+const LETTER = 5000; // what fits in one message. AI programs cut off longer ones
+const OPEN = 300; // unfinished tasks at once. More looks like a loop, not a plan
 const LONG_MS = 3 * 3_600_000; // of real work, before the user is asked whether to go on
 const need = (ok, text) => { if (!ok) throw new Error(text); };
 const clip = (s, n) => !s ? '' : s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;
@@ -22,13 +26,18 @@ const fileNames = files => files.length ? files.slice(0, 12).map(f => f.kind + '
 
 // crew: { team, lead, sessionOf, launch, continueIn, closeTerm, openLead, changed }. git: see crew-copies.js.
 export function createWork({ store, mail, projects, crew, copy, git, checks, resources, locked = (_id, fn) => fn(), alert = () => {}, now = Date.now, log = () => {} }) {
-  const pumping = new Map(), again = new Set(), reminded = new Map(), testing = new Map(), fails = new Map(), lastPump = new Map(), watch = new Map();
+  const pumping = new Map(), again = new Set(), reminded = new Map(), testing = new Map(), fails = new Map(), lastPump = new Map(), watch = new Map(), accepting = new Set();
+  const started = new Map(), oldProblem = new Map(); // task -> when it was handed out, and the error its agent had before that
   const projectOf = id => projects().find(p => p.id === id) ?? null;
   const rules = id => store.rules(id);
   const going = id => { const r = rules(id); return r.mode !== 'manual' && !r.hold; };
   const isHeld = (id, workspace) => !!workspace && store.held(id).some(h => h.workspace === workspace);
   const memberAt = (id, address) => crew.team(id).find(m => m.address === address) ?? null;
   const nameAt = (id, address) => address === LEAD ? 'the orchestrator' : memberAt(id, address)?.name ?? projectOf(id)?.workspaces.find(w => w.id === address)?.name ?? 'a closed agent';
+  const isOpen = (id, address) => { const m = memberAt(id, address); return !!m && !m.ended; };
+  const kidsOf = t => t.workspace ? store.tasks(t.project).filter(o => o.owner === t.workspace && !over(o.state)) : [];
+  const fits = text => need(text.length <= LETTER, 'That is too long for one message (' + text.length + ' characters, at most ' + LETTER + '). Put the details in a file in the project, or split it up.');
+  const deliver = id => mail.deliver(id).catch(error => log(error.message));
   const current = (id, address) => store.tasks(id).filter(t => t.workspace === address && active(t.state)).at(-1) ?? null;
 
   function move(t, state, patch = {}) {
@@ -70,9 +79,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const kept = before?.tool ?? (w && store.inCopy(id, w.id)?.tool);
     need(chosen || kept, 'Say which AI: --with claude, codex or antigravity.');
     need(!chosen || !kept || chosen === kept, who + ' already runs on ' + providerName(kept) + '. Leave out --with, or pick another agent.');
-    const sum = digest(who, body);
-    need(!store.refused(id, sum), 'The user already said no to exactly this task. Ask them what they want instead.');
-    need(!all.some(t => t.digest === sum && !over(t.state) && fold(t.name) !== fold(name)), 'Exactly this task already exists.');
+    // What the user ended stays ended, under any name and with any agent.
+    const sum = digest(body), ended = store.ended(id, sum);
+    need(!ended.some(e => e.how === 'user'), 'The user cancelled exactly this task. Ask them what they want instead.');
+    need(!ended.some(e => e.how === 'refused' && e.tool === (chosen ?? kept)), 'The user already said no to exactly this task. Ask them what they want instead.');
+    need(!all.some(t => t.digest === sum && fold(t.agent) === fold(who) && !over(t.state) && fold(t.name) !== fold(name)), 'Exactly this task already exists.');
+    need(all.filter(t => !over(t.state)).length < OPEN, 'There are already ' + OPEN + ' unfinished tasks. Finish or cancel some first.');
     const old = all.find(t => fold(t.name) === fold(name) && t.state === 'proposed' && t.owner === m.address);
     if (old) store.dropTask(old.id);
     const goal = m.address === LEAD ? store.goal(id)?.id ?? null : current(id, m.address)?.goal ?? null;
@@ -93,7 +105,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       store.setTask(t.id, { after: [...waits.known, ...waits.fresh.map(n => byName.get(fold(n)).id)] });
     }
     const ready = fresh.map(t => store.task(t.id));
-    if (!needsClick({ mode: toolSet.mode, tools: toolSet.tools, wanted: ready.map(t => t.tool) })) {
+    // Something they said no to before never starts again without their own yes.
+    if (!needsClick({ mode: toolSet.mode, tools: toolSet.tools, wanted: ready.map(t => t.tool) }) && !ready.some(t => store.ended(id, t.digest).length)) {
       approve(ready, 'mode');
       return { asked: false, ready };
     }
@@ -109,11 +122,27 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     if (goal?.state === 'planning' && tasks.some(t => t.goal === goal.id)) store.setGoal(goal.id, { state: 'running', question: null });
     pump(tasks[0].project);
   }
-  // Anything still waiting for a click stops counting once what it describes has changed.
-  function expireAsks(id, why) {
+  // Looked at again right before anything starts, because the user may have changed the mode or the AIs since.
+  const authorized = t => { const { mode, tools } = rules(t.project); return t.approved === 'user' || !needsClick({ mode, tools, wanted: [t.tool] }); };
+  function authorize(id) {
+    const queued = store.tasks(id).filter(t => ['dependency', 'ready'].includes(t.state) && !authorized(t));
+    if (!queued.length) return;
+    for (const t of queued) move(t, 'approval', { detail: null });
+    store.addAsk({ project: id, kind: 'plan', sender: LEAD, body: { tasks: queued.map(t => t.id) }, digest: digest('queued', ...queued.map(t => String(t.id))) });
+    crew.changed(id);
+    alert(id, { kind: 'needs-you', title: 'Go on with ' + (queued.length === 1 ? queued[0].name : queued.length + ' tasks') + '?', body: queued.map(t => t.name + ' (' + providerName(t.tool) + ')').join(', ') });
+  }
+  // Anything still waiting for a click stops counting once what it describes has changed. A new plan only
+  // changes the orchestrator's own. Whoever asked hears about it, so nobody waits for an answer forever.
+  function expireAsks(id, why, { plan = false } = {}) {
     for (const a of store.asks(id)) {
-      if (!store.decide(a.id, 'expired')) continue;
-      if (a.kind === 'plan') for (const t of a.body.tasks.map(store.task)) if (t?.state === 'approval') move(t, 'proposed', { after: t.after.map(x => store.task(x).name) });
+      if ((plan && (a.kind !== 'plan' || a.sender !== LEAD)) || !store.decide(a.id, 'expired')) continue;
+      if (a.kind === 'plan') for (const t of a.body.tasks.map(store.task)) {
+        if (t?.state !== 'approval') continue;
+        if (t.owner === LEAD) { move(t, 'proposed', { after: t.after.map(x => store.task(x).name) }); continue; }
+        move(t, 'cancelled', { ended_by: 'expired', detail: 'Never started' });
+        if (why !== 'stopped') tellBoss(t, 'control', '## “' + t.name + '” was not started\nThe user didn’t answer before the ' + why + '. If you still need it, start it again.');
+      } else if (a.sender !== LEAD && why !== 'stopped') mail.post(id, { from: 'app', to: a.sender, kind: 'control', wake: true, body: '## Your request to the user is no longer open\nThey didn’t answer before the ' + why + '. Ask again if you still need it.' });
       store.log(id, 'ask expired', { who: a.sender, detail: why });
     }
   }
@@ -128,17 +157,18 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         lastPump.set(id, now());
         await round(id);
       } while (again.has(id));
-    })().catch(error => log('handing out work failed: ' + error.stack)).finally(() => { pumping.delete(id); mail.deliver(id).catch(error => log(error.message)); });
+    })().catch(error => log('handing out work failed: ' + error.stack)).finally(() => { pumping.delete(id); deliver(id); });
     pumping.set(id, job);
     return job;
   }
   async function round(id) {
     if (!going(id)) return;
+    authorize(id);
     for (const t of store.tasks(id).filter(t => t.state === 'dependency')) {
       const before = t.after.map(store.task), lost = before.find(b => !b || ['cancelled', 'failed'].includes(b.state));
       if (lost !== undefined) {
         move(t, 'blocked', { detail: (lost?.name ?? 'An earlier task') + ' didn’t get done' });
-        tellBoss(t, 'dependency', '## ' + t.name + ' is blocked\nIt waits for ' + (lost?.name ?? 'an earlier task') + ', which was ' + (lost?.state === 'failed' ? 'not finished' : 'cancelled') + '. Get that done another way and run "buildspace retry ' + t.name + '", or cancel this one too.');
+        tellBoss(t, 'dependency', '## ' + t.name + ' is blocked\nIt waits for ' + (lost?.name ?? 'an earlier task') + ', which was ' + (lost?.state === 'failed' ? 'not finished' : 'cancelled') + '. ' + (lost?.state === 'failed' ? 'Try that one again, then run "buildspace retry ' + t.name + '".' : 'Add a new task that does it, then run "buildspace retry ' + t.name + ' --after \\"<the new task>\\"".') + ' Or cancel this one too.');
       } else if (before.every(b => b.state === 'completed')) move(t, 'ready');
     }
     for (const t of store.tasks(id).filter(t => t.state === 'ready')) {
@@ -146,7 +176,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       try { await assign(t); }
       catch (error) {
         const fresh = store.task(t.id);
-        if (fresh.state !== 'ready') { log('handing out ' + t.id + ' failed late: ' + error.stack); continue; }
+        if (fresh.state !== 'ready' && !(fresh.state === 'assigned' && !isOpen(id, fresh.workspace))) { log('handing out ' + t.id + ' failed late: ' + error.stack); continue; }
         move(fresh, 'failed', { detail: clip(error.message, 200) });
         tellBoss(fresh, 'failure', '## ' + t.name + ' could not start\n' + clip(error.message, 600));
       }
@@ -154,6 +184,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   }
   function later(t, detail) {
     if (store.task(t.id).detail !== detail) { store.setTask(t.id, { detail }); crew.changed(t.project); }
+  }
+  // Is there room for one more agent at work? Someone who was just given a task counts from that moment.
+  function room(id, project, opens) {
+    const at = new Set(store.tasks(id).filter(o => ['assigned', 'working', 'revision'].includes(o.state)).map(o => o.workspace)), team = crew.team(id);
+    for (const m of team) if (m.address && m.address !== LEAD && crew.sessionOf(m)?.appState === 'working') at.add(m.address);
+    return resources.full({ root: project.path, running: at.size, starting: team.filter(m => now() - m.opened < STARTING_MS).length, most: rules(id).most, opens });
   }
   async function assign(t) {
     const id = t.project, project = projectOf(id);
@@ -167,12 +203,9 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const free = there && !there.ended && there.tool === t.tool;
     const parent = memberAt(id, boss(t));
     if (!parent) return later(t, 'Waiting for the orchestrator’s terminal');
-    if (!free) {
-      const running = crew.team(id).filter(m => crew.sessionOf(m)?.appState === 'working').length;
-      const full = await resources.full({ root: project.path, running, most: rules(id).most });
-      if (full) return later(t, full.text);
-      if (resources.tooFast(store.countSince(id, 'opened', now() - 3_600_000))) return hold(id, 'paused', 'many agents were opened in a short time');
-    }
+    const full = await room(id, project, !free);
+    if (full) return later(t, full.text);
+    if (!free && resources.tooFast(store.countSince(id, 'opened', now() - 3_600_000))) return hold(id, 'paused', 'many agents were opened in a short time');
     const from = t.owner === LEAD ? null : t.owner;
     if (!w) {
       later(t, 'Making its copy');
@@ -188,26 +221,31 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       const files = await locked(id, () => git.bring(project, w, before.result, before.name));
       if (files.length) clash = { name: before.name, files };
     }
-    const base = await git.tip(w), fresh = store.task(t.id);
+    const tip = await git.tip(w), fresh = store.task(t.id), base = fresh.base ?? tip; // tried again: everything since the first start is still its work
     // Things may have changed while Git was busy.
-    if (fresh.state !== 'ready' || !going(id) || isHeld(id, w.id) || !memberAt(id, boss(t))) return;
+    if (fresh.state !== 'ready' || !going(id) || isHeld(id, w.id) || !memberAt(id, boss(t)) || !authorized(fresh)) return;
     const detail = clash ? 'Solving a clash with ' + clash.name : null;
     move(fresh, 'assigned', { workspace: w.id, base, attempts: fresh.attempts + 1, detail });
     reminded.delete(t.id);
     fails.delete(t.id);
+    started.set(t.id, now());
     const extra = clash && 'BuildSpace brought in the finished work of ' + clash.name + '. It clashes with this copy in ' + fileNames(clash.files.map(path => ({ kind: '', path }))) +
       '. Those files hold both sides, marked by Git. Solve that first.' + (left.length ? ' Then run "buildspace sync" to get the work of ' + list(left) + '.' : '');
-    if (extra) store.setTask(t.id, { review: extra });
-    if (free) tellAgent(fresh, 'assignment', taskText(store.task(t.id)));
+    if (extra) store.setTask(t.id, { review: [extra, fresh.review].filter(Boolean).join('\n\n') });
+    if (free) tellAgent(fresh, 'assignment', letter(store.task(t.id)));
     else {
       if (there) crew.closeTerm(there);
       const continued = crew.continueIn(project, w, { task: store.task(t.id), parent });
-      if (continued) tellAgent(fresh, 'assignment', taskText(store.task(t.id)));
+      if (continued) tellAgent(fresh, 'assignment', letter(store.task(t.id)));
       store.log(id, 'opened', { task: t.id, who: t.agent });
     }
   }
   const taskText = t => ['# Your task\n' + t.body, fold(t.name) !== fold(t.agent) && 'It is called “' + t.name + '”.', t.review && '# First\n' + t.review,
+    t.attempts > 1 && 'You may have started this before. Look at what is already in this copy and go on from there.',
     t.after.length > 0 && 'This builds on ' + list(t.after.map(x => store.task(x)?.name).filter(Boolean)) + '. That finished work is already in your copy.'].filter(Boolean).join('\n\n');
+
+  // The brief always has the whole text.
+  const letter = t => { const s = taskText(t); return s.length <= LETTER ? s : s.slice(0, 3000).trimEnd() + '…\n\nThat is only the beginning. Run "buildspace brief" to read all of it.'; };
 
   // ---- An agent about its own work ----
   const own = m => { const t = current(m.project, m.address); need(t, 'You have no open task from the team. Talk to the user here instead.'); return t; };
@@ -224,17 +262,25 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     }
   }
   async function done(m, report) {
-    const t = own(m), id = m.project, project = projectOf(id), w = project?.workspaces.find(w => w.id === m.address);
+    let t = own(m);
+    const id = m.project, project = projectOf(id), w = project?.workspaces.find(w => w.id === m.address);
     need(report, 'Say what you did: buildspace done --report "what changed, what you checked, what is still open"');
     need(w, 'Your copy of the project is gone.');
     need(!testing.has(t.id), 'The tests are still running. You will hear when they are done.');
-    const kids = store.tasks(id).filter(o => o.owner === m.address && !over(o.state) && o.state !== 'failed');
+    const kids = kidsOf(t).filter(o => o.state !== 'failed');
     need(!kids.length, 'You handed out work that isn’t finished: ' + list(kids.map(k => k.name)) + '. Wait for it and accept it, or cancel it.');
     const commit = await locked(id, () => git.save(project, w, t.name + ' (BuildSpace)'));
-    if (t.state === 'review' && t.result === commit) return 'You already reported this. Nothing changed since.';
-    const files = await git.between(w, t.base, commit);
+    const files = await git.between(w, t.base, commit), tests = rules(id).checks.length > 0 && files.length > 0;
+    // Things may have changed while Git was busy.
+    t = store.task(t.id);
+    need(active(t.state), 'This task changed meanwhile. Run "buildspace updates".');
+    need(!accepting.has(t.id), 'Your earlier report is being accepted right now. Try again in a moment.');
+    need(!testing.has(t.id), 'The tests are still running. You will hear when they are done.');
+    if (t.state === 'review' && t.result === commit && (!tests || t.checked)) return 'You already reported this. Nothing changed since.';
+    // From here on the earlier report no longer counts, so nobody can accept something that wasn't tested.
+    if (t.state === 'review') move(t, 'working', { detail: null });
     store.setTask(t.id, { report: clip(report, 3000), result: commit, checked: null });
-    if (!rules(id).checks.length || !files.length) return submit(store.task(t.id), w, files);
+    if (!tests) return submit(store.task(t.id), w, files);
     const job = runTests(t, w, commit).then(async result => {
       const fresh = store.task(t.id);
       if (!active(fresh.state) || fresh.result !== commit) return { text: 'This task changed meanwhile. Run "buildspace updates".' };
@@ -253,7 +299,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const first = await Promise.race([job, slow]);
     clearTimeout(timer);
     if (!late) { if (first.bad) throw new Error(first.text); return first.text; }
-    job.then(r => { if (r.bad || kind === 'check') mail.post(t.project, { task: t.id, from: 'app', to: m.address, kind: 'tests', body: '## Test results for ' + t.name + '\n' + r.text, wake: true }); return mail.deliver(t.project); })
+    job.then(r => { if (r.bad || kind === 'check') mail.post(t.project, { task: t.id, from: 'app', to: m.address, kind: 'tests', body: '## Test results for ' + t.name + '\n' + quote(clip(r.text, 4500)), wake: true }); return mail.deliver(t.project); })
       .catch(error => log('tests for ' + t.id + ': ' + error.message));
     return 'The tests are still running. ' + (m.tool === 'antigravity' ? 'Run "buildspace wait" to hear how they went.' : 'You can end your turn. You will hear if they fail.');
   }
@@ -262,9 +308,10 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const fresh = store.task(t.id);
     if (!active(fresh.state) || fresh.result !== t.result) return 'This task changed meanwhile. Run "buildspace updates".';
     move(t, 'review', { detail: checked && checked.status !== 'passed' ? 'Its tests fail' : null, review: null });
-    tellBoss(t, 'report', ['## ' + t.agent + ' reports on “' + t.name + '”', t.report,
+    for (const o of store.mail(t.project, boss(t))) if (o.kind === 'report' && o.task === t.id) store.setMail(o.id, { state: 'dropped' }); // only the newest counts
+    tellBoss(t, 'report', ['## ' + t.agent + ' reports on “' + t.name + '”', quote(t.report),
       'Changed: ' + fileNames(files) + '. Saved as ' + t.result.slice(0, 10) + '.',
-      checked ? 'The project’s tests ' + (checked.status === 'passed' ? 'pass' : 'FAIL') + ' on exactly this version.' + (checked.status === 'passed' ? '' : '\n' + checked.output.slice(-1200)) : rules(t.project).checks.length ? null : 'No test command is set for this project, so BuildSpace ran none.',
+      checked ? 'The project’s tests ' + (checked.status === 'passed' ? 'pass' : 'FAIL') + ' on exactly this version.' + (checked.status === 'passed' ? '' : '\n' + quote(checked.output.slice(-1200))) : rules(t.project).checks.length ? null : 'No test command is set for this project, so BuildSpace ran none.',
       touched.length > 0 && 'It changed how tests run, what gets installed or what AI tools are told: ' + list(touched.slice(0, 6).map(plain)) + '. Read those changes yourself and mention them to the user.',
       tests.length > 0 && 'It rewrote existing tests: ' + list(tests.slice(0, 6).map(plain)) + '. Check they still test what they should.',
       'Read it with "buildspace changes ' + t.agent + '". Then "buildspace accept ' + t.name + '" or "buildspace revise ' + t.name + ' --task \\"what to change\\"".'].filter(Boolean).join('\n'));
@@ -277,18 +324,30 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const t = mine(m, name), id = m.project, project = projectOf(id), w = project?.workspaces.find(w => w.id === t.workspace);
     need(t.state === 'review', t.name + ' is ' + stateName[t.state].toLowerCase() + '. Only reported work can be accepted.');
     notHeld(t);
+    need(t.owner === m.address || !isOpen(id, t.owner), t.agent + ' works for ' + nameAt(id, t.owner) + ', who judges this and needs it in its own copy. Use "buildspace tell".');
+    need(!testing.has(t.id), 'The tests are still running on this version.');
+    need(!accepting.has(t.id), t.name + ' is already being accepted.');
     need(t.checked?.status === 'passed' || !t.checked, 'The project’s tests fail on this version, so it can’t be accepted. Ask for a fix with "buildspace revise". If the test command itself is wrong, tell the user.');
     need(w, 'Its copy of the project is gone.');
-    // What was reported and tested has to be what is there now.
-    const now = await locked(id, () => git.save(project, w, t.name + ' (BuildSpace)'));
-    need(now === t.result, t.agent + ' changed more after it reported. Ask it to report again: buildspace revise ' + t.name + ' --task "Report your latest changes"');
     let note = '';
-    if (t.owner !== LEAD && m.address === t.owner) {
-      const mineCopy = project.workspaces.find(o => o.id === m.address);
-      const files = await locked(id, () => git.bring(project, mineCopy, t.result, t.name));
-      note = files.length ? ' Its work is in your copy now, but it clashes in ' + list(files.slice(0, 5).map(plain)) + '. Those files hold both sides. Solve them.' : ' Its work is in your copy now.';
-    }
-    move(store.task(t.id), 'completed', { review: clip(report, 1000) || null, detail: null });
+    accepting.add(t.id);
+    try {
+      // What was reported and tested has to be what is there now.
+      const tip = await locked(id, () => git.save(project, w, t.name + ' (BuildSpace)'));
+      need(tip === t.result, t.agent + ' changed more after it reported. Ask it to report again: buildspace revise ' + t.name + ' --task "Report your latest changes"');
+      if (rules(id).checks.length && t.checked?.commit !== t.result) need(!(await git.between(w, t.base, t.result)).length, 'The project’s tests haven’t run on this version yet. Ask for that: buildspace revise ' + t.name + ' --task "Report again, so the tests run"');
+      // A subagent's work belongs in its agent's copy, also when that agent is closed.
+      const up = t.owner !== LEAD && store.tasks(id).filter(o => o.workspace === t.owner && !over(o.state)).at(-1), into = up && project.workspaces.find(o => o.id === t.owner);
+      if (into) {
+        const files = await locked(id, () => git.bring(project, into, t.result, t.name)), where = m.address === t.owner ? 'your copy' : 'the copy of ' + up.agent;
+        const clash = files.length > 0 && 'it clashes in ' + list(files.slice(0, 5).map(plain)) + '. Those files hold both sides.';
+        note = ' Its work is in ' + where + ' now' + (clash ? ', but ' + clash + (m.address === t.owner ? ' Solve them.' : ' ' + up.agent + ' has to solve that first.') : '.');
+        if (clash && m.address !== t.owner) store.setTask(up.id, { review: 'BuildSpace brought in the finished work of ' + t.name + ', and ' + clash + ' Solve that first.' });
+      }
+      const fresh = store.task(t.id);
+      need(fresh.state === 'review' && fresh.result === t.result, t.name + ' changed meanwhile. Look at it again.');
+      move(fresh, 'completed', { review: clip(report, 1000) || null, detail: null });
+    } finally { accepting.delete(t.id); }
     const next = store.tasks(id).filter(o => o.state === 'dependency' && o.after.includes(t.id));
     pump(id);
     const open = store.tasks(id).filter(o => o.goal === t.goal && !over(o.state));
@@ -305,23 +364,33 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       alert(m.project, { kind: 'needs-you', title: t.agent + ' needs a look', body: t.name + ' was sent back ' + ROUNDS + ' times.' });
       throw new Error(t.name + ' was already sent back ' + ROUNDS + ' times. The user has been asked to look at it. Until then, accept it as it is or cancel it.');
     }
+    fits(text);
     move(t, 'revision', { rounds: t.rounds + 1, detail: null });
     reminded.delete(t.id);
     fails.delete(t.id);
-    tellAgent(t, 'revision', '# ' + t.name + ': please change something\n' + text + '\n\nWhen it’s done, run "buildspace done" again.');
+    if (isOpen(m.project, t.workspace)) tellAgent(t, 'revision', '# ' + t.name + ': please change something\n' + quote(text) + '\n\nWhen it’s done, run "buildspace done" again.');
+    else move(t, 'ready', { review: 'You reported this before, and it was sent back. Please change:\n' + quote(text) }); // it opens again with that
     pump(m.project);
-    return t.agent + ' gets your changes.' + reach(t);
+    return t.agent + (isOpen(m.project, t.workspace) ? ' gets your changes.' + reach(t) : ' is opened again with your changes.');
   }
   const reach = t => { const o = memberAt(t.project, t.workspace); return !o ? ' It isn’t open, so it gets them when it is opened again.' : o.tool === 'antigravity' ? ' Antigravity can’t be woken, so it sees them when it next runs a buildspace command or the user writes to it.' : ''; };
 
+  // It stopped with an error before. That one doesn't stop it a second time, only a new one does.
+  function forgive(t) {
+    const o = memberAt(t.project, t.workspace), problem = o && crew.sessionOf(o)?.problem;
+    if (problem) oldProblem.set(t.id, o.forgiven = problem.id);
+  }
   function answer(m, name, text) {
     const t = mine(m, name, 'agent');
     need(text, 'Write your answer: --task "..."');
+    fits(text);
     need(t.state === 'clarification' || t.state === 'blocked', t.agent + ' isn’t waiting for an answer.');
     notHeld(t);
+    need(isOpen(m.project, t.workspace), t.agent + ' isn’t open. This opens it with your answer: buildspace retry ' + t.name + ' --task "..."');
+    forgive(t);
     move(t, 'working', { detail: null });
     reminded.delete(t.id);
-    tellAgent(t, 'answer', '# Answer about ' + t.name + '\n' + text);
+    tellAgent(t, 'answer', '# Answer about ' + t.name + '\n' + quote(text));
     return t.agent + ' gets your answer.' + reach(t);
   }
   function tell(m, name, text) {
@@ -329,29 +398,51 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     need(text, 'Write your message: --task "..."');
     need(active(t.state), t.agent + ' has no open task. Give it one with "buildspace start <name> --agent ' + t.agent + ' --task \\"...\\"".');
     notHeld(t);
-    tellAgent(t, 'message', '# Message about ' + t.name + '\n' + text);
+    fits(text);
+    tellAgent(t, 'message', '# Message about ' + t.name + '\n' + quote(text));
     return t.agent + ' gets your message.' + reach(t);
   }
   function cancel(m, name, by = null) {
     const t = by ? name : mine(m, name);
     need(!over(t.state), t.name + ' is already ' + stateName[t.state].toLowerCase() + '.');
     if (!by) notHeld(t);
-    const running = active(t.state);
-    for (const o of store.mail(t.project, t.workspace ?? '-')) if (o.task === t.id) store.setMail(o.id, { state: 'dropped' });
-    move(t, 'cancelled', { ended_by: by ?? 'lead', detail: by ? 'You cancelled it' : null });
+    const running = active(t.state), user = by === 'user';
+    for (const state of ['waiting', 'handed']) for (const o of store.mail(t.project, t.workspace ?? '-', state)) if (o.task === t.id) store.setMail(o.id, { state: 'dropped' });
+    // Nobody would be left to use what its subagents are doing.
+    for (const kid of kidsOf(t)) cancel(null, kid, 'parent');
+    move(t, 'cancelled', { ended_by: by ?? 'lead', detail: user ? 'You cancelled it' : by ? 'Its agent’s task was cancelled' : null });
     testing.get(t.id)?.abort();
-    if (running && !isHeld(t.project, t.workspace)) tellAgent(t, 'message', '# ' + t.name + ' was cancelled' + (by ? ' by the user' : '') + '\nStop working on it. Leave the files as they are.');
-    if (by) tellBoss(t, 'control', '## The user cancelled “' + t.name + '”\nDon’t hand it out again. What was done so far is still in the copy of ' + t.agent + '.', false);
+    if (running && !isHeld(t.project, t.workspace)) tellAgent(t, 'cancelled', '# ' + t.name + ' was cancelled' + (user ? ' by the user' : '') + '\nStop working on it. Leave the files as they are.');
+    if (user) tellBoss(t, 'control', '## The user cancelled “' + t.name + '”\nDon’t hand it out again. What was done so far is still in the copy of ' + t.agent + '.', false);
     pump(t.project);
     return t.name + ' is cancelled. Nothing was deleted.';
   }
-  function retry(m, name, tool) {
-    const t = mine(m, name), id = m.project;
+  // Another set of tasks to wait for, by name.
+  function waitFor(t, after) {
+    const all = store.tasks(t.project), ids = after.split(',').map(s => s.trim()).filter(Boolean).map(name => {
+      const o = all.filter(o => fold(o.name) === fold(name) && o.state !== 'cancelled').at(-1);
+      need(o, 'There is no open or finished task called ' + clip(plain(name), 60) + '.');
+      return o.id;
+    });
+    const seen = new Set(), walk = x => { need(x !== t.id, 'Those tasks would wait for each other in a circle.'); if (!seen.has(x)) { seen.add(x); for (const y of store.task(x)?.after ?? []) if (typeof y === 'number') walk(y); } };
+    ids.forEach(walk);
+    store.setTask(t.id, { after: ids });
+  }
+  function retry(m, name, tool, text = '', after) {
+    let t = mine(m, name);
+    const id = m.project;
     need(['failed', 'blocked'].includes(t.state), t.name + ' is ' + stateName[t.state].toLowerCase() + ', so there is nothing to try again.');
     notHeld(t);
     need(t.attempts < ATTEMPTS, t.name + ' was already tried ' + ATTEMPTS + ' times. Ask the user what to do: buildspace ask "..."');
     const there = memberAt(id, t.workspace), row = there && crew.sessionOf(there);
     need(!there || there.ended || row?.appState !== 'working', t.agent + ' is still working.');
+    fits(text);
+    if (after !== undefined) waitFor(t, after);
+    if (text) store.setTask(t.id, { review: 'About what stopped you:\n' + quote(text) });
+    t = store.task(t.id);
+    const gone = t.after.map(store.task).filter(b => !b || b.state === 'cancelled');
+    need(!gone.length, t.name + ' waits for ' + list(gone.map(b => b?.name ?? 'a task that is gone')) + ', which was cancelled. Say what it should wait for instead: buildspace retry ' + t.name + ' --after "...", or --after "" for nothing.');
+    forgive(t);
     if (tool && tool !== t.tool) {
       const { mode, tools } = rules(id);
       if (needsClick({ mode, tools, wanted: [tool] })) {
@@ -363,15 +454,17 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         alert(id, { kind: 'needs-you', title: 'Switch ' + t.agent + ' to ' + providerName(tool) + '?', body: t.name + ': ' + (t.detail ?? '') });
         return 'The user has to agree before another AI sees this work. You will hear what they say.';
       }
-      switchTool(t, tool);
+      switchTool(t, tool, 'mode');
       return t.agent + ' continues on ' + providerName(tool) + ', in the same copy.';
     }
     move(t, t.after.some(x => store.task(x)?.state !== 'completed') ? 'dependency' : 'ready', { detail: null });
+    if (!authorized(t)) { authorize(id); return 'The user has to agree first. They see it next to your name in the sidebar. ' + t.agent + ' goes on by itself once they do.'; }
     pump(id);
     return t.name + ' is tried again.';
   }
-  function switchTool(t, tool) {
-    move(t, 'ready', { tool, detail: null, review: 'Another AI (' + providerName(t.tool) + ') started this and couldn’t go on. What it did is in this copy. Look at that first, then continue.' });
+  function switchTool(t, tool, approved) {
+    const why = 'Another AI (' + providerName(t.tool) + ') started this and couldn’t go on. What it did is in this copy. Look at that first, then continue.';
+    move(t, t.after.some(x => store.task(x)?.state !== 'completed') ? 'dependency' : 'ready', { tool, approved, detail: null, review: [why, t.review].filter(Boolean).join('\n\n') });
     store.log(t.project, 'switched', { task: t.id, who: t.agent, detail: t.tool + ' to ' + tool });
     pump(t.project);
   }
@@ -392,7 +485,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   // Copies whose work isn't part of another one, each after what it builds on.
   async function mergeOrder(id, goal) {
     const project = projectOf(id), last = new Map();
-    for (const t of store.tasksOf(goal)) if (t.state === 'completed' && t.result && t.owner === LEAD) last.set(t.workspace, t);
+    for (const t of store.tasksOf(goal)) if (t.state === 'completed' && t.result) last.set(t.workspace, t);
     const items = [...last.values()].map(t => ({ t, w: project.workspaces.find(w => w.id === t.workspace) })).filter(x => x.w);
     const holds = new Map(items.map(x => [x, []])), inside = new Set();
     for (const a of items) for (const b of items) {
@@ -428,16 +521,18 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   }
 
   // Its turn ended. → text that keeps it going, or '' to let it stop.
-  function turnEnded(m) {
+  function turnEnded(m, req) {
     if (!m.address || !going(m.project) || isHeld(m.project, m.address)) return '';
-    if (mail.waiting(m).some(r => r.wake)) return mail.take(m);
+    if (mail.waiting(m).some(r => r.wake)) return mail.take(m, req);
     const t = m.address !== LEAD && current(m.project, m.address);
     if (!t || !['assigned', 'working', 'revision'].includes(t.state) || testing.has(t.id) || reminded.get(t.id) || waitsForOthers(t)) return '';
     reminded.set(t.id, 1);
     return reminder(t);
   }
-  const reminder = t => 'This is BuildSpace. You stopped, but “' + t.name + '” isn’t reported yet. If it’s finished, run: buildspace done --report "...". If you need a decision, run: buildspace ask "...". If you can’t go on, run: buildspace blocked "...". Otherwise continue.';
-  const waitsForOthers = t => store.tasks(t.project).some(o => o.owner === t.workspace && !over(o.state) && o.state !== 'failed');
+  // Its subagents that can't go on until it does something. Waiting for the others is fine.
+  const waitForIt = t => kidsOf(t).filter(o => ['review', 'clarification', 'blocked', 'failed'].includes(o.state));
+  const reminder = t => 'This is BuildSpace. You stopped, but “' + t.name + '” isn’t reported yet. ' + (waitForIt(t).length ? 'These wait for you: ' + list(waitForIt(t).map(o => o.name + ' (' + stateName[o.state].toLowerCase() + ')')) + '. Read them with "buildspace changes", then use accept, revise, answer, retry or cancel. ' : '') + 'If it’s finished, run: buildspace done --report "...". If you need a decision, run: buildspace ask "...". If you can’t go on, run: buildspace blocked "...". Otherwise continue.';
+  const waitsForOthers = t => kidsOf(t).length > waitForIt(t).length;
 
   // After every poll. Compares what tasks say with what the sessions really do.
   function observe(id) {
@@ -450,17 +545,27 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       if (!working) m.rested = true;
       if (m.address === LEAD && goal?.question && working && m.rested && m.typedAt > (m.askedAt ?? 0)) { store.setGoal(goal.id, { question: null }); goal.question = null; crew.changed(id); }
       const t = m.address === LEAD ? null : tasks.filter(t => t.workspace === m.address && active(t.state)).at(-1);
+      m.forgiven = t && t.state !== 'blocked' ? oldProblem.get(t.id) ?? null : null;
       if (!t) { if (working) m.rested = false; continue; }
+      // An error from before it got this task says nothing about this task.
+      if (s?.problem && t.state === 'assigned' && s.activeAt < (started.get(t.id) ?? 0)) oldProblem.set(t.id, m.forgiven = s.problem.id);
+      const problem = s?.problem && s.problem.id !== m.forgiven ? s.problem : null;
+      if (t.state === 'assigned' && !working && !asks && !problem && r.mode !== 'manual' && !r.hold && m.slow !== t.id && t0 - (started.get(t.id) ?? t0) > SLOW_MS) {
+        m.slow = t.id;
+        later(t, 'Hasn’t started. Look at its terminal');
+        tellBoss(t, 'progress', '## ' + t.agent + ' hasn’t started yet\nIts terminal may be asking the user something, such as whether to trust its new folder. They are told.', false);
+        alert(id, { kind: 'needs-you', title: t.agent + ' hasn’t started', body: 'Its terminal may be asking you something.' });
+      }
       if (asks && ['assigned', 'working', 'revision'].includes(t.state)) {
         move(t, 'user', { detail: s?.waitingFor === 'your answer' ? 'Has a question in its terminal' : 'Asks for permission in its terminal' });
         tellBoss(t, 'permission', '## ' + t.agent + ' waits for the user\nIts AI asks for something only the user can allow, in its own terminal. Others can go on.', false);
       } else if (!asks && t.state === 'user') move(t, 'working', { detail: null });
-      else if (working && ['assigned', 'revision'].includes(t.state)) move(t, 'working', t.state === 'assigned' && t.detail ? {} : { detail: null });
+      else if (working && ['assigned', 'revision'].includes(t.state)) move(t, 'working', t.state === 'assigned' && t.detail && m.slow !== t.id ? {} : { detail: null });
       else if (working && m.rested && ['blocked', 'clarification'].includes(t.state)) move(t, 'working', { detail: null }); // someone helped it in its terminal
       if (working) m.rested = false;
-      if (s?.problem && !['blocked', 'review', 'failed'].includes(t.state)) {
-        move(t, 'blocked', { detail: s.problem.limit ? 'Out of quota' : 'Stopped with an error' });
-        tellBoss(t, 'failure', '## ' + t.agent + ' stopped\n' + providerName(t.tool) + (s.problem.limit ? ' ran out of quota: ' : ' stopped with an error: ') + clip(s.problem.text, 300) +
+      if (problem && !['blocked', 'review', 'failed'].includes(t.state)) {
+        move(t, 'blocked', { detail: problem.limit ? 'Out of quota' : 'Stopped with an error' });
+        tellBoss(t, 'failure', '## ' + t.agent + ' stopped\n' + providerName(t.tool) + (problem.limit ? ' ran out of quota: ' : ' stopped with an error: ') + clip(flat(problem.text), 300) +
           '\nIts work so far is kept. "buildspace retry ' + t.name + '" tries again, and adding --with <other AI> lets another AI take over in the same copy.');
       }
       if (working && s.activeAt && t0 - s.activeAt > STALL_MS && m.stalled !== t.id) {
@@ -469,7 +574,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         tellBoss(t, 'failure', '## ' + t.agent + ' may be stuck\nThere has been no sign of life for 15 minutes. The user can look at its terminal.');
       } else if (working && s.activeAt && t0 - s.activeAt < 60_000 && m.stalled) { m.stalled = null; later(t, null); }
       // Stopped without a word. That is never counted as finished.
-      const quiet = s && !working && !asks && !s.problem && !m.turn && ['working', 'revision'].includes(t.state) && !testing.has(t.id) && !waitsForOthers(t) &&
+      const quiet = s && !working && !asks && !problem && !m.turn && ['working', 'revision'].includes(t.state) && !testing.has(t.id) && !waitsForOthers(t) &&
         !mail.waiting(m).length && !store.mail(id, m.address, 'handed').length;
       if (!quiet) m.quietAt = null;
       else if (r.mode !== 'manual' && !r.hold && !isHeld(id, m.address) && t0 - (m.quietAt ??= t0) > QUIET_MS) {
@@ -479,7 +584,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           mail.post(id, { task: t.id, from: 'app', to: m.address, kind: 'message', body: reminder(t), wake: true });
         } else {
           move(t, 'blocked', { detail: 'Stopped without reporting' });
-          tellBoss(t, 'failure', '## ' + t.agent + ' stopped without reporting on “' + t.name + '”\nThat doesn’t mean it is finished. Its last words:\n' + clip(s.lastText, 800) + '\nLook at "buildspace changes ' + t.agent + '" and answer it with "buildspace answer ' + t.agent + ' --task \\"...\\"".');
+          tellBoss(t, 'failure', '## ' + t.agent + ' stopped without reporting on “' + t.name + '”\nThat doesn’t mean it is finished. Its last words:\n' + quote(clip(s.lastText, 800)) + '\nLook at "buildspace changes ' + t.agent + '" and answer it with "buildspace answer ' + t.agent + ' --task \\"...\\"".');
         }
       }
     }
@@ -505,7 +610,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     }
     watch.set(id, { ...seen, at: t0 });
     if (tasks.some(t => ['ready', 'dependency'].includes(t.state)) && t0 - (lastPump.get(id) ?? 0) > 5_000) pump(id);
-    else mail.deliver(id).catch(error => log(error.message));
+    else deliver(id);
   }
   // A terminal closed, or its AI crashed.
   function left(m, why) {
@@ -516,6 +621,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   }
 
   function copyFinished(id, workspace, merged) {
+    const last = store.lastTaskIn(id, workspace);
+    if (last && over(last.state) && crew.lead(id)) mail.post(id, { task: last.id, from: 'user', to: LEAD, kind: 'control', wake: false, body: '## The user ' + (merged ? 'merged' : 'discarded') + ' the copy of ' + last.agent });
     for (const t of store.tasks(id).filter(t => t.workspace === workspace && !over(t.state))) {
       if (merged && t.state === 'review') move(t, 'completed', { detail: 'You merged it' });
       else move(t, 'cancelled', { ended_by: 'user', detail: merged ? 'You merged its copy' : 'You discarded its copy' });
@@ -534,7 +641,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
 
   function overview(id) {
     const tasks = store.tasks(id);
-    return tasks.map(t => '- ' + t.name + (t.agent !== t.name ? ' (' + t.agent + ')' : '') + ': ' + stateName[t.state].toLowerCase() + (t.detail ? '. ' + t.detail : '') +
+    return tasks.map(t => '- ' + t.name + (t.agent !== t.name ? ' (' + t.agent + ')' : '') + ': ' + stateName[t.state].toLowerCase() + (t.detail ? '. ' + flat(t.detail) : '') +
       (t.state === 'dependency' ? ' (' + list(t.after.map(x => store.task(x)).filter(b => b && b.state !== 'completed').map(b => b.name)) + ')' : '') + (isHeld(id, t.workspace) ? '. The user has control of it' : '') +
       (t.state === 'completed' && t.result ? '. Its work is saved as ' + t.result.slice(0, 10) : '')).join('\n');
   }
@@ -545,16 +652,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       need(modes.includes(mode), 'Choose Manual, Approval-based or Autonomous.');
       const before = rules(id);
       store.setRules(id, { mode, tools: mode === 'autonomous' ? tools : before.tools, ...(commands && { checks: commands }), ...(minutes && { minutes }), ...(most !== undefined && { most }) });
-      if (mode === before.mode) { pump(id); return; }
+      if (mode === before.mode) { pump(id); crew.changed(id); return; }
       store.log(id, 'mode', { who: 'user', detail: mode });
       expireAsks(id, 'mode changed');
       // Nothing that was queued under the old mode happens by itself under the new one.
       if (mode === 'manual') takeBack(id);
-      if (mode === 'approval') {
-        const queued = store.tasks(id).filter(t => ['dependency', 'ready'].includes(t.state) && t.approved !== 'user');
-        for (const t of queued) move(t, 'approval', { detail: null });
-        if (queued.length) store.addAsk({ project: id, kind: 'plan', sender: LEAD, body: { tasks: queued.map(t => t.id) }, digest: digest('queued', ...queued.map(t => String(t.id))) });
-      }
+      if (mode !== 'manual') authorize(id);
       if (store.goal(id) || store.tasks(id).length) mail.post(id, { from: 'user', to: LEAD, kind: 'control', wake: mode === 'autonomous', body: '## The user set this project to ' + modeName[mode] + '\n' +
         (mode === 'manual' ? 'From now on only they hand out work and open agents. Everyone who is working goes on.' : mode === 'approval' ? 'New agents and tasks need their OK first.' : 'You may hand out work yourself. Anything that was waiting for their OK has to be started again with "buildspace go".') });
       pump(id);
@@ -568,12 +671,16 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         need(tasks.every(t => t?.state === 'approval'), 'The plan changed. Look at it again.');
         store.decide(askId, yes ? 'approved' : 'denied');
         if (yes) approve(tasks, 'user');
-        else for (const t of tasks) move(t, 'cancelled', { ended_by: tasks.length === 1 ? 'user' : 'declined', detail: 'You said no' });
+        else for (const t of tasks) {
+          move(t, 'cancelled', { ended_by: tasks.length === 1 ? 'refused' : 'declined', detail: 'You said no' });
+          if (t.owner !== a.sender) tellBoss(t, 'control', '## The user said no to “' + t.name + '”\nGo on without it, or ask them what they want instead.');
+        }
         mail.post(id, { from: 'user', to: a.sender, kind: 'decision', wake: false, body: yes ? '## The user approved: ' + list(tasks.map(t => t.name)) + '\nBuildSpace opens them. You hear when they report.' : '## The user said no to: ' + list(tasks.map(t => t.name)) + '\nDon’t ask for the same again. Ask them what they want instead.' });
       } else if (a.kind === 'switch') {
         const t = store.task(a.body.task);
+        if (!['failed', 'blocked'].includes(t.state)) { store.decide(askId, 'expired'); crew.changed(id); throw new Error('That is out of date. ' + t.agent + ' is ' + stateName[t.state].toLowerCase() + ' now.'); }
         store.decide(askId, yes ? 'approved' : 'denied');
-        if (yes && ['failed', 'blocked'].includes(t.state)) switchTool(t, a.body.tool);
+        if (yes) switchTool(t, a.body.tool, 'user');
         else mail.post(id, { from: 'user', to: a.sender, kind: 'decision', wake: true, body: '## The user said no to ' + providerName(a.body.tool) + ' for “' + t.name + '”' });
       } else {
         store.decide(askId, yes ? 'approved' : 'denied');
@@ -613,10 +720,14 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         const w = project.workspaces.find(w => w.id === t.workspace);
         if (!w || w.step) { move(t, 'blocked', { detail: 'Its copy needs a look. Click Review' }); continue; }
         if (open) crew.closeTerm(open);
+        // Without room it waits in line like anyone else.
+        const full = await room(id, project, true);
+        if (full) { move(t, 'ready', { detail: full.text }); continue; }
         // The same conversation goes on. Without one, it starts over in the copy it had.
         const continued = crew.continueIn(project, w, { task: t, parent: t.owner === LEAD ? crew.lead(id) : memberAt(id, t.owner) });
         if (t.state === 'user') move(t, 'working', { detail: null });
         reminded.delete(t.id);
+        started.set(t.id, now());
         if (continued) tellAgent(t, 'resume', carryOn(t));
       }
       if (goal?.state === 'running') mail.post(id, { from: 'user', to: LEAD, kind: 'control', wake: true, body: '## The user resumed the team\nWhere things are:\n' + overview(id) + '\nOnly act if something needs you.' });
@@ -642,7 +753,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       reminded.delete(t?.id);
       store.log(id, 'given back', { task: t?.id, who: w?.name });
       mail.post(id, { task: t?.id, from: 'user', to: t ? boss(t) : LEAD, kind: 'control', wake: !!t, body: '## The user gave ' + (w?.name ?? 'an agent') + ' back\n' +
-        (files.length ? 'Saved while they had control: ' + fileNames(files) + '. ' : 'No new saved work while they had control. ') + (s?.lastText ? 'Its last words: ' + clip(s.lastText, 500) + '\n' : '') +
+        (files.length ? 'Saved while they had control: ' + fileNames(files) + '. ' : 'No new saved work while they had control. ') + (s?.lastText ? 'Its last words:\n' + quote(clip(s.lastText, 500)) + '\n' : '') +
         (t ? '“' + t.name + '” is ' + stateName[t.state].toLowerCase() + '. ' : '') + 'What the user told it still counts, also where it differs from your task. Read "buildspace changes ' + (w?.name ?? '') + '" before you send anything new.' });
       if (t && m && t.state !== 'review') mail.post(id, { task: t.id, from: 'app', to: workspace, kind: 'resume', wake: s?.appState !== 'working', body: '# The user gave you back to the team\nWhat they told you still counts, also where it differs from your task. If “' + t.name + '” is finished, run "buildspace done". Otherwise continue.' });
       pump(id);
@@ -666,14 +777,14 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         case 'plan': {
           need(args.name || args.task, 'Say what the objective is: buildspace plan "..."');
           const words = clip(args.task || args.name, 4000);
-          if (goal) { need(goal.state === 'planning', 'The current objective isn’t finished: ' + clip(goal.text, 200) + '. Finish it first, or add tasks to it.'); expireAsks(id, 'plan changed'); store.setGoal(goal.id, { text: words }); }
+          if (goal) { need(goal.state === 'planning', 'The current objective isn’t finished: ' + clip(goal.text, 200) + '. Finish it first, or add tasks to it.'); expireAsks(id, 'plan changed', { plan: true }); store.setGoal(goal.id, { text: words }); }
           else store.addGoal(id, words);
           crew.changed(id);
           return 'Noted. Now add the tasks, one command each:\nbuildspace task <name> --with <claude|codex|antigravity> --task "everything it needs to know" [--after "<task>, <task>"]\nThen run "buildspace go".';
         }
         case 'task': {
           need(goal, 'Say what the objective is first: buildspace plan "..."');
-          expireAsks(id, 'plan changed');
+          expireAsks(id, 'plan changed', { plan: true });
           const { waits } = addTask(m, args, toolOf);
           crew.changed(id);
           return args.name + ' is in the plan' + (waits.length ? ', after ' + list(waits) : '') + '. Add more, or run "buildspace go".';
@@ -714,7 +825,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         case 'answer': return answer(m, args.name, text);
         case 'tell': return tell(m, args.name, text);
         case 'cancel': return cancel(m, args.name);
-        case 'retry': return retry(m, args.name, args.with ? toolOf(args.with) ?? need(false, 'Say which AI: claude, codex or antigravity.') : null);
+        case 'retry': return retry(m, args.name, args.with ? toolOf(args.with) ?? need(false, 'Say which AI: claude, codex or antigravity.') : null, text, args.after);
         case 'done': return done(m, args.report || args.task || args.name);
         case 'ask': {
           const words = args.task || args.report || args.name;
@@ -728,19 +839,21 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
             return 'The user is told. End your turn with the question, so they can answer it here.';
           }
           const t = own(m);
-          move(t, 'clarification', { detail: clip(words, 160) });
+          fits(words);
+          move(t, 'clarification', { detail: clip(flat(words), 160) });
           m.rested = false;
-          tellBoss(t, 'question', '## ' + t.agent + ' asks about “' + t.name + '”\n' + words + '\nAnswer with: buildspace answer ' + t.agent + ' --task "...". If only the user can decide it, ask them.');
-          mail.deliver(id);
+          tellBoss(t, 'question', '## ' + t.agent + ' asks about “' + t.name + '”\n' + quote(words) + '\nAnswer with: buildspace answer ' + t.agent + ' --task "...". If only the user can decide it, ask them.');
+          deliver(id);
           return nameAt(id, boss(t)) + ' gets your question. Work on something else in your task that doesn’t depend on it, or end your turn. ' + (m.tool === 'antigravity' ? 'Run "buildspace wait" to hear the answer.' : 'The answer reaches you by itself.');
         }
         case 'blocked': {
           const t = own(m), words = args.task || args.report || args.name;
           need(words, 'Say what stops you: buildspace blocked "..."');
-          move(t, 'blocked', { detail: clip(words, 160) });
+          fits(words);
+          move(t, 'blocked', { detail: clip(flat(words), 160) });
           m.rested = false;
-          tellBoss(t, 'blocker', '## ' + t.agent + ' can’t go on with “' + t.name + '”\n' + words + '\nHelp with: buildspace answer ' + t.agent + ' --task "...".');
-          mail.deliver(id);
+          tellBoss(t, 'blocker', '## ' + t.agent + ' can’t go on with “' + t.name + '”\n' + quote(words) + '\nHelp with: buildspace answer ' + t.agent + ' --task "...".');
+          deliver(id);
           return nameAt(id, boss(t)) + ' is told. End your turn.';
         }
         case 'note': {
@@ -748,8 +861,9 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           need(words, 'Say how it’s going: buildspace note "..."');
           if (!t) { store.log(id, 'note', { who: m.name, detail: words }); return 'Noted.'; }
           for (const o of store.mail(id, boss(t))) if (o.kind === 'progress' && o.task === t.id) store.setMail(o.id, { state: 'dropped' });
-          if (t.state === 'working') later(t, clip(words, 120));
-          tellBoss(t, 'progress', '## ' + t.agent + ': progress on “' + t.name + '”\n' + words, false);
+          fits(words);
+          if (t.state === 'working') later(t, clip(flat(words), 120));
+          tellBoss(t, 'progress', '## ' + t.agent + ': progress on “' + t.name + '”\n' + quote(words), false);
           return 'Noted. Continue.';
         }
         case 'check': {
@@ -769,6 +883,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         }
       }
     },
+    // The app is closing. Tests would otherwise go on without anyone to stop them.
+    shutdown() { for (const stop of testing.values()) stop.abort(); },
     // After a start: nothing goes on by itself until the user says so.
     recover() {
       for (const p of projects()) {

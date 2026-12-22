@@ -313,7 +313,7 @@ function registerIpc() {
       .then((left) => log('interrupted copy ' + w.id + ': ' + (left ? left.kind : 'whole')), (err) => log('mending a copy failed: ' + errText(err)))
       .finally(() => monitor.refresh());
   }
-  links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request) => crew.handle(id, request), log });
+  links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request, req) => crew.handle(id, request, req), settled: (id, req, taken) => crew.settle(id, req, taken), log });
   const resources = createResources();
   setInterval(() => resources.look(), 3000).unref();
   copyWatch = createCopyWatch({ project: projectById, changed: sendCopies, log });
@@ -421,7 +421,7 @@ function registerIpc() {
       return { ok: false, error: errText(err) };
     }
   });
-  ipcMain.handle('snapshot:get', () => monitor.current());
+  ipcMain.handle('snapshot:get', () => monitor.current() && crew.settled(monitor.current()));
   ipcMain.handle('setup:get', () => (setup.checked ? setup : checkSetup()));
   ipcMain.handle('setup:recheck', () => checkSetup({ refreshPath: true }));
   ipcMain.handle('ui:get-last-project', () => db.getSetting('ui.lastProject'));
@@ -981,8 +981,8 @@ app.whenReady().then(() => {
     },
     ignore: (s) => trustWatch.isTrustSession(s), // never shown as an agent
     onSnapshot: (snap) => {
-      send('snapshot', snap);
       crew?.observe(snap);
+      send('snapshot', crew ? crew.settled(snap) : snap);
       copyWatch?.poll(snap.projects);
       alertOnChanges(snap);
     },

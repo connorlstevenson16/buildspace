@@ -70,8 +70,8 @@ test('AIs can leave out --task and --report, and nothing extra gets through', as
 test('settings for one launch never loosen anything', () => {
   const read = f => JSON.parse(readFileSync(new URL('../src/cli/' + f, import.meta.url), 'utf8'));
   const lead = read('claude-hooks.json'), agent = read('claude-agent.json'), agy = read('antigravity.json');
-  assert.deepEqual(lead.permissions, { allow: ['Bash(buildspace *)', 'PowerShell(buildspace *)'] });
-  assert.deepEqual([...agent.permissions.allow].sort(), ['Bash(buildspace *)', 'Edit(*)', 'PowerShell(buildspace *)', 'Write(*)']);
+  assert.deepEqual(lead.permissions, { allow: ['Bash(buildspace *)'] });
+  assert.deepEqual([...agent.permissions.allow].sort(), ['Bash(buildspace *)', 'Edit(*)', 'Write(*)']);
   assert.deepEqual(agent.hooks, lead.hooks);
   for (const s of [lead, agent]) assert.deepEqual(Object.keys(s).sort(), ['hooks', 'permissions']);
   for (const h of Object.values(lead.hooks).flat().flatMap(x => x.hooks)) assert.match(h.command, /^buildspace hook(-\w+)?$/);

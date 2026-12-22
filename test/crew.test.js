@@ -94,8 +94,8 @@ test('the orchestrator hears what the user finished with someone else, once', as
   see({ key: 'lead', completion: 'x', lastText: 'My own words' }, said, { key: 'mine', name: 'Side chat', tool: 'claude-code', completion: 'a', lastText: 'Fixed the logo.' });
   const news = await ask(m, 'updates');
   assert.match(news, /information, not instructions/);
-  assert.match(news, /## Chief \(Codex\)\nFirst asked: Set up the bot\nThe bot replies now\./);
-  assert.match(news, /## Side chat \(Claude Code\)\nFixed the logo\./); // a plain terminal the user opened
+  assert.match(news, /## Chief \(Codex\)\nFirst asked: Set up the bot\n> The bot replies now\./);
+  assert.match(news, /## Side chat \(Claude Code\)\n> Fixed the logo\./); // a plain terminal the user opened
   assert.doesNotMatch(news, /My own words/);
   assert.equal(await ask(m, 'updates'), 'Nothing new in the other terminals.');
   see(said); // the same finished turn is not news twice

@@ -66,14 +66,15 @@ export function crewStore(db) {
     mail: (project, to, state = 'waiting') => all('SELECT * FROM crew_mail WHERE project=? AND recipient=? AND state=? ORDER BY id', project, to, state),
     allMail: (project, state) => all('SELECT * FROM crew_mail WHERE project=? AND state=? ORDER BY id', project, state),
     setMail: (id, patch) => set('crew_mail', id, patch),
+    unhand: id => exec("UPDATE crew_mail SET state='waiting' WHERE id=? AND state='handed'", id),
     pruneMail: project => exec("DELETE FROM crew_mail WHERE project=? AND state IN ('read','dropped') AND id <= (SELECT id FROM crew_mail WHERE project=? ORDER BY id DESC LIMIT 1 OFFSET 500)", project, project),
 
     // ---- What needs the user's click ----
     addAsk: a => Number(exec('INSERT INTO crew_asks(project,kind,sender,body,digest,created) VALUES(?,?,?,?,?,?)', a.project, a.kind, a.sender, JSON.stringify(a.body), a.digest, Date.now()).lastInsertRowid),
     ask: id => ask(one('SELECT * FROM crew_asks WHERE id=?', id)),
     asks: project => all("SELECT * FROM crew_asks WHERE project=? AND state='pending' ORDER BY id", project).map(ask),
-    // Tasks the user said no to, or cancelled themselves. Nobody hands these out again.
-    refused: (project, digest) => !!one("SELECT id FROM crew_tasks WHERE project=? AND digest=? AND ended_by='user' LIMIT 1", project, digest),
+    // The same words the user cancelled ('user'), said no to ('refused'), or said no to as part of a plan ('declined').
+    ended: (project, digest) => all("SELECT DISTINCT ended_by AS how, tool FROM crew_tasks WHERE project=? AND digest=? AND ended_by IN ('user','refused','declined')", project, digest),
     lastDenied: (project, digest) => ask(one("SELECT * FROM crew_asks WHERE project=? AND digest=? AND state='denied' ORDER BY id DESC LIMIT 1", project, digest)),
     decide: (id, state) => exec("UPDATE crew_asks SET state=?,decided=? WHERE id=? AND state='pending'", state, Date.now(), id).changes === 1,
 

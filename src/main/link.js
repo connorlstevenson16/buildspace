@@ -35,8 +35,11 @@ function readRequest(file) {
   } finally { closeSync(fd); }
 }
 
-export function createLinks({ root, handle, every = 250, log = () => {} }) {
+// `settled(who, id, taken)`: was the answer picked up? A command that was stopped never does.
+export function createLinks({ root, handle, settled = () => {}, every = 250, patience = 10_000, log = () => {} }) {
   const open = new Map(); // folder -> whoever BuildSpace opened that terminal for
+  // The AI can write in this folder, so it could swap it for a link to somewhere else.
+  const same = (dir, who) => { try { const i = lstatSync(dir); return i.isDirectory() && i.ino === who.ino; } catch { return false; } };
   let timer = null;
   // Folders left behind by a crash belong to terminals that no longer exist.
   rmSync(root, { recursive: true, force: true });
@@ -45,31 +48,46 @@ export function createLinks({ root, handle, every = 250, log = () => {} }) {
     const file = path.join(dir, 'ask-' + id + '.json');
     let request = null;
     try { request = readRequest(file); } catch { /* unreadable counts as invalid */ }
-    rmSync(file, { force: true, recursive: true });
+    // A request that can't be removed would be carried out again and again.
+    try { rmSync(file, { force: true, recursive: true }); } catch (error) { log('could not clear a request: ' + error.message); }
     let result;
     try {
-      result = { ok: true, text: request ? await handle(who, request) : null };
+      result = { ok: true, text: request ? await handle(who.identity, request, id) : null };
       if (!request) result = { ok: false, text: 'BuildSpace did not understand that. Run: buildspace help' };
     } catch (error) {
       result = { ok: false, text: String(error?.message ?? error) };
     }
     if (!open.has(dir)) return; // the terminal closed meanwhile
     try {
-      const draft = path.join(dir, 'draft-' + id + '.json');
-      writeFileSync(draft, JSON.stringify(result));
+      if (!same(dir, who)) throw new Error('its folder was replaced');
+      // A name nobody could prepare, and never through something that is already there.
+      const draft = path.join(dir, 'draft-' + randomUUID() + '.json');
+      writeFileSync(draft, JSON.stringify(result), { flag: 'wx' });
       renameSync(draft, path.join(dir, 'answer-' + id + '.json'));
-    } catch (error) { log('could not answer a terminal: ' + error.message); }
+      who.sent.set(id, Date.now());
+    } catch (error) {
+      log('could not answer a terminal: ' + error.message);
+      settled(who.identity, id, false);
+    }
   }
 
   function look() {
     for (const [dir, who] of open) {
       let names = [];
+      if (!same(dir, who)) continue;
       try { names = readdirSync(dir); } catch { continue; }
+      for (const [id, at] of who.sent) {
+        const taken = !names.includes('answer-' + id + '.json');
+        if (!taken && Date.now() - at < patience) continue;
+        who.sent.delete(id);
+        if (!taken) try { rmSync(path.join(dir, 'answer-' + id + '.json'), { force: true, recursive: true }); } catch { /* it stays until the terminal closes */ }
+        settled(who.identity, id, taken);
+      }
       for (const name of names) {
         const id = ASK.exec(name)?.[1];
         if (!id || who.busy.has(id)) continue;
         who.busy.add(id);
-        answer(dir, who.identity, id).finally(() => who.busy.delete(id));
+        answer(dir, who, id).catch(error => log('a request failed: ' + error.message)).finally(() => { if (!existsSync(path.join(dir, name))) who.busy.delete(id); });
       }
     }
   }
@@ -79,7 +97,7 @@ export function createLinks({ root, handle, every = 250, log = () => {} }) {
     add(identity) {
       const dir = path.join(root, randomUUID());
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      open.set(dir, { identity, busy: new Set() });
+      open.set(dir, { identity, busy: new Set(), sent: new Map(), ino: lstatSync(dir).ino });
       timer ??= setInterval(look, every);
       timer.unref?.();
       return dir;

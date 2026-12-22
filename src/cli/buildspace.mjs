@@ -29,7 +29,7 @@ buildspace go                         start the plan
 buildspace accept <task>              the reported work is good
 buildspace revise <task> --task "..."     ask for changes
 buildspace answer|tell <agent> --task "..."     answer a question, or send a message
-buildspace retry <task> [--with <ai>]     try a stopped task again
+buildspace retry <task> [--with <ai>] [--task "..."] [--after "a, b"]     try a stopped task again
 buildspace cancel <task>
 buildspace checks --task "npm test"   propose the test command. The user decides
 buildspace finish --report "..."      everything is accepted: tell the user`;
@@ -55,7 +55,7 @@ for (let i = 0; i < rest.length; i++) {
   else words.push(rest[i]);
 }
 // "buildspace tell Data "use CSV"" means the same with or without --task.
-if (['start', 'task', 'revise', 'answer', 'tell'].includes(command) && args.task === undefined && words.length > 1 && /\s/.test(words.at(-1))) args.task = words.pop();
+if (['start', 'task', 'revise', 'answer', 'tell', 'retry'].includes(command) && args.task === undefined && words.length > 1 && /\s/.test(words.at(-1))) args.task = words.pop();
 const alone = { done: 'report', finish: 'report', checks: 'task' }[command];
 if (alone && args[alone] === undefined && words.length) args[alone] = words.splice(0).join(' ');
 if (words.length) args.name = words.join(' ');

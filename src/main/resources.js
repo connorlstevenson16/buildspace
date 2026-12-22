@@ -5,6 +5,7 @@ import { statfs } from 'node:fs/promises';
 import { availableMemory } from './platform.js';
 
 const GB = 1024 ** 3;
+export const STARTING_MS = 30_000; // a new program hasn't taken its memory yet
 export const NEEDS = { memory: 1.5 * GB, alone: 0.7 * GB, disk: 2 * GB, processor: 0.92 };
 // More new agents than this in ten minutes looks like a loop, so it stops and asks the user.
 export const PACE = { ms: 10 * 60_000, most: 15 };
@@ -21,10 +22,12 @@ export function createResources({ cpus = os.cpus, memory = availableMemory, disk
   }
   return {
     look,
-    // `running`: agents working now. `most`: the user's own limit, if they set one. → null, or what it waits for.
-    async full({ root, running = 0, most = null }) {
+    // `running`: agents working now. `starting`: programs opened a moment ago. `most`: the user's own limit, if they
+    // set one. `opens`: does it need a new program? → null, or what it waits for.
+    async full({ root, running = 0, starting = 0, most = null, opens = true }) {
       if (most && running >= most) return { why: 'limit', text: 'Waiting: you allow ' + most + ' at once' };
-      const free = await memory();
+      if (!opens) return null;
+      const now = await memory(), free = now === null ? null : Math.max(0, now - starting * NEEDS.alone);
       if (free !== null && free < (running ? NEEDS.memory : NEEDS.alone)) return { why: 'memory', text: 'Waiting for memory: ' + gb(free) + ' free' };
       if (running && busy > NEEDS.processor) return { why: 'processor', text: 'Waiting: the processor is busy' };
       const space = await disk(root).catch(() => null);

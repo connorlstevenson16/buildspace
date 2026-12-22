@@ -19,6 +19,7 @@ export function sessionStatus(s) {
   switch (s.appState) {
     case 'working': return 'Working';
     case 'idle': return 'Idle';
+    case 'done': return 'Done';
     case 'failed': return 'Failed';
     case 'stopped': return 'Stopped';
     default: return 'Status unknown';
