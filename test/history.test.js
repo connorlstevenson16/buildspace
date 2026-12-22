@@ -88,12 +88,16 @@ test('current rows win, including hidden sessions, and search combines project, 
   ] }, { id: 2, name: 'Shop', sessions: [] }];
   const rows = historyRows(projects, [{ projectId: 1, key: 'abc', name: 'Old label' },
     { projectId: 2, key: 'codex-def', tool: 'codex', worktree: 'Theme', activeAt: 10 },
+    { projectId: 2, key: 'antigravity-ghi12345', tool: 'antigravity', activeAt: 8 },
     { projectId: 3, key: 'gone' }]);
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
   assert.equal(rows[0].status, 'History');
-  assert.equal(rows[1].status, 'Reviewed');
+  assert.equal(rows[1].provider, 'Antigravity');
+  assert.equal(rows[1].name, 'Session ghi12345');
+  assert.equal(rows[2].status, 'Reviewed');
   assert.equal(filterHistory(rows, 'demo NEW reviewed', '1', 'claude-code').length, 1);
   assert.equal(filterHistory(rows, 'def THEME', '', 'codex').length, 1);
+  assert.equal(filterHistory(rows, 'antigravity ghi', '2', 'antigravity').length, 1);
   assert.equal(filterHistory(rows, 'theme', '1', '').length, 0);
 });
 

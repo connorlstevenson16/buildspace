@@ -16,7 +16,11 @@ export function stopMode(s, canOpen) {
   return null;
 }
 
-export function closeWarning({ resumed, codex, background }) {
+export function closeWarning({ resumed, codex, antigravity, resumedTool, background }) {
+  if ((resumed && resumedTool === 'antigravity') || antigravity) {
+    return 'Closing disconnects Antigravity. Work may stop unless its local server continues running. You can reopen a listed session from the sidebar.' +
+      (resumed ? '' : ' Other programs in this terminal stop.');
+  }
   if (resumed || codex) {
     return 'Closing disconnects Codex. Work may stop unless its background service is running. You can reopen a listed session from the sidebar.' +
       (resumed ? '' : ' Other programs in this terminal stop.');

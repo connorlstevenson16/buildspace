@@ -84,3 +84,11 @@ Still needed are live provider and daemon behavior, trusted hook and real permis
 - [ ] Resume a real Codex session idle over eight hours. Check a second click focuses its tab, a new turn returns to monitoring and a missing file or retired workspace prevents resume. Verify an unavailable Claude session opens only its project.
 - [ ] Switch projects through history with unsaved edits. Check Cancel, Save and Discard, keyboard navigation, narrow windows, large text and lists over 50 entries. Remove a throwaway project and check its saved history is cleared.
 - [ ] Run the outstanding checks above before updating the installed app. Record the CLI versions, platform and any discrepancies.
+
+## Antigravity watch-only integration (2026-12-21)
+
+- [ ] Outside the sandbox on Windows, verify `readSummariesDb` against the real `~/.gemini/antigravity-cli/conversation_summaries.db` schema (`conversation_id`, `title`, `workspace_uris`, `last_modified_time`, `conversation_parents`) and confirm WAL-mode concurrent reads work while `agy` is running.
+- [ ] Run a real `agy` session inside a throwaway project folder in BuildSpace: confirm merged sidebar row, working/done/failed/needs-you states, `ask_question` wait clearing, `invoke_subagent` helper moon, and closing reply.
+- [ ] Verify reopening an Antigravity session with `agy --resume <id>` from both the sidebar and Session history (reusing an open tab, close warning wording, app quit warning).
+- [ ] Merge `node scripts/antigravity-hook.mjs --config` into a scratch `hooks.json` and confirm real hook event payloads, non-blocking execution, and redaction in `buildspace-events/`.
+- [ ] Test on a real Mac: `agy` process matching via `ps`, `file://` URI matching, `agy --resume <id>` in login shell, and history filter/UI.

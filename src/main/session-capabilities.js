@@ -5,7 +5,9 @@ import { deriveState } from './state.js';
 export function sessionCapabilities(s, workspace = null) {
   const claude = (s.tool ?? 'claude-code') === 'claude-code';
   const managed = claude && s.kind === 'background' && Boolean(s.shortId);
-  const resume = s.tool === 'codex' && Boolean(s.resumeId) && s.key === `codex-${s.resumeId}`;
+  const codexResume = s.tool === 'codex' && Boolean(s.resumeId) && s.key === `codex-${s.resumeId}`;
+  const agyResume = s.tool === 'antigravity' && Boolean(s.resumeId) && s.key === `antigravity-${s.resumeId}`;
+  const resume = codexResume || agyResume;
   const attach = managed && s.state !== 'stopped';
   const permission = s.waitingFor === 'permission prompt';
   const { appState } = deriveState(s);
@@ -19,6 +21,6 @@ export function sessionCapabilities(s, workspace = null) {
     review: s.state === 'done',
     detectPermissions: claude || (resume && s.hookEvents === true),
     steps: claude || resume,
-    helpers: claude || (resume && s.hookEvents === true),
+    helpers: claude || agyResume || (resume && s.hookEvents === true),
   };
 }

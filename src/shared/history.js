@@ -5,7 +5,7 @@ export function historyRows(projects, past) {
   const names = new Map(projects.map(p => [p.id, p.name]));
   function add(s, projectId, current) {
     if (!names.has(projectId)) return;
-    const name = s.name || 'Session ' + s.key.replace(/^codex-/, '').slice(0, 8);
+    const name = s.name || 'Session ' + s.key.replace(/^(codex|antigravity)-/, '').slice(0, 8);
     rows.set(s.key, {
       key: s.key, name, projectId, project: names.get(projectId), worktree: s.worktree,
       tool: s.tool, provider: providerName(s.tool), time: s.activeAt || s.startedAt || 0,

@@ -11,7 +11,7 @@ export function createWorkspaceView({ h, openTerminal, showFiles }) {
       body: [
         'Create a Git branch and a separate folder next to ' + project.name + '. It starts at the current commit. Unsaved and uncommitted changes stay here.',
         h('label', { class: 'workspace-field' }, 'Workspace name', name),
-        'A terminal opens in the new folder. Run Claude Code, Codex or any other CLI there.',
+        'A terminal opens in the new folder. Run Claude Code, Codex, Antigravity or any other CLI there.',
       ],
       actions: [
         { label: 'Cancel' },

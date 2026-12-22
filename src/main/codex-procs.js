@@ -123,6 +123,11 @@ export function createCodexProcs({ platform = process.platform, run = runList, n
       if (!last || now() - last.at > maxAgeMs) await refresh();
       return last?.procs ?? null;
     },
+    // Recent cached process list (triggers a background refresh if stale), or null if none yet.
+    cached(maxAgeMs = 30000) {
+      if (!last || now() - last.at > maxAgeMs) refresh();
+      return last && now() - last.at <= maxAgeMs * 2 ? last.procs : null;
+    },
     // Is Codex running? From the last list (true/false), or null if there isn't a recent one yet.
     // Starts a new read in the background when the last one is older than maxAgeMs.
     running(maxAgeMs = 30000) {

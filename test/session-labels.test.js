@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { sessionStatus, sessionLine, terminalAction } from '../src/shared/session-labels.js';
 import { describe, sessionStates } from '../src/main/notify.js';
 
-for (const [tool, name] of [['claude-code', 'Claude Code'], ['codex', 'Codex']]) {
+for (const [tool, name] of [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']]) {
   test(name + ' uses the same status on screen and in notification text', () => {
     for (const [props, label] of [
       [{ appState: 'working' }, 'Working'],

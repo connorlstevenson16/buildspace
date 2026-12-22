@@ -19,8 +19,9 @@ export async function openSession(key, { monitor, terminals, adapter, folderExis
     tab = existing();
     if (!tab) {
       if (!folderExists(spec.cwd)) return { ok: false, error: 'The session folder is no longer available.' };
+      const resumeLabel = session.tool === 'antigravity' ? 'agy --resume ' + session.resumeId : 'codex resume ' + session.resumeId;
       const info = mode === 'resume'
-        ? { kind: mode, key, label: 'codex resume ' + session.resumeId }
+        ? { kind: mode, key, label: resumeLabel }
         : { kind: mode, shortId: session.shortId, label: 'attach ' + session.shortId };
       return { ok: true, termId: terminals.open(spec, info) };
     }

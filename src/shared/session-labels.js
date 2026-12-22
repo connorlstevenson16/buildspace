@@ -3,6 +3,7 @@
 export function providerName(tool) {
   if (tool === 'claude-code' || tool === 'claude') return 'Claude Code';
   if (tool === 'codex') return 'Codex';
+  if (tool === 'antigravity') return 'Antigravity';
   return 'Terminal';
 }
 

@@ -32,6 +32,11 @@ test('resume never grants managed operations, even with a short id', () => {
   assert(!c.attach && !c.background && !c.reply && !c.stop && !c.inspectChanges);
   assert(!sessionCapabilities({ ...s, resumeId: 'other' }).resume);
   assert(!sessionCapabilities({ ...s, tool: 'unknown' }).attach);
+  const agy = { ...managed, tool: 'antigravity', key: 'antigravity-123', resumeId: '123', state: 'done' };
+  const ac = sessionCapabilities(agy);
+  assert(ac.resume && ac.review && ac.helpers && ac.steps);
+  assert(!ac.attach && !ac.background && !ac.reply && !ac.stop && !ac.inspectChanges);
+  assert(!sessionCapabilities({ ...agy, resumeId: 'other' }).resume);
 });
 
 test('missing activity is distinct from working or finished', () => {

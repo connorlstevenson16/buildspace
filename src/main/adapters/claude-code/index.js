@@ -26,7 +26,7 @@ export function childEnv(base = process.env) {
   // leak through and make every session think it's a child of that one: transcripts off, not listed
   // in `claude agents` (so trust auto-close fails), and drawn for the wrong terminal.
   for (const k of Object.keys(env)) {
-    if (/^(CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_PID|CLAUDE_EFFORT|TERM_PROGRAM|TERM_PROGRAM_VERSION)$/i.test(k)) delete env[k];
+    if (/^(CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_PID|CLAUDE_EFFORT|ANTIGRAVITY_.*|TERM_PROGRAM|TERM_PROGRAM_VERSION)$/i.test(k)) delete env[k];
   }
   return env;
 }

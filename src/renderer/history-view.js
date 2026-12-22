@@ -6,7 +6,9 @@ export async function showHistory(h, projects, actionFor) {
   const project = h('select', { 'aria-label': 'Project' }, h('option', { value: '' }, 'All projects'),
     projects.map(p => h('option', { value: p.id }, p.name)));
   const tool = h('select', { 'aria-label': 'Provider' }, h('option', { value: '' }, 'All tools'),
-    h('option', { value: 'claude-code' }, 'Claude Code'), h('option', { value: 'codex' }, 'Codex'));
+    h('option', { value: 'claude-code' }, 'Claude Code'),
+    h('option', { value: 'codex' }, 'Codex'),
+    h('option', { value: 'antigravity' }, 'Antigravity'));
   const list = h('div', { class: 'history-list' });
   const count = h('div', { class: 'history-count', 'aria-live': 'polite' });
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -19,7 +21,7 @@ export async function showHistory(h, projects, actionFor) {
     list.replaceChildren();
     list.scrollTop = 0;
     if (!matches.length && !message) {
-      list.append(h('p', {}, rows.length ? 'No matches. Try another search or filter.' : 'Sessions will appear here when you use Claude Code or Codex in a project.'));
+      list.append(h('p', {}, rows.length ? 'No matches. Try another search or filter.' : 'Sessions will appear here when you use Claude Code, Codex or Antigravity in a project.'));
     }
     let i = 0;
     function more() {

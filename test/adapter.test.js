@@ -15,10 +15,12 @@ test('sessions never inherit an API key from the environment', () => {
   assert.deepEqual(env, { PATH: 'x' });
 });
 
-test('sessions never inherit a parent Claude Code session or terminal identity', () => {
+test('sessions never inherit a parent Claude Code, Antigravity, or terminal identity', () => {
   const env = childEnv({
     PATH: 'x', TERM: 'xterm-256color', CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_SESSION_ID: 'abc',
-    CLAUDE_CODE_MESSAGING_TOKEN: 't', CLAUDE_PID: '1', CLAUDE_EFFORT: 'medium', TERM_PROGRAM: 'vscode', TERM_PROGRAM_VERSION: '3',
+    CLAUDE_CODE_MESSAGING_TOKEN: 't', CLAUDE_PID: '1', CLAUDE_EFFORT: 'medium',
+    ANTIGRAVITY_AGENT: '1', ANTIGRAVITY_CONVERSATION_ID: 'xyz', ANTIGRAVITY_CSRF_TOKEN: 'tok',
+    TERM_PROGRAM: 'vscode', TERM_PROGRAM_VERSION: '3',
   });
   assert.deepEqual(env, { PATH: 'x', TERM: 'xterm-256color' });
 });

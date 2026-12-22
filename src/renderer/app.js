@@ -50,12 +50,13 @@ const filesView = createFilesView(window.buddy, {
   },
 });
 const termView = createTerminalView($('term-body'), window.buddy, { isAppShortcut: (e) => isAppShortcut(e) });
-// Open terminal tabs: { id, kind: 'shell'|'session'|'codex'|'trust', shortId?, key?, name, projectId, ended? }
-// 'session' = a Claude background agent (by shortId); 'codex' = a Codex session reopened with `codex resume` (by key).
+// Open terminal tabs: { id, kind: 'shell'|'session'|'codex'|'antigravity'|'trust', shortId?, key?, name, projectId, ended? }
+// 'session' = a Claude background agent (by shortId); 'codex'/'antigravity' = a resumed session (by key).
+const isResumedTab = (t) => t?.kind === 'codex' || t?.kind === 'antigravity';
 let tabs = [];
 let activeTab = null;
 let sheetOpen = false;
-let inShell = {}; // plain-terminal tab id -> { key, name, activity, tool: 'claude'|'codex' } of the session running in it
+let inShell = {}; // plain-terminal tab id -> { key, name, activity, tool: 'claude'|'codex'|'antigravity' } of the session running in it
 const hostTab = (s) => tabs.find((t) => t.kind === 'shell' && inShell[t.id]?.key === s.key) ?? null;
 const openReplies = new Set(); // agents whose full last reply is expanded in the panel
 
@@ -252,13 +253,19 @@ function hideSheet() {
 async function closeTab(id) {
   const t = tabs.find((x) => x.id === id);
   if (!t) return;
-  if (['shell', 'codex'].includes(t.kind) && !t.ended) {
+  if ((t.kind === 'shell' || isResumedTab(t)) && !t.ended) {
     const hosted = inShell[t.id];
     const ok = await showModal({
       icon: '✕',
       color: '#f87171',
       title: `Close “${tabSession(t)?.name ?? t.name}”?`,
-      body: closeWarning({ resumed: t.kind === 'codex', codex: hosted?.tool === 'codex', background: hosted?.background }),
+      body: closeWarning({
+        resumed: isResumedTab(t),
+        resumedTool: isResumedTab(t) ? t.kind : null,
+        codex: hosted?.tool === 'codex',
+        antigravity: hosted?.tool === 'antigravity',
+        background: hosted?.background,
+      }),
       actions: [
         { label: 'Cancel', kind: 'btn', value: null },
         ...(sheetOpen && activeTab === id ? [{ label: 'Hide instead', kind: 'btn', value: 'hide' }] : []),
@@ -296,7 +303,7 @@ const tabsInOrder = () => tabGroups().flatMap((g) => g.tabs);
 const activeTabInfo = () => tabs.find((t) => t.id === activeTab) ?? null;
 function tabSession(t) {
   if (t?.kind === 'shell') return hostedSession(t);
-  if (t?.kind === 'codex') return findSession(t.key)?.s ?? null;
+  if (isResumedTab(t)) return findSession(t.key)?.s ?? null;
   if (t?.kind !== 'session') return null;
   for (const p of snapshot.projects) for (const s of p.sessions) if (s.shortId === t.shortId) return s;
   return null;
@@ -319,6 +326,7 @@ function renderTabs() {
       h('button', {
         class: 'tt-close',
         title: t.kind === 'trust' ? 'Cancel' : t.kind === 'shell' ? 'Close this terminal (asks first)'
+          : t.kind === 'antigravity' ? 'Close this Antigravity view'
           : t.kind === 'codex' ? 'Close this Codex view' : 'Close this tab (the agent keeps running)',
         'aria-label': `Close tab ${s?.name ?? t.name}`,
         onclick: (e) => {
@@ -413,7 +421,7 @@ async function openSessionView(key, history) {
     activateTab(res.termId);
     showSheet();
   } else if (found.s.capabilities.resume) {
-    openTab({ kind: 'codex', key: found.s.key, name: found.s.name, projectId: found.p.id }, res.termId);
+    openTab({ kind: found.s.tool === 'antigravity' ? 'antigravity' : 'codex', key: found.s.key, name: found.s.name, projectId: found.p.id }, res.termId);
   } else {
     openTab({ kind: 'session', shortId: found.s.shortId, name: found.s.name, projectId: found.p.id }, res.termId);
   }
@@ -461,9 +469,9 @@ function showShortcuts() {
 // ---------- Sidebar agent rows: click = its terminal, ✎ = rename, ⓘ = details ----------
 let renaming = null; // session key whose name is being edited in the sidebar
 
-// Clicking an agent jumps to its terminal, like the tabs above the terminal. A Codex session whose
-// terminal was closed opens again in a new tab (`codex resume`). Agents without one (started in their
-// own window) and stopped ones (attaching would wake them up) show details instead.
+// Clicking an agent jumps to its terminal, like the tabs above the terminal. A Codex or Antigravity
+// session whose terminal was closed opens again in a new tab (`codex resume` / `agy --resume`). Agents
+// without one (started in their own window) and stopped ones (attaching would wake them up) show details instead.
 const reopens = (s) => s.capabilities.resume || s.capabilities.attach;
 function openAgent(s) {
   const tab = openSessionTab(s);
@@ -594,7 +602,7 @@ function closeShellButton(t, name) {
 }
 
 // A plain terminal you opened in this project: click to switch to it, ✎ to rename, ✕ to close.
-// When Claude Code or Codex runs inside it, that session is shown here (its dot, title and status)
+// When Claude Code, Codex or Antigravity runs inside it, that session is shown here (its dot, title and status)
 // instead of on a row of its own, since they are the same thing.
 const hostedSession = (t) => {
   const key = inShell[t.id]?.key;
@@ -865,7 +873,7 @@ function renderEmpty(project, vproject) {
     card = h('div', { class: 'empty-card' },
       emptyArt(),
       h('h2', {}, 'Add your first project'),
-      h('p', {}, 'Pick a project folder to open terminals in it and browse its files. Run any CLI there. Claude Code and Codex sessions appear in the constellation.'),
+      h('p', {}, 'Pick a project folder to open terminals in it and browse its files. Run any CLI there. Claude Code, Codex and Antigravity sessions appear in the constellation.'),
       h('button', { class: 'primary', onclick: addProject }, '＋ Add project'));
   } else if (vproject && !vproject.sessions.length && vproject.hiddenCount > 0) {
     card = h('div', { class: 'empty-card' },
@@ -879,7 +887,7 @@ function renderEmpty(project, vproject) {
     card = h('div', { class: 'empty-card' },
       emptyArt(),
       h('h2', {}, 'No sessions here yet'),
-      h('p', {}, 'Run any CLI in a terminal. Claude Code and Codex sessions appear here as planets.'),
+      h('p', {}, 'Run any CLI in a terminal. Claude Code, Codex and Antigravity sessions appear here as planets.'),
       h('button', { class: 'primary', onclick: () => newTerminalFor(project.id) }, '＋ New terminal'));
   }
   empty.hidden = !card;
@@ -939,7 +947,7 @@ function renderPanel() {
     h('div', { class: 'p-actions' },
       canOpen && h('button', {
         class: permission ? 'btn warn' : 'btn',
-        title: s.capabilities.resume && !open ? 'Open a new tab with codex resume' : null,
+        title: s.capabilities.resume && !open ? (s.tool === 'antigravity' ? 'Open a new tab with agy --resume' : 'Open a new tab with codex resume') : null,
         onclick: () => openAgent(s),
       }, terminalAction(s, open)),
       s.capabilities.review &&
@@ -1187,7 +1195,7 @@ async function addProject() {
 // ---------- wiring ----------
 function historyTab(row) {
   const current = findSession(row.key);
-  return current ? openSessionTab(current.s) : tabs.find(t => t.kind === 'codex' && t.key === row.key && !t.ended);
+  return current ? openSessionTab(current.s) : tabs.find(t => isResumedTab(t) && t.key === row.key && !t.ended);
 }
 function visitHistory(row, kind) {
   const found = findSession(row.key);
@@ -1224,16 +1232,18 @@ $('add-project').addEventListener('click', addProject);
 $('panel-close').addEventListener('click', () => select(null));
 $('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));
 // Closing the window ends plain terminals, so ask first (agents started earlier keep running).
-window.buddy.onCloseRequested(async ({ managed = 0, shells = 0, claudes = 0, codexes = 0, unsaved = 0 }) => {
+window.buddy.onCloseRequested(async ({ managed = 0, shells = 0, claudes = 0, codexes = 0, antigravities = 0, unsaved = 0 }) => {
   const lost = unsaved > 0 ? `Your unsaved changes in ${unsaved === 1 ? 'one file' : `${unsaved} files`} will be lost. To keep them, cancel and save first (${keyText('Ctrl+S')}).` : '';
+  const independent = codexes > 0 || antigravities > 0;
   const ok = await showModal({
     icon: '✕',
     color: '#f87171',
     title: 'Close BuildSpace?',
     body: [managed ? 'Managed conversations will close. In-flight work may stop. Task and message history will remain.' : '', shells === 0 ? '' : claudes > 0
       ? `Claude Code is running in ${claudes === 1 ? 'one of your terminals' : `${claudes} of your terminals`}. Closing ends ${claudes === 1 ? 'it' : 'them'}. To keep ${claudes === 1 ? 'it' : 'them'} going, cancel and use “Keep running after I close” above the terminal first. Background agents keep running either way.`
-      : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops${codexes > 0 ? ', unless it runs independently' : ''}. Background Claude agents keep running.`,
+      : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops${independent ? ', unless it runs independently' : ''}. Background Claude agents keep running.`,
     codexes > 0 ? 'Closing disconnects Codex. Work may stop unless its background service is running. Reopen a listed session from the sidebar.' : '',
+    antigravities > 0 ? 'Closing disconnects Antigravity. Work may stop unless its local server continues running. Reopen a listed session from the sidebar.' : '',
     lost],
     actions: [
       { label: 'Cancel', kind: 'btn', value: null },

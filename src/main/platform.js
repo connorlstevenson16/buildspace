@@ -62,19 +62,19 @@ export function parentLookupCommand(pids, platform = here) {
 }
 
 // Every running process, one per line: "<pid>\t<parent pid>\t<start>\t<command line>". The command line
-// is only printed for programs whose name starts with "codex" (nothing else is needed, and other
-// programs' command lines can hold private things). Windows gives the start as Unix ms; a Mac's ps
-// gives the time since it started ("[[dd-]hh:]mm:ss"), so parseProcessList needs `now`.
-// Only the Codex watch uses this (see codex-procs.js). → { file, args }
+// is only printed for programs whose name starts with "codex" or "agy" (nothing else is needed, and
+// other programs' command lines can hold private things). Windows gives the start as Unix ms; a Mac's
+// ps gives the time since it started ("[[dd-]hh:]mm:ss"), so parseProcessList needs `now`.
+// Used by codex-procs.js and antigravity-procs.js. → { file, args }
 export function processListCommand(platform = here) {
   if (isWindows(platform)) {
-    const cmd = "Get-CimInstance Win32_Process | ForEach-Object { $c = if ($_.Name -like 'codex*') { $_.CommandLine } else { '' }; $t = if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }; \"$($_.ProcessId)`t$($_.ParentProcessId)`t$t`t$c\" }";
+    const cmd = "Get-CimInstance Win32_Process | ForEach-Object { $c = if ($_.Name -like 'codex*' -or $_.Name -like 'agy*') { $_.CommandLine } else { '' }; $t = if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }; \"$($_.ProcessId)`t$($_.ParentProcessId)`t$t`t$c\" }";
     return { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', cmd] };
   }
   return { file: 'ps', args: ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'etime=', '-o', 'command='] };
 }
 
-// → [{ pid, ppid, startMs, cmd }]. cmd is '' for anything that isn't a codex program.
+// → [{ pid, ppid, startMs, cmd }]. cmd is '' for anything that isn't a codex or agy program.
 export function parseProcessList(stdout, { platform = here, now = Date.now() } = {}) {
   const out = [];
   for (const line of String(stdout ?? '').split(/\r?\n/)) {
@@ -87,7 +87,7 @@ export function parseProcessList(stdout, { platform = here, now = Date.now() } =
     if (!m) continue;
     const elapsed = elapsedMs(m[3]);
     const cmd = m[4].trim();
-    out.push({ pid: Number(m[1]), ppid: Number(m[2]), startMs: elapsed == null ? null : now - elapsed, cmd: /^codex/i.test(programName(cmd)) ? cmd : '' });
+    out.push({ pid: Number(m[1]), ppid: Number(m[2]), startMs: elapsed == null ? null : now - elapsed, cmd: /^(codex|agy)/i.test(programName(cmd)) ? cmd : '' });
   }
   return out;
 }
@@ -109,9 +109,10 @@ export function programName(cmd) {
 
 // A command typed into a fresh shell, as if you typed it yourself: PowerShell on Windows, your login
 // shell on a Mac. The shell exits when the command does. `words` must already be safe to type
-// (no quotes or spaces): callers only pass fixed words and checked ids. → { file, args, env }
+// (no quotes or spaces): callers only pass fixed words, checked ids, or known resume flags. → { file, args, env }
+const SAFE_COMMAND_FLAGS = new Set(['--resume', '--conversation']);
 export function shellCommandSpec(words, { platform = here, env = process.env } = {}) {
-  if (!words.every((w) => /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(w))) throw new Error('Unsafe command word.');
+  if (!words.every((w) => SAFE_COMMAND_FLAGS.has(w) || /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(w))) throw new Error('Unsafe command word.');
   const line = words.join(' ');
   const sh = shellSpec({ platform, env });
   if (isWindows(platform)) return { file: sh.file, args: ['-NoLogo', '-Command', line], env: sh.env };

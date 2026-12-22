@@ -29,7 +29,8 @@ export function combineAdapters(primary, others = [], { log = () => {} } = {}) {
       if (reason?.code === 'ENOENT' || /ENOENT|not recognized/i.test(message)) return;
       const id = providers[i].id;
       log(id + ' sessions unreadable: ' + message);
-      errors.push('Could not read ' + (id === 'claude-code' ? 'Claude Code' : id === 'codex' ? 'Codex' : id) + ' sessions.');
+      const label = id === 'claude-code' ? 'Claude Code' : id === 'codex' ? 'Codex' : id === 'antigravity' ? 'Antigravity' : id;
+      errors.push('Could not read ' + label + ' sessions.');
     });
     // A file watcher may see the same provider session. The live channel
     // is authoritative only for conversations we started in this process.

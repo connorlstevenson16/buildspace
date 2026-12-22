@@ -13,6 +13,7 @@ import { openDb } from './db.js';
 import { createClaudeCodeAdapter, childEnv, MAX_TASK_CHARS } from './adapters/claude-code/index.js';
 import { createMonitor } from './monitor.js';
 import { createCodexAdapter } from './adapters/codex/index.js';
+import { createAntigravityAdapter } from './adapters/antigravity/index.js';
 import { combineAdapters } from './adapters/combined.js';
 import { createTerminalHost } from './terminal.js';
 import { createTrustWatch } from './trust-watch.js';
@@ -22,6 +23,7 @@ import { readSettings, writeSetting } from './settings.js';
 import { cleanDisplayName, matchProject, workspaceFor } from './state.js';
 import { createShellClaudeWatch } from './shell-claude.js';
 import { createCodexProcs, matchCodexTabs } from './codex-procs.js';
+import { agyRunning, matchAntigravityTabs } from './antigravity-procs.js';
 import * as files from './files.js';
 import * as preflight from './preflight.js';
 import { writeFile } from 'node:fs/promises';
@@ -88,35 +90,45 @@ let terminals = null;
 let finisher = null;
 let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
 let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
-// Claude Code sessions can be started, stopped and merged; Codex sessions are only watched (and
-// reopened with `codex resume` in a tab you see, when you click one whose terminal you closed).
+// Claude Code sessions can be started, stopped and merged; Codex and Antigravity sessions are
+// only watched (and reopened with `codex resume` / `agy --resume` in a visible tab).
 const codexProcs = createCodexProcs({ log: (m) => log(m) });
 const codexAdapter = createCodexAdapter({
   codexRunning: () => codexProcs.running(),
   env: () => childEnv(),
   log: (m) => log(m),
 });
-const adapter = combineAdapters(createClaudeCodeAdapter(), [codexAdapter], { log: (m) => log(m) });
+const antigravityAdapter = createAntigravityAdapter({
+  agyRunning: () => {
+    const procs = codexProcs.cached();
+    return procs ? agyRunning(procs) : null;
+  },
+  env: () => childEnv(),
+  log: (m) => log(m),
+});
+const adapter = combineAdapters(createClaudeCodeAdapter(), [codexAdapter, antigravityAdapter], { log: (m) => log(m) });
 const trustWatch = createTrustWatch();
 const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
 let shellClaudeNow = new Map(); // plain-terminal tab id -> the interactive claude session running in it
 let shellCodexNow = new Map(); // plain-terminal tab id -> the Codex session running in it
+let shellAgyNow = new Map(); // plain-terminal tab id -> the Antigravity session running in it
 let shellSessionsJson = '';
 async function refreshShellSessions(sessions) {
   if (!terminals) return;
   const shells = terminals.list().filter((t) => t.kind === 'shell').map((t) => ({ id: t.id, pid: terminals.pidOf(t.id), cwd: t.cwd }));
-  const [claude, codex] = await Promise.all([
+  const [claude, procMatched] = await Promise.all([
     shellClaude.update(sessions, shells),
-    shellCodex(sessions, shells).catch((err) => {
-      log(`shell codex check: ${errText(err)}`);
-      return shellCodexNow;
+    shellWatched(sessions, shells).catch((err) => {
+      log(`shell session check: ${errText(err)}`);
+      return { codex: shellCodexNow, antigravity: shellAgyNow };
     }),
   ]);
   shellClaudeNow = claude;
-  shellCodexNow = codex;
+  shellCodexNow = procMatched.codex;
+  shellAgyNow = procMatched.antigravity;
   // The page only needs to know which tabs have one, which tool, and its name and activity.
   const forPage = {};
-  for (const [tool, map] of [['claude', shellClaudeNow], ['codex', shellCodexNow]]) {
+  for (const [tool, map] of [['claude', shellClaudeNow], ['codex', shellCodexNow], ['antigravity', shellAgyNow]]) {
     for (const [id, s] of map) forPage[id] ??= { key: s.key, name: s.name, activity: s.activity, tool, background: sessionCapabilities(s).background };
   }
   const json = JSON.stringify(forPage);
@@ -125,14 +137,22 @@ async function refreshShellSessions(sessions) {
     send('shell:sessions', forPage);
   }
 }
-// Reading the process list starts PowerShell on Windows, so only do it when a Codex session is in the
-// same folder as an open terminal.
-async function shellCodex(sessions, shells) {
+// Reading the process list starts PowerShell on Windows, so only do it when a Codex or Antigravity
+// session is in the same folder as an open terminal.
+async function shellWatched(sessions, shells) {
   const codex = sessions.filter((s) => s.tool === 'codex');
+  const agy = sessions.filter((s) => s.tool === 'antigravity');
   const fold = (p) => path.resolve(String(p ?? '')).toLowerCase();
-  if (!shells.length || !codex.some((s) => shells.some((t) => t.cwd && fold(t.cwd) === fold(s.cwd)))) return new Map();
+  const sharesFolder = (list) => list.some((s) => shells.some((t) => t.cwd && fold(t.cwd) === fold(s.cwd)));
+  const needCodex = shells.length > 0 && sharesFolder(codex);
+  const needAgy = shells.length > 0 && sharesFolder(agy);
+  if (!needCodex && !needAgy) return { codex: new Map(), antigravity: new Map() };
   const procs = await codexProcs.get();
-  return procs ? matchCodexTabs({ shells, procs, sessions: codex }) : shellCodexNow;
+  if (!procs) return { codex: needCodex ? shellCodexNow : new Map(), antigravity: needAgy ? shellAgyNow : new Map() };
+  return {
+    codex: needCodex ? matchCodexTabs({ shells, procs, sessions: codex }) : new Map(),
+    antigravity: needAgy ? matchAntigravityTabs({ shells, procs, sessions: agy }) : new Map(),
+  };
 }
 const CTRL_C = '\x03';
 const processAlive = (pid) => {
@@ -226,7 +246,15 @@ function createWindow() {
     const managed = adapter.managed.observations().length;
     if (!closeConfirmed && (managed || shells > 0 || resumed > 0 || unsavedFiles > 0)) {
       e.preventDefault();
-      send('app:close-requested', { shells, managed, claudes: shellClaudeNow.size, codexes: shellCodexNow.size + resumed, unsaved: unsavedFiles });
+      const resumedCodex = terminals?.list().filter((t) => t.kind === 'resume' && String(t.key ?? '').startsWith('codex-')).length ?? 0;
+      const resumedAgy = terminals?.list().filter((t) => t.kind === 'resume' && String(t.key ?? '').startsWith('antigravity-')).length ?? 0;
+      send('app:close-requested', {
+        shells, managed,
+        claudes: shellClaudeNow.size,
+        codexes: shellCodexNow.size + resumedCodex,
+        antigravities: shellAgyNow.size + resumedAgy,
+        unsaved: unsavedFiles,
+      });
       return;
     }
     db.putSetting('window.bounds', win.getNormalBounds());
@@ -576,12 +604,21 @@ function registerIpc() {
     return { ok: true, termId };
   });
 
-  ipcMain.handle('session:history', async () => pastSessions(db, await codexAdapter.history()));
+  ipcMain.handle('session:history', async () => {
+    const [codexHist, agyHist] = await Promise.all([
+      codexAdapter.history().catch(() => []),
+      antigravityAdapter.history().catch(() => []),
+    ]);
+    return pastSessions(db, [...codexHist, ...agyHist]);
+  });
   ipcMain.handle('term:open', async (_e, key, historyProject) => {
     try {
       key = String(key);
       const historical = historyProject != null && !monitor.findSession(key)
-        ? await codexAdapter.historicalSession(key) : null;
+        ? key.startsWith('antigravity-')
+          ? await antigravityAdapter.historicalSession(key)
+          : await codexAdapter.historicalSession(key)
+        : null;
       const lookup = { findSession(id) {
         const current = monitor.findSession(id);
         if (current || !historical || id !== historical.key) return current;
