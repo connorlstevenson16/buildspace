@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createCommunication, enqueue } from './communication.js';
 import { transaction } from './orchestration-schema.js';
 import { workspaceFor } from './state.js';
+import { timeLeft } from '../shared/budget.js';
 
 const runEdges = {
   planning: ['running', 'cancelled', 'failed'],
@@ -116,7 +117,8 @@ export function orchestration(db, projectId, monitor) {
   // strict for non-interactive callers. A switch never resumes work.
   function invalidatePass(run) {
     exec(`UPDATE orch_coordination SET epoch=epoch+1, phase=CASE
-      WHEN phase IN ('planning','creating','scheduling','summarizing') THEN 'interrupted'
+      WHEN phase='creating' THEN 'proposed'
+      WHEN phase IN ('planning','scheduling','summarizing') THEN 'interrupted'
       ELSE phase END WHERE run=?`, run);
   }
 
@@ -182,6 +184,17 @@ export function orchestration(db, projectId, monitor) {
     });
   }
 
+  // One worker whose conversation ended before it was given any work.
+  function retire(id) {
+    write(() => {
+      const a = agent(id);
+      check(a.parent && !a.manual && !one('SELECT 1 FROM orch_agents WHERE scope=? AND parent=? AND retired IS NULL', scope, id) &&
+        !one('SELECT 1 FROM orch_tasks WHERE scope=? AND assignee=? AND finished IS NULL', scope, id), 'Agent still has work or helpers.');
+      exec('UPDATE orch_agents SET retired=?,updated=? WHERE id=?', Date.now(), Date.now(), id);
+      event('retired', { agent: id, run: active()?.id });
+    });
+  }
+
   function startRun({ id = randomUUID(), lead, objective }, limits) {
     return write(mode => {
       check(mode === 'orchestrated', 'Continuous execution requires future budget controls.');
@@ -191,8 +204,7 @@ export function orchestration(db, projectId, monitor) {
       const now = Date.now();
       exec(`INSERT INTO orch_runs(id,scope,lead,objective,mode,status,created,updated)
         VALUES(?,?,?,?,?,'planning',?,?)`, key(id), scope, lead, text(objective), mode, now, now);
-      if (limits) exec('INSERT INTO orch_coordination(run,limits,deadline) VALUES(?,?,?)',
-        id, JSON.stringify(limits), now + limits.minutes * 60000);
+      if (limits) exec('INSERT INTO orch_coordination(run,limits) VALUES(?,?)', id, JSON.stringify(limits));
       event('planning', { run: id, agent: lead });
       return id;
     });
@@ -288,7 +300,7 @@ export function orchestration(db, projectId, monitor) {
         event('run-running', { run });
       }
       exec('UPDATE orch_coordination SET phase=?,proposal=?,bindings=?,report=?,reason=? WHERE run=?',
-        phase, JSON.stringify(patch.proposal ?? c.proposal), JSON.stringify(patch.bindings ?? c.bindings),
+        phase, JSON.stringify(patch.proposal === undefined ? c.proposal : patch.proposal), JSON.stringify(patch.bindings ?? c.bindings),
         patch.report ?? c.report, patch.reason ?? null, run);
       event('coordination-' + phase, { run, detail: patch.reason ?? null });
     });
@@ -298,14 +310,29 @@ export function orchestration(db, projectId, monitor) {
     const c = coordination(run);
     check(c && c.epoch === epoch && active()?.id === run && ['planning','running'].includes(active().status),
       'Stale coordination.');
-    check(Date.now() < c.deadline && c.used < c.limits.turns, 'Execution budget exhausted.');
+    check(timeLeft(c) > 0 && c.used < c.limits.turns, 'Execution budget exhausted. Extend it to continue.');
     exec('UPDATE orch_coordination SET used=used+1 WHERE run=?', run);
     event('turn-reserved', { run });
   }
 
+  // Only a user action reaches this. Agents never set or extend their own limits.
+  function extend(run, { turns = 0, minutes = 0 }) {
+    write(() => {
+      const c = coordination(run);
+      check(c && active()?.id === run, 'Run is inactive.');
+      check([[turns, 500], [minutes, 240]].every(([n, max]) => Number.isSafeInteger(n) && n >= 0 && n <= max) &&
+        turns + minutes > 0, 'Enter how many turns or minutes to add.');
+      exec('UPDATE orch_coordination SET limits=? WHERE run=?', JSON.stringify({ ...c.limits,
+        turns: c.limits.turns + turns, minutes: c.limits.minutes + minutes }), run);
+      event('budget-extended', { run, detail: turns + ' turns, ' + minutes + ' minutes' });
+    });
+  }
+
   // Bind once in main. Command bodies never choose their actor. No provider
   // transport currently receives these methods.
-  function commands(run, identity = null, inTransaction = false) {
+  // `settling` only records the outcome of a turn that was already sent, which
+  // may arrive after a pause or a mode change. It never allows new work.
+  function commands(run, identity = null, inTransaction = false, settling = false) {
     verify();
     const actor = identity?.id ?? null;
     function change(fn) {
@@ -317,7 +344,7 @@ export function orchestration(db, projectId, monitor) {
         if (a) {
           check(a.generation === identity.generation, 'Stale authority.');
           available(a);
-          check(['planning', 'running'].includes(r.status), 'Run is on hold.');
+          check(['planning', 'running'].includes(r.status) || (settling && r.status === 'paused'), 'Run is on hold.');
         }
         return fn(r, a);
       });
@@ -392,7 +419,8 @@ export function orchestration(db, projectId, monitor) {
           check(taskEdges[t.status]?.includes(status), 'Invalid task transition.');
           const offline = !actor && r.status === 'paused' && status === 'completed' && !t.reconcile &&
             coordination(run)?.phase === 'review';
-          check(status === 'cancelled' ? !actor : offline || r.status === 'running', 'User cancellation or running plan required.');
+          check(status === 'cancelled' ? !actor : offline || r.status === 'running' || (settling && r.status === 'paused'),
+            'User cancellation or running plan required.');
           if (actor) {
             check(!t.reconcile, 'Reconcile with the user first.');
             check(actor === t.assignee && ['working', 'blocked', 'review', 'failed'].includes(status)
@@ -457,6 +485,14 @@ export function orchestration(db, projectId, monitor) {
       });
     }, coordination, checkpoint,
     reserveTurn: (run, epoch) => write(() => charge(run, epoch)),
+    extend, retire,
+    clock(run, { spent, since }) {
+      transaction(db, () => {
+        verify();
+        exec(`UPDATE orch_coordination SET spent=?,since=? WHERE run=?
+          AND run IN (SELECT id FROM orch_runs WHERE scope=?)`, spent, since, run, scope);
+      });
+    },
     userEvent(id, type, detail) {
       transaction(db, () => {
         verify();
@@ -474,13 +510,13 @@ export function orchestration(db, projectId, monitor) {
         event('notifications', { detail: value });
       });
     },
-    communication(run, managed, context = {}) {
+    communication(run, managed, context = {}, clock = null) {
       check(verify() === 'orchestrated' && active()?.id === key(run), 'No active orchestration.');
       const revision = preferences().revision;
       const epoch = coordination(run)?.epoch;
       return createCommunication({
         scope, projectId, write, one, exec, agent, task, available, event,
-        projectName: project.name, policy: preferences().policy, context,
+        projectName: project.name, policy: preferences().policy, context, clock,
         charge: () => { if (epoch != null) charge(run, epoch); },
         prerequisites: id => all(`SELECT p.title,p.summary FROM orch_tasks p JOIN orch_dependencies d
           ON d.prerequisite=p.id WHERE d.task=? AND p.run=? AND p.status='completed'`, id, run),
@@ -490,6 +526,9 @@ export function orchestration(db, projectId, monitor) {
           exec("UPDATE orch_coordination SET phase='waiting',report=NULL WHERE run=?", run);
         },
         transition: (id, actor, ...args) => commands(id, actor, true).transition(...args),
+        ongoing: active,
+        settle: fn => transaction(db, () => { verify(); return fn(); }),
+        settled: (id, actor, ...args) => commands(id, actor, true, true).transition(...args),
       }, run, managed);
     },
     configure, enroll, retireTeam, startRun, runState, control,
@@ -521,6 +560,18 @@ export function orchestration(db, projectId, monitor) {
       check(a, 'Unknown session.');
       available(a);
       return commands(run, a);
+    },
+    // The scheduler reads one run many times. Leave finished history out of that.
+    current(run) {
+      verify();
+      const rows = (table, order = 'rowid') => all('SELECT * FROM orch_' + table + ' WHERE scope=? AND run=? ORDER BY ' + order, scope, run);
+      return {
+        agents: all('SELECT * FROM orch_agents WHERE scope=? AND retired IS NULL ORDER BY rowid', scope),
+        runs: all('SELECT * FROM orch_runs WHERE scope=? AND id=?', scope, run),
+        tasks: rows('tasks'), messages: rows('messages'), events: rows('events', 'seq'),
+        dependencies: all('SELECT * FROM orch_dependencies WHERE run=?', run),
+        dispatch: all('SELECT d.* FROM orch_dispatch d JOIN orch_messages m ON m.id=d.message WHERE m.run=? AND m.scope=? ORDER BY m.rowid', run, scope),
+      };
     },
     snapshot() {
       const mode = verify();

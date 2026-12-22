@@ -1,5 +1,7 @@
 import { coordinate } from './orchestration/coordinator.js';
 import { briefing } from './orchestration/briefing.js';
+import { createClock } from './orchestration/clock.js';
+import { timeLeft } from '../shared/budget.js';
 import { randomUUID } from 'node:crypto';
 
 function requireState(ok, message = 'Project changed. Refresh and try again.') {
@@ -11,6 +13,14 @@ export function createTeamController({ db, managed, monitor, changed }) {
   const running = new Set();
   const contexts = new Map();
   const apiFor = id => db.orchestration(id, monitor);
+  const clocks = new Map();
+  function clockFor(id) {
+    if (!clocks.has(id)) clocks.set(id, createClock({
+      load: run => { try { return apiFor(id).coordination(run); } catch { return null; } },
+      save: (run, times) => { try { apiFor(id).clock(run, times); } catch { /* project removed */ } },
+    }));
+    return clocks.get(id);
+  }
   const read = (id, selected) => {
     const api = apiFor(id);
     const data = api.snapshot();
@@ -114,18 +124,24 @@ export function createTeamController({ db, managed, monitor, changed }) {
     }
     requireState(enabled, 'Enable orchestration first.');
     const cycle = api.coordination(run?.id);
-    if (['plan', 'provision', 'schedule', 'summarize'].includes(input.action)) {
+    if (input.action === 'extend') {
+      confirmed();
+      api.extend(run?.id, input);
+      clockFor(id).refresh(run.id);
+      return;
+    }
+    if (['plan', 'replan', 'provision', 'schedule', 'summarize'].includes(input.action)) {
       confirmed();
       const lead = team.find(a => a.id === (run?.lead ?? input.agent));
       return coordinate({ api, managed, project: db.listProjects().find(p => p.id === id), input, lead,
-        view: lead && managed.find(id, lead.session_key), changed, running, contexts,
+        view: lead && managed.find(id, lead.session_key), changed, running, contexts, clock: clockFor(id),
         create: (worker, runId, validate) => act(id, { ...worker, run: runId, action: 'create',
           confirmed: true, revision: prefs.revision }, validate),
       });
     }
     if (running.has(id) && !guard) requireState(['cancel','pause','priority','cancelTask','ack'].includes(input.action),
       'Wait for this pass to finish, or pause it.');
-    if (cycle && !guard && run.status === 'planning') requireState(input.action === 'cancel', 'Approve or cancel the proposed plan.');
+    if (cycle && !guard && run.status === 'planning') requireState(input.action === 'cancel', 'Approve the proposed plan, ask for a new one or cancel.');
     if (cycle && ['assign', 'replace'].includes(input.action)) requireState(cycle.limits.providers === 'both' ||
       cycle.limits.providers === agent?.provider, 'Provider outside the approved plan.');
     switch (input.action) {
@@ -151,6 +167,8 @@ export function createTeamController({ db, managed, monitor, changed }) {
           const key = api.enroll({ kind, parent: parent?.id ?? null, sessionKey: chat.key,
             name: input.name, role: input.role, model: chat.model });
           chat.observe(e => {
+            const current = api.snapshot().runs.find(r => !r.finished)?.id;
+            if (current) clockFor(id).waiting(current, key, chat.pending().length > 0);
             if (['permission', 'error'].includes(e.type)) api.userEvent(key, e.type, e.request);
             changed(id);
           });
@@ -209,8 +227,8 @@ export function createTeamController({ db, managed, monitor, changed }) {
       case 'ack': return api.communication(run.id, managed).acknowledge(input.message);
     }
     confirmed();
-    if (cycle) requireState(cycle.used < cycle.limits.turns && Date.now() < cycle.deadline, 'Execution budget exhausted.');
-    const broker = api.communication(run.id, managed, contexts.get(run.id));
+    if (cycle) requireState(cycle.used < cycle.limits.turns && timeLeft(cycle) > 0, 'Execution budget exhausted. Extend it to continue.');
+    const broker = api.communication(run.id, managed, contexts.get(run.id), clockFor(id));
     let message;
     switch (input.action) {
       case 'delegate':

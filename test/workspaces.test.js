@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -35,6 +35,8 @@ async function setup(t) {
   return { db, p, w, review, finish, run };
 }
 
+// Every test has its own throwaway repo, so they run side by side.
+describe('workspaces', { concurrency: 4 }, () => {
 test('isolated work is owned across project removal and mapped for both providers', async t => {
   const { db, p, w } = await setup(t);
   db.removeProject(p.id);
@@ -196,4 +198,35 @@ test('a hook changing reviewed bytes during commit prevents merge and cleanup', 
   await assert.rejects(finish(await review()), /changed during Git hooks/);
   assert.equal(await run('rev-parse', 'HEAD'), before);
   assert(workspacePresent(p, w));
+});
+
+// A repository can keep its hooks in a tracked folder, which an agent can edit.
+async function trackedHooks(t) {
+  const x = await setup(t);
+  const log = path.join(path.dirname(x.p.path), 'ran.txt').replaceAll('\\', '/');
+  await x.run('config', 'core.hooksPath', '.githooks');
+  await fs.mkdir(path.join(x.w.root, '.githooks'));
+  for (const name of ['pre-commit', 'commit-msg', 'post-commit', 'pre-merge-commit', 'post-merge', 'post-index-change', 'reference-transaction', 'post-checkout'])
+    await fs.writeFile(path.join(x.w.root, '.githooks', name), '#!/bin/sh\necho ' + name + ' >> "' + log + '"\n', { mode: 0o755 });
+  await fs.writeFile(path.join(x.w.root, 'app.txt'), 'agent edit\n');
+  return { ...x, ran: () => fs.readFile(log, 'utf8').catch(() => '') };
+}
+
+test('hooks an agent edited never run while BuildSpace reviews, commits, merges or removes its work', async t => {
+  const { db, p, w, ran, run } = await trackedHooks(t);
+  const mine = { ...w, agent: 'worker' };
+  const { version } = await reviewWorkspace(p, mine);
+  assert.deepEqual(await finishWorkspace(db, p, mine, { action: 'merge', version }, async () => {}), {});
+  assert.equal(await fs.readFile(path.join(p.path, 'app.txt'), 'utf8').then(s => s.trim()), 'agent edit');
+  assert.equal((await run('log', '-1', '--format=%s')).trim(), 'Merge Theme (BuildSpace)');
+  assert.equal(await ran(), '');
+});
+
+test('reading a workspace never runs hooks, and your own commit still does', async t => {
+  const { review, finish, ran } = await trackedHooks(t);
+  const report = await review();
+  assert.equal(await ran(), '');
+  await finish(report);
+  assert.match(await ran(), /pre-commit/);
+});
 });

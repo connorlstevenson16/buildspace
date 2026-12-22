@@ -32,7 +32,7 @@ export function enqueue({ scope, exec, event, agent, task: lookup }, run, {
 }
 
 export function createCommunication(context, run, managed) {
-  const { scope, projectId, write, one, exec, agent, active, task, available, event, transition } = context;
+  const { scope, projectId, write, settle, one, exec, agent, active, ongoing, task, available, event, transition, settled } = context;
   const queue = packet => enqueue(context, run, packet);
   function running() {
     const r = active();
@@ -93,20 +93,22 @@ export function createCommunication(context, run, managed) {
       return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'revision', content, replyTo: last.id });
     });
   }
-  // Human-selected replacement after an acknowledged blocker. A unique
-  // reply_to records the decision without replaying the original attempt.
+  // Human-selected next attempt after an acknowledged blocker, or after a
+  // delivery that was lost and reconciled. A unique reply_to records the
+  // decision without replaying the original attempt.
   function reassign(taskId, workerId) {
     return write(() => {
       running();
       const t = task(run, taskId);
       const previous = eligible(t);
       const worker = agent(workerId);
-      check(t.status === 'blocked' && previous.id !== worker.id && worker.parent &&
-        !worker.manual && !previous.manual, 'No replaceable blocked assignment.');
-      channel(worker);
-      const last = one(`SELECT m.id,d.stage FROM orch_messages m JOIN orch_dispatch d ON d.message=m.id
+      const last = one(`SELECT m.id,d.stage,d.status FROM orch_messages m JOIN orch_dispatch d ON d.message=m.id
         WHERE m.task=? ORDER BY m.rowid DESC LIMIT 1`, t.id);
-      check(last?.stage === 'inbox', 'Wait for the blocker report.');
+      const lost = ['failed', 'uncertain'].includes(last?.status) && ['delegate', 'work'].includes(last.stage);
+      check((t.status === 'blocked' || (lost && t.status === 'pending')) && (lost || previous.id !== worker.id) &&
+        worker.parent && !worker.manual && !previous.manual, 'No replaceable blocked assignment.');
+      channel(worker);
+      check(lost || last?.stage === 'inbox', 'Wait for the blocker report.');
       exec(`UPDATE orch_tasks SET assignee=?,workspace=?,user_assigned=1,retries=retries+1,updated=?
         WHERE id=?`, worker.id, worker.workspace, Date.now(), taskId);
       event('reassigned', { run, task: taskId, agent: worker.id, detail: previous.id });
@@ -130,8 +132,15 @@ export function createCommunication(context, run, managed) {
     check(m, 'Unknown routed message.');
     return m;
   }
+  // A finished turn is recorded even if the run was paused meanwhile. Its next
+  // message then waits in the queue for the user to continue.
+  function finishing() {
+    const r = ongoing();
+    check(r && r.id === run && ['running', 'paused'].includes(r.status), 'Run ended.');
+    return r;
+  }
   function validate(m, status) {
-    const r = running();
+    const r = status === 'sent' ? finishing() : running();
     check(m.status === status && m.delivery === 'pending' && m.recipient, 'Delivery unavailable or already attempted.');
     const guards = JSON.parse(m.guards);
     for (const [id, generation] of Object.entries(guards)) {
@@ -144,8 +153,9 @@ export function createCommunication(context, run, managed) {
       const worker = eligible(t);
       check(guards[worker.id] !== undefined, 'Assignment changed.');
       if (m.stage === 'delegate') check(worker.id === m.destination && worker.parent === m.recipient &&
-        t.status === (m.type === 'reassignment-request' ? 'blocked' : 'pending'), 'Assignment changed.');
-      if (m.stage === 'work') check(worker.id === m.recipient && (worker.parent === m.sender || (m.sender === null && ['answer', 'revision'].includes(m.type))) &&
+        (t.status === 'pending' || (m.type === 'reassignment-request' && t.status === 'blocked')), 'Assignment changed.');
+      if (m.stage === 'work') check(worker.id === m.recipient && (worker.parent === m.sender ||
+        (m.sender === r.lead && m.type === 'answer') || (m.sender === null && ['answer', 'revision'].includes(m.type))) &&
         (status === 'sent' ? t.status === 'working' : m.type === 'revision' ? t.status === 'review' : ['pending', 'working', 'blocked'].includes(t.status)), 'Assignment changed.');
     }
     return { view: channel(agent(m.recipient)), t, r };
@@ -173,15 +183,17 @@ export function createCommunication(context, run, managed) {
       return queue({ ...packet, recipient: m.destination, stage: 'work' });
     }
     if (m.stage === 'work') {
-      if (['completion', 'review-request'].includes(reply.type)) transition(run, actor, t.id, 'review', reply.content);
-      if (['question', 'blocker'].includes(reply.type)) transition(run, actor, t.id, 'blocked', reply.content);
+      if (['completion', 'review-request'].includes(reply.type)) settled(run, actor, t.id, 'review', reply.content);
+      if (['question', 'blocker'].includes(reply.type)) settled(run, actor, t.id, 'blocked', reply.content);
       return queue({ ...packet, recipient: actor.parent, stage: 'report' });
     }
     if (m.stage === 'compose') return queue({ ...packet, recipient: m.destination, stage: 'peer' });
     if (m.stage === 'peer') return queue({ ...packet, recipient: m.sender, stage: 'report' });
-    if (m.stage === 'report' && t && m.type === 'question' && reply.type === 'answer' &&
-        t.assignee === m.sender && agent(t.assignee).parent === actor.id) {
-      return queue({ ...packet, recipient: m.sender, stage: 'work' });
+    // An open question or blocker is answered by whoever above the worker can:
+    // its parent first, then the Sun. Only what neither can settle reaches the user.
+    if (m.stage === 'report' && t?.status === 'blocked' && ['question', 'blocker'].includes(m.type) &&
+        reply.type === 'answer' && (agent(t.assignee).parent === actor.id || actor.id === r.lead)) {
+      return queue({ ...packet, recipient: t.assignee, stage: 'work' });
     }
     if (actor.kind === 'planet' && t && actor.id !== r.lead) {
       return queue({ ...packet, recipient: r.lead, stage: 'report' });
@@ -215,6 +227,7 @@ export function createCommunication(context, run, managed) {
       });
       // This synchronous guard runs at the actual pipe write, after async
       // billing and workspace checks. Takeover during either invalidates it.
+      context.clock?.begin(run, m.recipient);
       const result = await view.send(prompt, () => write(() => {
         const checked = validate(read(id), 'reserved');
         check(checked.view === view, 'Provider channel changed.');
@@ -222,21 +235,27 @@ export function createCommunication(context, run, managed) {
         else if (m.stage === 'work' && checked.t.status !== 'working') transition(run, agent(m.recipient), m.task, 'working');
         context.charge();
         mark(m, 'sent');
-      }));
+      })).finally(() => context.clock?.end(run, m.recipient));
       check(typeof result.turnId === 'string' && result.turnId.length <= 256 && result.turnId.length, 'Missing turn receipt.');
       turn = result.turnId;
       check(result.status === 'completed', 'Provider did not complete.');
       const reply = messageReply(m.stage, result.text);
-      return write(() => {
+      return settle(() => {
         const checked = validate(read(id), 'sent');
         check(checked.view === view, 'Provider channel changed.');
         acknowledged(m, turn);
         return respond(m, reply, checked.t, checked.r);
       });
     } catch (error) {
-      write(() => {
+      settle(() => {
         const current = read(id);
         if (!['reserved', 'sent'].includes(current.status)) return;
+        // Nothing reached the provider and nobody took over: keep it queued so
+        // a pause, a mode change or a failed check never strands the task.
+        if (current.status === 'reserved' && current.delivery === 'pending' && ongoing()?.id === run &&
+            Object.entries(JSON.parse(current.guards)).every(([a, generation]) => agent(a).generation === generation)) {
+          return mark(m, 'queued');
+        }
         if (current.status === 'sent' && m.stage === 'work') {
           const changed = exec("UPDATE orch_tasks SET status='blocked',reconcile=1,updated=? WHERE id=? AND status='working'",
             Date.now(), m.task);

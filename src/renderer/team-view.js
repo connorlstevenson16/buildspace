@@ -1,5 +1,6 @@
 import { showModal } from './modal.js';
 import { agentState, galaxy, feed } from '../shared/team-view.js';
+import { timeLeft } from '../shared/budget.js';
 
 const $ = id => document.getElementById(id);
 const label = v => v === 'claude-code' ? 'Claude Code' : v === 'codex' ? 'Codex' : v;
@@ -222,7 +223,7 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
         paths: text('Optional relative paths, one per line. First 3,500 characters each.'),
         providers: ['Worker providers', select([['both','Claude Code and Codex'], ['codex','Codex'], ['claude-code','Claude Code']])],
         turns: budget('Total turns including planning and review', 12, 500),
-        minutes: budget('Minutes from submission', 15, 240),
+        minutes: budget('Minutes of agent work', 15, 240),
         concurrency: budget('Simultaneous scheduled turns', 2, 16),
         ...(data().policy === 'autonomous' ? { automatic: ['New agents and execution', select([
           ['no','Ask me to approve the plan first'], ['yes','Authorize this plan to create agents and run automatically'],
@@ -232,13 +233,18 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
   }
   function coordination(r, c) {
     const plan = c.proposal;
-    const canRun = !manual() && !data().coordinating && c.used < c.limits.turns && Date.now() < c.deadline;
+    const minutes = Math.ceil(timeLeft(c) / 60000), idle = !manual() && !data().coordinating;
+    const canRun = idle && c.used < c.limits.turns && minutes > 0;
     const autonomous = data().policy === 'autonomous';
-    const budget = (c.limits.turns - c.used) + ' turns remaining until ' + new Date(c.deadline).toLocaleTimeString();
+    const budget = (c.limits.turns - c.used) + ' turns and ' + minutes + ' minutes of agent work left';
     const name = key => agent(c.bindings[key] ?? key)?.name ??
       plan?.agents.find(a => a.key === key)?.name ?? (key === 'sun' ? 'Sun' : key);
     return [
-      section('Coordination \u00b7 ' + c.phase), note(budget + ' \u00b7 ' + c.limits.concurrency + ' parallel'),
+      section('Coordination \u00b7 ' + c.phase), note(budget + ' \u00b7 ' + c.limits.concurrency + ' parallel. Time stops while agents wait for you.'),
+      !manual() && button('Add budget', () => act('extend', {}, 'Add to this budget?', 'More turns use more of your included subscription quota.', {
+        turns: ['More turns', h('input', { type: 'number', min: 0, max: 500, value: 10 })],
+        minutes: ['More minutes', h('input', { type: 'number', min: 0, max: 240, value: 15 })],
+      })),
       c.reason && note(c.reason), c.report && block(c.report),
       c.phase === 'proposed' && plan && [
         section('Proposed team and tasks'),
@@ -246,10 +252,13 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
         plan.tasks.map(t => h('article', { class: 'team-card' }, h('strong', {}, t.title),
           note(name(t.worker)), block(t.instructions), block(t.criteria),
           t.dependsOn.length > 0 && note('Requires ' + t.dependsOn.map(k => plan.tasks.find(x => x.key === k).title).join(', ')))),
-        canRun && button(autonomous ? 'Approve and run' : 'Approve and create team', () =>
-          act('provision', {}, 'Approve this plan?', 'Open ' + plan.agents.length + ' new managed conversations. ' +
+        canRun && button(Object.keys(c.bindings).length ? 'Finish creating team' : autonomous ? 'Approve and run' : 'Approve and create team', () =>
+          act('provision', {}, 'Approve this plan?', 'Open up to ' + plan.agents.length + ' managed conversations. Workers already open are kept. ' +
             (autonomous ? 'Start eligible tasks. ' + budget : 'Review each handoff separately.')), 'primary-sm'),
       ],
+      canRun && r.status === 'planning' && ['proposed','interrupted'].includes(c.phase) &&
+        button(c.phase === 'proposed' ? 'Ask for a different plan' : 'Ask the Sun again', () => act('replan', {}, 'Ask for a new plan?',
+          'Keeps this objective and its open agents. Uses one Sun turn. ' + budget + '.')),
       canRun && r.status === 'running' && ['waiting','ready','interrupted'].includes(c.phase) &&
         button(autonomous ? 'Continue schedule' : 'Request final review', () => act(autonomous ? 'schedule' : 'summarize', {},
           'Continue this plan?', autonomous ? budget : 'One Sun turn once reports are ready.')),
@@ -287,7 +296,9 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
     ];
   }
   function taskCard(t, running, workers, offline = false) {
-    const replacements = workers.filter(a => a.id !== t.assignee);
+    const last = data().messages.findLast(m => m.task === t.id);
+    const lost = ['failed', 'uncertain'].includes(data().dispatch.find(d => d.message === last?.id)?.status);
+    const replacements = workers.filter(a => lost || a.id !== t.assignee);
     const a = agent(t.assignee), args = { task: t.id };
     const dependencies = data().dependencies.filter(d => d.task === t.id)
       .map(d => data().tasks.find(p => p.id === d.prerequisite));
@@ -308,9 +319,9 @@ export function createTeamView({ h, render, enter, browse, navigate }) {
           exchange('Delegate', 'delegate', args),
         !manual() && workers.length > 0 && !delegated && t.status === 'pending' && button('Reassign', () => act('assign', args,
           'Reassign task?', t.title, { agent: ['Worker', select(choices(workers), t.assignee)] })),
-        running && !t.reconcile && t.status === 'blocked' && replacements.length > 0 &&
-          data().messages.findLast(m => m.task === t.id)?.recipient === null &&
-          exchange('Replace worker', 'replace', args, { agent: ['Replacement worker', select(choices(replacements))] }),
+        running && !t.reconcile && (t.status === 'blocked' || lost && t.status === 'pending') && replacements.length > 0 &&
+          (lost || last?.recipient === null) &&
+          exchange(lost ? 'Try again' : 'Replace worker', 'replace', args, { agent: ['Worker', select(choices(replacements), lost ? t.assignee : undefined)] }),
         (running || offline) && t.status === 'review' && !t.reconcile && button('Accept result', () => act('accept', args,
           'Accept result?', 'Mark this task complete. No Git changes will be merged.')),
         !manual() && !t.finished && button('Cancel task', () => act('cancelTask', args, 'Cancel task?', t.title, {}, true))));

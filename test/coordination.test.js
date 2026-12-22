@@ -22,11 +22,12 @@ function setup(t, plan = proposal(), policy = 'autonomous') {
   t.after(() => { db.close(); rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); });
   const project = db.addProject('demo', cwd);
   const views = new Map(), sent = [];
+  let opened = 0;
   const hooks = { overlap: 0, peak: 0 };
   const managed = {
     find: (id, key) => id === project.id && views.get(key),
     async open({ provider, projectId }) {
-      const key = 'channel' + views.size;
+      const key = 'channel' + opened++;
       const view = { key, provider, projectId, workspaceId: null, cwd, busy: false, disconnected: false,
         pending: () => [], snapshot: () => ({ events: [] }), observe() {}, close() { views.delete(key); },
         async send(prompt, guard) {
@@ -248,4 +249,166 @@ test('blocked work remains assigned until user confirms a replacement and no old
   assert.equal(updated.retries, 1);
   await assert.rejects(act('replace', input));
   assert.equal(sent.length, 10);
+});
+
+test('switching modes while the Sun plans keeps the objective and its agents', async t => {
+  const { start, hooks, act, api, read, sent } = setup(t);
+  let first = true;
+  hooks.after = async body => {
+    if (body.team && first) { first = false; api.changePolicy('approval', api.preferences().revision, true); }
+  };
+  await assert.rejects(start(), /paused/);
+  assert.equal(read().coordination.phase, 'interrupted');
+  await act('mode', { policy: 'autonomous' });
+  assert.equal(sent.length, 1);
+  await act('replan');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].body.objective, 'Investigate a regression');
+  assert.equal(sent[1].body.limits.turns, 11);
+  assert.equal(read().runs.length, 1);
+  assert.equal(read().coordination.phase, 'proposed');
+  await act('provision');
+  assert.equal(read().coordination.phase, 'review');
+  await assert.rejects(act('replan'), /already started/);
+});
+
+test('switching modes while the team opens keeps finished workers and creates only the rest', async t => {
+  const { start, hooks, act, api, read, views } = setup(t, {
+    agents: [agent('alice'), agent('bob')], tasks: [task('one'), task('two', 'bob')] });
+  hooks.open = async key => { if (key === 'channel2') api.changePolicy('approval', api.preferences().revision, true); };
+  await assert.rejects(start(), /changed|paused/);
+  hooks.open = null;
+  assert.equal(read().coordination.phase, 'proposed');
+  const alice = read().agents.find(a => a.name === 'alice');
+  await act('provision');
+  assert.equal(views.size, 3);
+  assert.equal(read().agents.filter(a => a.name === 'alice').length, 1);
+  assert.equal(read().tasks[0].assignee, alice.id);
+  assert.equal(read().runs[0].status, 'running');
+});
+
+test('a worker that closed before starting is replaced when the team is finished', async t => {
+  const { start, hooks, act, read, views } = setup(t, {
+    agents: [agent('alice'), agent('bob')], tasks: [task('one'), task('two', 'bob')] }, 'approval');
+  await start();
+  hooks.open = async key => { if (key === 'channel2') throw new Error('Provider failed'); };
+  await assert.rejects(act('provision'), /Provider failed/);
+  hooks.open = null;
+  views.get('channel1').disconnected = true;
+  await act('provision');
+  const alices = read().agents.filter(a => a.name === 'alice');
+  assert.deepEqual(alices.map(a => !!a.retired), [true, false]);
+  assert.equal(read().tasks[0].assignee, alices[1].id);
+});
+
+test('waiting for the user is free, agent time is limited and only the user extends it', async t => {
+  const { start, act, api, read, hooks } = setup(t, proposal(), 'approval');
+  const real = Date.now;
+  let skip = 0;
+  Date.now = () => real() + skip;
+  t.after(() => { Date.now = real; });
+  await start();
+  skip += 3 * 60 * 60000;
+  await act('provision');
+  hooks.after = async () => { skip += 16 * 60000; };
+  await act('delegate', { task: read().tasks[0].id });
+  hooks.after = null;
+  assert(read().coordination.spent >= 16 * 60000);
+  assert.equal(read().coordination.since, null);
+  const next = { message: read().messages.at(-1).id };
+  await assert.rejects(act('deliver', next), /Extend/);
+  await assert.rejects(act('extend', { turns: 0, minutes: 10, confirmed: false }), /confirmation/);
+  for (const bad of [{ turns: 0, minutes: 0 }, { turns: -1, minutes: 5 }, { turns: 501, minutes: 0 }])
+    await assert.rejects(act('extend', bad));
+  await act('extend', { turns: 2, minutes: 10 });
+  assert.deepEqual([read().coordination.limits.turns, read().coordination.limits.minutes], [14, 25]);
+  await act('deliver', next);
+  assert.equal(api.user(read().runs[0].id).extend, undefined);
+});
+
+test('a slow worker holds up only the tasks that need it', async t => {
+  const { start, hooks, read } = setup(t, { agents: [agent('alice'), agent('bob')],
+    tasks: [task('slow', 'bob'), task('quick'), task('next')] });
+  const order = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  hooks.after = async body => {
+    if (body.kind !== 'assignment') return;
+    order.push(body.task.title);
+    if (body.task.title === 'slow') { await gate; order.push('slow done'); }
+    if (body.task.title === 'next') release();
+  };
+  await start({ turns: 20 });
+  assert.deepEqual(order, ['slow', 'quick', 'next', 'slow done']);
+  assert.equal(read().coordination.phase, 'review');
+  assert.equal(read().coordination.used, 11);
+  assert(hooks.peak <= 2);
+});
+
+test('a question the planet cannot settle reaches the Sun and its answer returns to the moon', async t => {
+  const { start, hooks, read } = setup(t, { agents: [agent('alice'), agent('helper', 'alice')], tasks: [task('one', 'helper')] });
+  let asked = false;
+  hooks.reply = body => {
+    if (body.kind === 'assignment' && !asked) { asked = true; return '{"type":"question","content":"Which version?"}'; }
+    if (body.kind === 'question') return body.from === 'analyst' && body.role === 'analyst'
+      ? '{"type":"question","content":"Which version should the helper use?"}' : '{"type":"answer","content":"Version 2"}';
+    if (body.kind === 'answer') return '{"type":"completion","content":"Used version 2"}';
+  };
+  await start({ turns: 20 });
+  const names = new Map(read().agents.map(a => [a.id, a.name]));
+  const route = read().messages.map(m => m.type + ':' + (names.get(m.sender) ?? 'user') + '>' + (names.get(m.recipient) ?? 'user'));
+  assert.deepEqual(route.slice(2, 6), ['question:helper>alice', 'question:alice>Lead', 'answer:Lead>helper', 'completion:helper>alice']);
+  assert.equal(read().tasks[0].status, 'review');
+});
+
+test('a turn finishing after a mode change keeps its result and continues where it stopped', async t => {
+  for (const policy of ['approval', 'manual']) {
+    const { start, hooks, act, api, read, sent } = setup(t);
+    hooks.after = async body => {
+      if (body.kind === 'assignment') { hooks.after = null; api.changePolicy(policy, api.preferences().revision, true); }
+    };
+    await assert.rejects(start(), /paused/);
+    assert.equal(read().runs[0].status, 'paused');
+    assert.equal(read().tasks[0].status, 'review');
+    assert.equal(read().tasks[0].summary, 'completion evidence');
+    assert.equal(read().dispatch.at(-1).status, 'queued');
+    assert.equal(sent.length, 3);
+    await act('mode', { policy: 'autonomous' });
+    await act('resume');
+    await act('schedule');
+    assert.equal(sent.length, 5);
+    assert.equal(read().coordination.phase, 'review');
+  }
+});
+
+test('a message stopped before it was sent stays queued and is sent once', async t => {
+  const { start, hooks, act, api, read, sent } = setup(t);
+  hooks.before = async key => {
+    if (key === 'channel1') { hooks.before = null; api.changePolicy('approval', api.preferences().revision, true); }
+  };
+  await assert.rejects(start());
+  assert.equal(sent.length, 2);
+  assert.equal(read().dispatch.at(-1).status, 'queued');
+  assert.equal(read().tasks[0].status, 'pending');
+  await act('mode', { policy: 'autonomous' });
+  await act('resume');
+  await act('schedule');
+  assert.equal(sent.filter(s => s.body.kind === 'assignment').length, 1);
+  assert.equal(read().coordination.phase, 'review');
+});
+
+test('a lost turn can be tried again by the same worker only after the user reconciles it', async t => {
+  const { start, hooks, act, read, sent } = setup(t);
+  hooks.reply = body => body.kind === 'assignment' ? 'not json' : undefined;
+  await assert.rejects(start(), /JSON/);
+  const { id, assignee } = read().tasks[0];
+  assert.equal(read().dispatch.at(-1).status, 'uncertain');
+  await assert.rejects(act('replace', { task: id, agent: assignee }), /reconciliation/);
+  await act('reconcile', { task: id, text: 'Checked' });
+  hooks.reply = body => body.kind === 'reassignment-request' ? '{"type":"assignment","content":"Look again"}' : undefined;
+  const before = sent.length;
+  await act('replace', { task: id, agent: assignee });
+  assert(sent.length > before);
+  assert.equal(read().tasks[0].status, 'review');
+  assert.equal(read().tasks[0].retries, 1);
 });

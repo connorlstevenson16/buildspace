@@ -121,6 +121,12 @@ const migrations = [`
     phase TEXT NOT NULL DEFAULT 'planning', reason TEXT, report TEXT,
     epoch INTEGER NOT NULL DEFAULT 0
   ) STRICT;
+`, `
+  -- Count working time instead of a fixed end time, so waiting for the user is
+  -- free. Unfinished objectives keep their turn count and restart their minutes.
+  ALTER TABLE orch_coordination DROP COLUMN deadline;
+  ALTER TABLE orch_coordination ADD COLUMN spent INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE orch_coordination ADD COLUMN since INTEGER;
 `];
 
 export function migrateOrchestration(db, legacySchema) {
@@ -140,6 +146,9 @@ export function migrateOrchestration(db, legacySchema) {
         SELECT r.scope,r.id,'coordination-interrupted','restart',CAST(unixepoch('subsec') * 1000 AS INTEGER)
         FROM orch_runs r JOIN orch_coordination c ON c.run=r.id WHERE r.finished IS NULL AND c.phase IN ('planning','creating','scheduling','summarizing');
       UPDATE orch_runs SET status='paused' WHERE status='running' AND id IN (SELECT run FROM orch_coordination);
+      UPDATE orch_coordination SET since=NULL, spent=spent+MAX(0,
+        COALESCE((SELECT MAX(created) FROM orch_events e WHERE e.run=orch_coordination.run AND e.type!='coordination-interrupted'),since)-since)
+        WHERE since IS NOT NULL;
       UPDATE orch_coordination SET phase='interrupted',reason='Restarted. Inspect saved work before starting a fresh run.',epoch=epoch+1
         WHERE run IN (SELECT id FROM orch_runs WHERE finished IS NULL) AND phase IN ('planning','creating','scheduling','summarizing');
       INSERT INTO orch_events(scope,run,agent,task,message,type,created)

@@ -24,7 +24,7 @@ function sameLocation(a, b) {
   } catch { return false; }
 }
 
-const run = (dir, args) => gitOk(dir, args, 'Workspace Git operation');
+const run = (dir, args, options) => gitOk(dir, args, 'Workspace Git operation', options);
 const ref = async dir => (await run(dir, ['symbolic-ref', '--short', 'HEAD'])).trim();
 const head = async dir => (await run(dir, ['rev-parse', '--verify', 'HEAD'])).trim();
 const location = (project, id) => path.join(path.dirname(project.path), 'buildspace-' + id);
@@ -47,7 +47,7 @@ export async function createWorkspace(db, project, input) {
   // leaves a record, never a license to remove an unrelated directory.
   db.saveWorkspace(project.path, w);
   try {
-    await run(project.path, ['worktree', 'add', '-b', w.branch, w.root, start]);
+    await run(project.path, ['worktree', 'add', '-b', w.branch, w.root, start], { hooks: true });
   } catch (err) {
     if (!workspacePresent(project, w)) db.forgetWorkspace(project.path, id);
     throw err;
@@ -163,6 +163,8 @@ export function workspaceBusy(project, w, tabs, sessions, unsaved) {
 
 export async function finishWorkspace(db, project, w, { action, version, typed }, checkBusy) {
   const discard = action === 'discard';
+  // Your repository's hooks run for your own work, never for an agent's.
+  const hooks = !w.agent;
   if (!discard && action !== 'merge') throw new Error('Unknown workspace action.');
   if (discard && typed !== w.name) throw new Error('Type the workspace name to discard it.');
   await checkBusy();
@@ -185,13 +187,13 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
       if (staged.some(f => !reviewed.has(f.path) || f.code[1] !== ' ' || looksSecret(f.path))) {
         throw new Error('Files changed while staging. Check the workspace and review again.');
       }
-      tip = await commitReviewed(w.root, tip, report.tree, 'Work from ' + w.name + ' (BuildSpace)');
+      tip = await commitReviewed(w.root, tip, report.tree, 'Work from ' + w.name + ' (BuildSpace)', { hooks });
     }
     if (await ref(project.path) !== w.base || await head(project.path) !== report.baseHash || (await status(project.path)).length) {
       throw new Error('The target branch changed. Review again.');
     }
     await ensureIdle(project.path);
-    const merged = await git(project.path, ['merge', '--no-overwrite-ignore', '--no-ff', '--no-edit', '-m', 'Merge ' + w.name + ' (BuildSpace)', tip])
+    const merged = await git(project.path, ['merge', '--no-overwrite-ignore', '--no-ff', '--no-edit', '-m', 'Merge ' + w.name + ' (BuildSpace)', tip], { hooks })
       .catch(err => ({ code: -1, stderr: err.message }));
     if (merged.code !== 0) {
       let conflicts;

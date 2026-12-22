@@ -10,11 +10,15 @@ const WORKTREES_LINE = '.claude/worktrees/';
 
 // core.fsmonitor=false: a repo's own config can name a program for git to run on every `status`.
 // The app reads status as soon as you pick a folder, so that is switched off for our calls.
-export function git(cwd, args, { timeout = 60000, env = {} } = {}) {
+// Hooks are off for the same reason: a repo can keep them in an ordinary tracked folder, so an
+// agent could edit one and have our next `status` or commit run it. Only a commit or merge of
+// your own work turns them on. (Nothing can exist inside a file, so NO_HOOKS can't be planted.)
+const NO_HOOKS = path.join(process.execPath, 'none');
+export function git(cwd, args, { timeout = 60000, env = {}, hooks = false } = {}) {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
-      ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...args],
+      ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', ...(hooks ? [] : ['-c', 'core.hooksPath=' + NO_HOOKS]), ...args],
       { cwd, windowsHide: true, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: '0' } },
       (err, stdout, stderr) => {
         if (err && typeof err.code !== 'number') return reject(err); // git missing, timeout
@@ -97,7 +101,7 @@ export async function firstCommit(dir) {
   const { secrets } = await previewFirstCommit(dir);
   await addToGitignore(dir, [WORKTREES_LINE, ...secrets.map((s) => s.replace(/\\/g, '/'))]);
   await gitOk(dir, ['add', '-A'], 'Staging files');
-  await gitOk(dir, ['commit', '--allow-empty', '-m', 'Initial commit'], 'First commit');
+  await gitOk(dir, ['commit', '--allow-empty', '-m', 'Initial commit'], 'First commit', { hooks: true });
   return { excluded: secrets };
 }
 
@@ -105,7 +109,7 @@ export async function firstCommit(dir) {
 export async function ignoreWorktrees(dir) {
   await addToGitignore(dir, [WORKTREES_LINE], 'Claude Code agent worktrees (BuildSpace)');
   await gitOk(dir, ['add', '--', '.gitignore'], 'Staging .gitignore');
-  await gitOk(dir, ['commit', '-m', 'Ignore Claude Code agent worktrees', '--', '.gitignore'], 'Committing .gitignore');
+  await gitOk(dir, ['commit', '-m', 'Ignore Claude Code agent worktrees', '--', '.gitignore'], 'Committing .gitignore', { hooks: true });
 }
 
 // ---------------------------------------------------------------- finishing worktrees (chunk D)
@@ -302,7 +306,7 @@ export async function reviewTree(dir, tip) {
       GIT_OBJECT_DIRECTORY: store,
       GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
     };
-    const run = args => gitOk(dir, ['-c', 'core.hooksPath=' + path.join(tmp, 'empty'), ...args], 'Reviewing edits', { env });
+    const run = args => gitOk(dir, args, 'Reviewing edits', { env });
     await run(['read-tree', tip]);
     await run(['add', '-A']);
     return (await run(['write-tree'])).trim();
@@ -311,12 +315,12 @@ export async function reviewTree(dir, tip) {
   }
 }
 
-export async function commitReviewed(dir, tip, tree, message) {
+export async function commitReviewed(dir, tip, tree, message, { hooks = false } = {}) {
   const read = async args => (await gitOk(dir, args, 'Checking reviewed content')).trim();
   if (await read(['write-tree']) !== tree || await read(['rev-parse', 'HEAD']) !== tip) {
     throw new Error('Content changed while staging. Review again.');
   }
-  await gitOk(dir, ['commit', '-m', message], 'Committing reviewed edits');
+  await gitOk(dir, ['commit', '-m', message], 'Committing reviewed edits', { hooks });
   // A repository hook can restage during commit. Preserve the work for inspection.
   const [id, actual, parents] = (await read(['log', '-1', '--format=%H%n%T%n%P'])).split('\n');
   if (actual !== tree || parents !== tip) throw new Error('Commit changed during Git hooks. Workspace kept. Review again.');

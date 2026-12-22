@@ -162,7 +162,9 @@ test('paused, cancelled and unavailable routes do not send', async t => {
   views.get('helper').projectId++;
   const child = broker.delegate('child');
   await assert.rejects(broker.deliver(child));
-  assert.equal(api.snapshot().dispatch.at(-1).status, 'failed');
+  // Never attempted, so it waits for the channel instead of stranding the task.
+  assert.equal(api.snapshot().dispatch.at(-1).status, 'queued');
+  await assert.rejects(broker.deliver(child));
   assert.equal(prompts.length, 0);
 });
 

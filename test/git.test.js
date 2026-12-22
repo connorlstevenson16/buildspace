@@ -1,5 +1,5 @@
 // Runs real git against throwaway repos in the OS temp folder.
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -37,6 +37,8 @@ async function agentWorktree(dir, name) {
   return wt;
 }
 
+// Every test has its own throwaway repo, so they run side by side.
+describe('git', { concurrency: 4 }, () => {
 test('inspectFolder: missing, plain folder, repo without commits, ready repo', async () => {
   assert.equal((await inspectFolder(path.join(tmp(), 'nope'))).exists, false);
   const plain = tmp();
@@ -215,4 +217,5 @@ test('legacy agent review rejects changes to the same path before merge', async 
   writeFileSync(file, 'modified');
   await assert.rejects(mergeWorktree(dir, wt, { label: 'edited', version }), /Review again/);
   assert.equal(readFileSync(file, 'utf8'), 'modified');
+});
 });
