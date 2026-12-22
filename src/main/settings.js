@@ -6,12 +6,14 @@ export const DEFAULTS = Object.freeze({
   'alerts.needsYou': true,
   'alerts.finished': true,
   'alerts.failed': true,
+  'alerts.team': 'important', // while a team works: 'lead' | 'important' | 'all' | 'quiet'
   'alerts.sound': true,
   'lists.showFinished': false,
 });
 
 const ALLOWED = {
   'alerts.when': (v) => ['background', 'always', 'off'].includes(v),
+  'alerts.team': (v) => ['lead', 'important', 'all', 'quiet'].includes(v),
 };
 const isAllowed = (key, value) => (ALLOWED[key] ? ALLOWED[key](value) : typeof value === 'boolean');
 

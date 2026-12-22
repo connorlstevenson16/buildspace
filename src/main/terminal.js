@@ -24,9 +24,9 @@ export function createTerminalHost({ send, log = () => {} }) {
   // Opens a new tab running `spec`. Returns its id. If there are too many, the oldest agent view
   // is closed (the agent keeps running). Plain terminals are never closed for room: if every tab
   // is one, this throws (code TOO_MANY).
-  function open(spec, { label, shortId = null, key = null, kind = 'attach', replaceShellId = null, onExit } = {}) {
+  function open(spec, { label, shortId = null, key = null, kind = 'attach', replaceShellId = null, team = false, onExit } = {}) {
     let proc;
-    const { tab, evicted, full, replaced } = registry.add({ label, shortId, key, cwd: spec.cwd ?? null, kind, replaceShellId }, () => {
+    const { tab, evicted, full, replaced } = registry.add({ label, shortId, key, cwd: spec.cwd ?? null, kind, replaceShellId, team }, () => {
       proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
     });
     if (full) throw Object.assign(new Error('All terminal tabs are in use. Close one first.'), { code: 'TOO_MANY' });

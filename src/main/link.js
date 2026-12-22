@@ -4,10 +4,10 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { commands } from './crew-rules.js';
 
 const LIMIT = 32 * 1024;
 const ASK = /^ask-([0-9a-f-]{36})\.json$/;
-const commands = ['brief', 'updates', 'team', 'changes', 'start', 'hook'];
 
 // → { command, args } or null. Only the known commands and short text get through.
 export function parseRequest(raw) {
@@ -15,7 +15,7 @@ export function parseRequest(raw) {
   try { body = JSON.parse(raw); } catch { return null; }
   if (!body || !commands.includes(body.command)) return null;
   const args = {};
-  for (const key of ['name', 'with', 'task']) {
+  for (const key of ['name', 'with', 'task', 'after', 'agent', 'report']) {
     const value = body.args?.[key];
     if (value === undefined) continue;
     if (typeof value !== 'string' || value.includes('\0')) return null;

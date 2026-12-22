@@ -1,5 +1,5 @@
 // Local SQLite store (Node's built-in node:sqlite, so nothing to compile).
-import { crewStore } from './crew.js';
+import { crewStore } from './crew-store.js';
 import { orchestration, observeSessions } from './orchestration.js';
 import { migrateOrchestration } from './orchestration-schema.js';
 import { DatabaseSync } from 'node:sqlite';

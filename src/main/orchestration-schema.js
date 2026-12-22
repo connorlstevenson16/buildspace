@@ -202,6 +202,65 @@ const migrations = [`
   CREATE UNIQUE INDEX crew_lead ON crew(project) WHERE kind='orchestrator' AND closed IS NULL;
 `, `
   ALTER TABLE workspaces ADD COLUMN step TEXT;
+`, `
+  -- How much the orchestrator may do by itself in a project. Only the user's own clicks change a row.
+  -- No row means Approval-based. hold: why nothing new is handed out right now.
+  CREATE TABLE crew_rules (
+    project INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT 'approval' CHECK(mode IN ('manual','approval','autonomous')),
+    hold TEXT CHECK(hold IN ('paused','stopped')), reason TEXT,
+    tools TEXT NOT NULL DEFAULT '[]', checks TEXT NOT NULL DEFAULT '[]', minutes INTEGER NOT NULL DEFAULT 10,
+    most INTEGER, revision INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE TABLE crew_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    text TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('planning','running','finished','stopped')),
+    question TEXT, report TEXT, spent INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, finished INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX crew_goal_open ON crew_goals(project) WHERE finished IS NULL;
+  -- owner and recipient are 'lead' or the copy an agent works in, so they survive a closed terminal.
+  -- after: tasks it waits for. result: the commit that was reported. base: the commit it started from.
+  CREATE TABLE crew_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    goal INTEGER REFERENCES crew_goals ON DELETE CASCADE, owner TEXT NOT NULL,
+    name TEXT NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, body TEXT NOT NULL, digest TEXT NOT NULL,
+    after TEXT NOT NULL DEFAULT '[]', workspace TEXT, base TEXT, result TEXT, report TEXT, review TEXT, checked TEXT,
+    state TEXT NOT NULL CHECK(state IN ('proposed','approval','dependency','ready','assigned','working','clarification','user',
+      'blocked','review','revision','completed','failed','cancelled')),
+    detail TEXT, attempts INTEGER NOT NULL DEFAULT 0, rounds INTEGER NOT NULL DEFAULT 0, approved TEXT, ended_by TEXT,
+    created INTEGER NOT NULL, updated INTEGER NOT NULL, finished INTEGER
+  ) STRICT;
+  CREATE INDEX crew_tasks_open ON crew_tasks(project,state);
+  -- waiting: not given to the AI yet. handed: given, no sign of it being read. read. dropped: no longer valid.
+  CREATE TABLE crew_mail (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task INTEGER REFERENCES crew_tasks ON DELETE CASCADE, sender TEXT NOT NULL, recipient TEXT NOT NULL,
+    kind TEXT NOT NULL, body TEXT NOT NULL, wake INTEGER NOT NULL CHECK(wake IN (0,1)),
+    state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','handed','read','dropped')),
+    tries INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, handed INTEGER
+  ) STRICT;
+  CREATE INDEX crew_mail_open ON crew_mail(project,recipient,state);
+  -- What needs the user's own click, exactly as asked.
+  CREATE TABLE crew_asks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('plan','switch','checks')), sender TEXT NOT NULL, body TEXT NOT NULL, digest TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','approved','denied','expired')),
+    created INTEGER NOT NULL, decided INTEGER
+  ) STRICT;
+  CREATE INDEX crew_asks_open ON crew_asks(project,state);
+  -- Agents the user took over. No row: the orchestrator may work with it.
+  CREATE TABLE crew_control (
+    project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, workspace TEXT NOT NULL,
+    since INTEGER NOT NULL, at TEXT, PRIMARY KEY(project,workspace)
+  ) STRICT;
+  -- quiet: a reply its orchestrator already gets as a report on a task.
+  ALTER TABLE crew_updates ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
+  -- What happened, for the user and for finding out why. Never a transcript.
+  CREATE TABLE crew_log (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task INTEGER, who TEXT, type TEXT NOT NULL, detail TEXT, created INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX crew_log_project ON crew_log(project,seq);
 `];
 
 export function migrateOrchestration(db, legacySchema) {

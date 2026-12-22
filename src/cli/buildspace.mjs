@@ -5,30 +5,59 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const HELP = `buildspace brief                      who you are here and what to do
-buildspace updates                    what happened in the other terminals since you last looked
-buildspace team                       who is on the team and what each one is doing
-buildspace changes [name]              what each copy changed and what would clash. With a name: its actual changes
-buildspace start <name> --with <claude|codex|antigravity> --task "<what to do>"
-                                      open a new agent in its own terminal and its own copy of the project`;
+const HELP = `Run "buildspace brief" first. It says who you are here and which of these you can use.
 
-const fail = message => { if (hook) process.exit(0); console.error(message); process.exit(1); };
+buildspace brief                      who you are here and what to do
+buildspace updates                    what happened in the other terminals since you last looked
+buildspace team                       who is on the team, every task and what each one is doing
+buildspace changes [name]             what each copy changed and what would clash. With a name: its actual changes
+
+About your own task
+buildspace done --report "..."        report it as finished. BuildSpace saves your work and runs the tests
+buildspace ask "..."                  ask whoever gave you the task
+buildspace blocked "..."              say why you can't go on
+buildspace note "..."                 say how it's going
+buildspace check                      run the project's tests
+buildspace sync                       bring the main branch and the finished work you build on into your copy
+buildspace wait                       wait for an answer, if you can't be woken
+
+Handing out work
+buildspace start <name> --with <claude|codex|antigravity> --task "..."     one agent with one task
+buildspace plan "..."                 set the objective for a plan with several tasks
+buildspace task <name> --with <ai> --task "..." [--after "a, b"] [--agent <name>]     add a task to it
+buildspace go                         start the plan
+buildspace accept <task>              the reported work is good
+buildspace revise <task> --task "..."     ask for changes
+buildspace answer|tell <agent> --task "..."     answer a question, or send a message
+buildspace retry <task> [--with <ai>]     try a stopped task again
+buildspace cancel <task>
+buildspace checks --task "npm test"   propose the test command. The user decides
+buildspace finish --report "..."      everything is accepted: tell the user`;
+
+const known = ['brief', 'updates', 'team', 'changes', 'wait', 'start', 'accept', 'revise', 'answer', 'tell', 'retry', 'cancel', 'plan', 'task', 'go', 'finish', 'checks', 'done', 'ask', 'blocked', 'note', 'check', 'sync'];
+// Run by the AI program itself (see crew-terminals.js). These stay silent when anything is wrong,
+// and never hold the program up.
+const hooks = ['hook', 'hook-end', 'hook-wait', 'hook-ask'];
 const [command = 'help', ...rest] = process.argv.slice(2);
+const hook = hooks.includes(command);
+const fail = message => { if (hook) process.exit(0); console.error(message); process.exit(1); };
 if (['help', '--help', '-h'].includes(command)) { console.log(HELP); process.exit(0); }
-// Run by the AI program itself when the user sends a message (see crew-terminals.js). Whatever it
-// prints is added to that message, so it stays silent and never holds the message up.
-const hook = command === 'hook';
 if (hook) {
   process.on('uncaughtException', () => process.exit(0));
   process.stdin.on('error', () => {}).resume(); // the message arrives here. It isn't read or passed on.
 }
-if (!hook && !['brief', 'updates', 'team', 'changes', 'start'].includes(command)) fail('Unknown command.\n\n' + HELP);
+if (!hook && !known.includes(command)) fail('Unknown command.\n\n' + HELP);
 
 const args = {}, words = [];
 for (let i = 0; i < rest.length; i++) {
-  if (['--with', '--task'].includes(rest[i])) args[rest[i].slice(2)] = rest[++i] ?? '';
+  const option = /^--(with|task|after|agent|report)$/.exec(rest[i])?.[1];
+  if (option) args[option] = rest[++i] ?? '';
   else words.push(rest[i]);
 }
+// "buildspace tell Data "use CSV"" means the same with or without --task.
+if (['start', 'task', 'revise', 'answer', 'tell'].includes(command) && args.task === undefined && words.length > 1 && /\s/.test(words.at(-1))) args.task = words.pop();
+const alone = { done: 'report', finish: 'report', checks: 'task' }[command];
+if (alone && args[alone] === undefined && words.length) args[alone] = words.splice(0).join(' ');
 if (words.length) args.name = words.join(' ');
 
 const dir = process.env.BUILDSPACE_LINK;
@@ -40,14 +69,23 @@ try {
 } catch (error) {
   fail('Could not reach BuildSpace (' + error.code + '). If this ran in a sandbox, ask to run it outside the sandbox.');
 }
-// Opening an agent copies the project first and comparing reads every copy, which can take a while.
-const until = Date.now() + (['start', 'changes'].includes(command) ? 120_000 : hook ? 5_000 : 15_000);
-while (!existsSync(file('answer'))) {
+// Making copies, comparing and testing can take a while. The rest answers at once.
+const slow = ['start', 'changes', 'wait', 'done', 'check', 'sync', 'accept', 'finish'].includes(command);
+const until = command === 'hook-wait' ? Infinity : Date.now() + (slow ? 120_000 : hook ? 5_000 : 15_000);
+const appGone = () => { try { process.kill(+process.env.BUILDSPACE_PID, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
+for (let n = 1; !existsSync(file('answer')); n++) {
   if (Date.now() > until) { rmSync(file('ask'), { force: true }); fail('BuildSpace did not answer. Is it still open?'); }
-  await new Promise(resolve => setTimeout(resolve, 100));
+  // The terminal or the app closed, so nothing will ever come.
+  if (command === 'hook-wait' && (!existsSync(dir) || (n % 60 === 0 && appGone()))) process.exit(0);
+  await new Promise(resolve => setTimeout(resolve, command === 'hook-wait' ? 500 : 100));
 }
 const answer = JSON.parse(readFileSync(file('answer'), 'utf8'));
 rmSync(file('answer'), { force: true });
 if (!answer.ok) fail(answer.text);
-if (answer.text) console.log(answer.text);
-if (hook) process.exit(0);
+if (command === 'hook-wait') {
+  if (!answer.text) process.exit(0);
+  process.stderr.write(answer.text, () => process.exit(2)); // Claude Code wakes up and reads this
+} else {
+  if (answer.text) console.log(command === 'hook-end' ? JSON.stringify({ decision: 'block', reason: answer.text }) : answer.text);
+  if (hook) process.exit(0);
+}

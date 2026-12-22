@@ -1,0 +1,543 @@
+// The team's authority, tasks and messages, with made-up terminals, sessions and copies.
+// test/crew-copies.test.js does the same with real Git.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../src/main/db.js';
+import { createCrew } from '../src/main/crew.js';
+import { checkPlan, commands, refusal, states } from '../src/main/crew-rules.js';
+import { createResources, NEEDS, PACE } from '../src/main/resources.js';
+import { parseRequest } from '../src/main/link.js';
+
+const ALL = ['claude-code', 'codex', 'antigravity'];
+function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), first = true } = {}) {
+  if (first) t.after(() => db.close());
+  const project = first ? db.addProject('Demo', 'C:\\demo') : db.listProjects()[0], store = db.crew();
+  if (first) store.setRules(project.id, { mode, tools });
+  const s = { time: Date.now(), terms: new Map(), running: new Map(), rows: new Map(), copies: [], brought: [], alerts: [], woken: [], signals: [], commits: new Map(), clash: [], tests: [], testing: [], full: null, saved: 0 };
+  let n = 0, l = 0;
+  const crew = createCrew({ store, projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }), now: () => s.time,
+    copies: { latest: () => ({ base: 'main', copies: {} }), fresh: async () => ({ base: 'main', copies: {} }), text: async () => ({ files: [], hidden: [], patch: '' }) },
+    terminals: { open: (spec, info) => { s.terms.set(++n, { spec, info }); return n; }, close: id => s.terms.delete(id), write: () => assert.fail('nothing may be typed') },
+    links: { add: id => 'link' + ++l, remove() {} },
+    copy: async (p, name, from) => {
+      s.copies.push([name, from]);
+      const w = { id: 'w' + (db.listProjects()[0].workspaces.length + 1), name, root: 'C:\\copy-' + name, branch: 'b/' + name, base: 'main', ai: true };
+      db.saveWorkspace(p.path, w);
+      return w;
+    },
+    git: { tip: async w => s.commits.get(w.id) ?? 'base', save: async (_p, w) => { if (s.saveError) throw new Error(s.saveError); return s.commits.get(w.id) ?? 'base'; }, between: async (_w, a, b) => a === b ? [] : [{ kind: 'changed', path: 'a.js' }],
+      bring: async (_p, w, commit) => { s.brought.push([w.name, commit]); return s.clash; }, contains: async (_w, a, b) => b.includes('+' + a), mainTip: async () => 'main', notable: async () => ({ rules: s.rules ?? [], tests: [] }) },
+    checks: async (cmds, cwd) => { s.testing.push([cmds, cwd]); return s.tests.shift() ?? { status: 'passed', output: 'ok' }; },
+    resources: { full: async () => s.full, tooFast: times => times.length >= 6 },
+    wake: { codex: async m => { s.woken.push(m.name); return s.wakes ?? true; } }, alert: (_id, a) => s.alerts.push(a.title), passed: (_id, from, to) => s.signals.push(from + '>' + to),
+    sessionIn: term => s.running.get(term) ?? null, opened() {} });
+  const list = () => crew.list(project.id), find = name => list().find(m => m.name === name), task = name => store.tasks(project.id).find(t => t.name === name) ?? store.tasksOf(store.lastGoal(project.id)?.id ?? 0).find(t => t.name === name);
+  const ask = (m, command, args = {}) => crew.handle(m.id, { command, args });
+  // What the sessions do right now, as a poll would show it.
+  const see = (...rows) => { for (const r of rows) { const m = find(r.name); s.running.set(m.term, r.name); s.rows.set(r.name, { key: r.name, tool: m.tool, appState: 'idle', alive: true, activeAt: s.time, ...r }); }
+    crew.observe({ projects: [{ id: project.id, sessions: [...s.rows.values()] }] }); };
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+  const later = async ms => { s.time += ms; see(); await settle(); };
+  const lead = (tool = 'codex') => { crew.openLead(project.id, tool); return find('Orchestrator'); };
+  const plan = async (m, ...tasks) => { await ask(m, 'plan', { name: 'Build it' }); for (const [name, after = '', more = {}] of tasks) await ask(m, 'task', { name, with: 'codex', task: 'Do ' + name, after, ...more }); const said = await ask(m, 'go'); await settle(); return said; };
+  const finish = async name => { const m = find(name), w = m.workspace; s.commits.set(w, (s.commits.get(w) ?? 'c') + '-' + ++s.saved); return ask(m, 'done', { report: name + ' works' }); };
+  return { ...s, s, db, store, crew, project, list, find, task, ask, see, settle, later, lead, plan, finish, view: () => crew.view(project.id), rules: patch => store.setRules(project.id, patch) };
+}
+
+test('every command is decided by who asks, the mode and what the user has on hold', () => {
+  const no = (kind, command, more = {}) => refusal({ kind, command, mode: 'autonomous', hold: null, ...more });
+  const handsOut = ['start', 'plan', 'task', 'go', 'accept', 'revise', 'answer', 'tell', 'retry', 'cancel', 'checks', 'finish'];
+  for (const command of handsOut) {
+    assert.equal(no('orchestrator', command), null);
+    assert.match(no('orchestrator', command, { mode: 'manual' }), /Manual/);
+    assert.match(no('orchestrator', command, { hold: 'paused', reason: 'x' }), /paused.*only they/i);
+    assert.match(no('orchestrator', command, { hold: 'stopped' }), /stopped/);
+    assert.ok(no('subagent', command), command);
+  }
+  for (const command of ['plan', 'task', 'go', 'checks', 'finish']) assert.match(no('agent', command), /Only the orchestrator/);
+  assert.match(no('agent', 'start', { held: true }), /took control/);
+  for (const command of ['done', 'ask', 'blocked', 'note', 'brief', 'updates']) for (const mode of ['manual', 'approval', 'autonomous']) for (const hold of [null, 'paused', 'stopped']) assert.equal(no('subagent', command, { mode, hold }), null);
+  // Nothing an AI can send changes a mode, answers for the user, merges or throws work away.
+  for (const command of ['mode', 'approve', 'merge', 'discard', 'resume', 'pause', 'control', 'orchestrator', 'constructor']) {
+    assert.equal(commands.includes(command), false);
+    assert.ok(no('orchestrator', command), command);
+    assert.equal(parseRequest(JSON.stringify({ command, args: {} })), null);
+  }
+  assert.deepEqual(parseRequest(JSON.stringify({ command: 'done', args: { report: 'x', from: 'lead', member: 'someone' } })), { command: 'done', args: { report: 'x' } });
+  for (const [from, to] of Object.entries(states)) for (const s of to) assert.ok(states[s], from + ' > ' + s);
+});
+
+test('a plan has to make sense before it starts', () => {
+  const t = (name, ...after) => ({ name, agent: name, after });
+  assert.throws(() => checkPlan([]), /nothing new/);
+  assert.throws(() => checkPlan([t('A', 'B'), t('B', 'C'), t('C', 'A')]), /circle: A, B, C/);
+  assert.throws(() => checkPlan([t('A', 'a')]), /itself/);
+  assert.throws(() => checkPlan([t('A', 'Gone')]), /no such task/);
+  assert.throws(() => checkPlan([t('A', 'Old')], [{ id: 1, name: 'Old', state: 'cancelled' }]), /cancelled/);
+  assert.deepEqual(checkPlan([t('Join', 'b', 'Old'), t('B')], [{ id: 7, name: 'old', state: 'working' }]).map(x => [x.task.name, x.waits]), [['B', { known: [], fresh: [] }], ['Join', { known: [7], fresh: ['B'] }]]);
+});
+
+test('Manual: no AI opens or hands out anything, and nobody is woken', async t => {
+  const x = setup(t, { mode: 'manual' }), m = x.lead();
+  for (const command of ['start', 'plan', 'go']) await assert.rejects(x.ask(m, command, { name: 'Data', with: 'codex', task: 'x' }), /set to Manual/);
+  await x.crew.openAgent(x.project.id, { name: 'Mine', tool: 'codex' }); // the user still can
+  assert.deepEqual(x.list().map(o => o.name), ['Orchestrator', 'Mine']);
+  assert.match(await x.ask(m, 'brief'), /Only the user opens agents/);
+  x.store.post({ project: x.project.id, from: 'app', to: 'lead', kind: 'report', body: 'x', wake: true });
+  x.see({ name: 'Orchestrator' }); await x.later(60_000);
+  assert.deepEqual(x.s.woken, []);
+});
+
+test('Approval-based: one click for the whole plan, and no way around it', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead();
+  assert.match(await x.plan(m, ['Backend'], ['Frontend'], ['Join', 'Backend, Frontend']), /has to agree/);
+  await x.settle();
+  assert.deepEqual([x.list().length, x.s.copies.length, x.view().asks.length], [1, 0, 1]);
+  assert.deepEqual(x.view().asks[0].tasks.map(t => [t.name, t.after]), [['Backend', []], ['Frontend', []], ['Join', ['Backend', 'Frontend']]]);
+  assert.deepEqual(x.s.alerts, ['Orchestrator has a plan for you']);
+  // Changing the plan makes the open question worthless.
+  const old = x.view().asks[0].id;
+  await x.ask(m, 'task', { name: 'Extra', with: 'agy', task: 'More' });
+  assert.throws(() => x.crew.user.decide(x.project.id, old, true), /out of date/);
+  await x.ask(m, 'go');
+  const [ask] = x.view().asks;
+  assert.equal(ask.tasks.length, 4);
+  assert.throws(() => x.crew.user.decide(999, ask.id, true), /out of date/); // another project's click
+  x.crew.user.decide(x.project.id, ask.id, true);
+  await x.settle();
+  assert.deepEqual(x.list().map(o => o.name), ['Orchestrator', 'Backend', 'Frontend', 'Extra']);
+  assert.equal(x.task('Join').state, 'dependency');
+  assert.throws(() => x.crew.user.decide(x.project.id, ask.id, true), /already answered/);
+});
+
+test('Approval-based: a no stays a no', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead();
+  assert.match(await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'Build the importer' }), /has to agree/);
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, false);
+  await x.settle();
+  assert.equal(x.list().length, 1);
+  await assert.rejects(x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'build  the IMPORTER' }), /already said no/);
+  assert.match(await x.ask(m, 'updates'), /said no to: Data/);
+  // A whole plan that was refused can come back changed, but not the same.
+  await x.plan(m, ['A'], ['B']);
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, false);
+  for (const name of ['A', 'B']) await x.ask(m, 'task', { name, with: 'codex', task: 'Do ' + name });
+  await assert.rejects(x.ask(m, 'go'), /already said no to exactly this/);
+  await x.ask(m, 'task', { name: 'C', with: 'codex', task: 'Do C' });
+  assert.match(await x.ask(m, 'go'), /has to agree/);
+});
+
+test('an agent’s own subagents need the same click, and subagents open nobody', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  await x.ask(x.find('Data'), 'start', { name: 'Checker', with: 'claude', task: 'Check it' });
+  assert.deepEqual([x.find('Checker').kind, x.s.copies[1]], ['subagent', ['Checker', 'w1']]);
+  for (const command of ['start', 'plan', 'accept', 'tell']) await assert.rejects(x.ask(x.find('Checker'), command, { name: 'More', with: 'codex', task: 'x' }), /cannot open more|Only the orchestrator/);
+  x.crew.user.setMode(x.project.id, { mode: 'approval' });
+  assert.match(await x.ask(x.find('Data'), 'start', { name: 'Second', with: 'codex', task: 'y' }), /has to agree/);
+  assert.equal(x.view().asks[0].from, 'Data');
+  assert.equal(x.find('Second'), undefined);
+});
+
+test('Autonomous: another AI than the ones allowed still needs a click', async t => {
+  const x = setup(t, { tools: ['codex'] }), m = x.lead();
+  assert.match(await x.ask(m, 'start', { name: 'Page', with: 'claude', task: 'x' }), /has to agree/);
+  assert.match(await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' }), /is open/);
+  assert.deepEqual(x.list().map(o => o.name), ['Orchestrator', 'Data']);
+});
+
+test('finished work reaches an idle orchestrator by itself, once, and starts what waited for it', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['Backend'], ['Frontend'], ['Join', 'Backend, Frontend']);
+  x.see({ name: 'Orchestrator', appState: 'working' }, { name: 'Backend', appState: 'working' }, { name: 'Frontend', appState: 'working' });
+  assert.deepEqual(['Backend', 'Frontend', 'Join'].map(n => x.task(n).state), ['working', 'working', 'dependency']);
+  await x.finish('Backend'); await x.finish('Frontend');
+  await x.later(5_000);
+  assert.deepEqual(x.s.woken, []); // it's in the middle of something
+  x.see({ name: 'Orchestrator' }, { name: 'Backend' }, { name: 'Frontend' }); await x.settle();
+  assert.deepEqual(x.s.woken, ['Orchestrator']); // both in one go
+  const news = await x.ask(m, 'hook');
+  assert.match(news, /Backend reports[\s\S]*Backend works[\s\S]*Frontend reports/);
+  assert.match(news, /The user didn’t write them/);
+  assert.equal(await x.ask(m, 'updates'), 'Nothing new in the other terminals.');
+  await x.later(120_000);
+  assert.deepEqual(x.s.woken.length, 1); // never twice for the same news
+  assert.ok(x.s.signals.includes('w1>lead'));
+  await x.ask(m, 'accept', { name: 'Backend' });
+  assert.equal(x.task('Join').state, 'dependency');
+  await assert.rejects(x.ask(m, 'finish', { report: 'x' }), /Not everything is finished: Frontend/);
+  assert.match(await x.ask(m, 'accept', { name: 'Frontend' }), /Join waited for it/);
+  await x.settle();
+  assert.equal(x.task('Join').state, 'assigned');
+  assert.deepEqual(x.s.brought, [['Join', 'c-1'], ['Join', 'c-2']]); // their work is really in its copy
+  assert.match(await x.ask(x.find('Join'), 'brief'), /# Your task\nDo Join[\s\S]*builds on Backend and Frontend/);
+  x.s.commits.set('w3', '+c-1+c-2'); await x.ask(x.find('Join'), 'done', { report: 'Together' });
+  assert.match(await x.ask(m, 'accept', { name: 'Join' }), /buildspace finish/);
+  assert.match(await x.ask(m, 'finish', { report: 'All built' }), /1\. Join \(already holds Backend and Frontend\)/);
+  assert.deepEqual([x.view().goal.state, x.view().goal.report, x.s.alerts.at(-1)], ['finished', 'All built', 'Your team finished']);
+});
+
+test('nobody is woken while they type, answer a question or have just been woken', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator' }, { name: 'Data' });
+  await x.finish('Data');
+  x.crew.typed(m.term); await x.later(10_000);
+  assert.deepEqual(x.s.woken, []);
+  await x.ask(m, 'hook-ask'); await x.later(20_000);
+  assert.deepEqual(x.s.woken, []); // a permission question is showing
+  x.crew.typed(m.term); await x.later(16_000);
+  assert.deepEqual(x.s.woken, ['Orchestrator']);
+  await x.later(5_000); assert.equal(x.s.woken.length, 1);
+  // No sign that it arrived: once more, then it says so instead of trying forever.
+  for (let i = 0; i < 10; i++) await x.later(70_000);
+  assert.equal(x.s.woken.length, 2);
+  assert.deepEqual(x.view().stuck, [m.id]);
+  assert.match(await x.ask(m, 'updates'), /Data reports/); // and it was never lost
+});
+
+test('Claude Code is woken by its own waiting hook, and only the newest one counts', async t => {
+  const x = setup(t), m = x.lead('claude-code');
+  const first = x.ask(m, 'hook-wait'), second = x.ask(m, 'hook-wait');
+  assert.equal(await first, ''); // otherwise both would start a turn
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator' }, { name: 'Data' });
+  await x.finish('Data'); await x.later(8_000);
+  assert.match(await second, /Data reports/);
+  assert.equal(await x.ask(m, 'hook'), '');
+});
+
+test('news waiting at the end of a turn keeps it going instead of waking it later', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator', appState: 'working' }, { name: 'Data', appState: 'working' });
+  assert.equal(await x.ask(m, 'hook-end'), '');
+  await x.ask(m, 'hook'); await x.finish('Data');
+  assert.match(await x.ask(m, 'hook-end'), /Data reports/);
+  assert.equal(await x.ask(m, 'hook-end'), '');
+  await x.ask(m, 'revise', { name: 'Data', task: 'Rename it' });
+  x.crew.user.pause(x.project.id);
+  assert.equal(await x.ask(x.find('Data'), 'hook-end'), ''); // on hold means on hold
+});
+
+test('an AI that can’t be woken hears it when it waits, and that is shown', async t => {
+  const x = setup(t), m = x.lead('antigravity');
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator' }, { name: 'Data' });
+  await x.finish('Data'); await x.later(10_000);
+  assert.deepEqual([x.s.woken, x.view().stuck], [[], [m.id]]);
+  assert.match(await x.ask(m, 'wait'), /Data reports/);
+  const waiting = x.ask(m, 'wait');
+  await x.ask(m, 'revise', { name: 'Data', task: 'More' });
+  await x.finish('Data'); await x.later(1_000);
+  assert.match(await waiting, /Data reports/);
+});
+
+test('stopping without a report is never taken for finished', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  const data = x.find('Data');
+  x.see({ name: 'Orchestrator', appState: 'working' }, { name: 'Data', appState: 'working' });
+  assert.match(await x.ask(data, 'hook-end'), /isn’t reported yet/);
+  assert.equal(await x.ask(data, 'hook-end'), ''); // reminded once, not in a circle
+  x.see({ name: 'Data', lastText: 'I think it works.' });
+  await x.later(50_000);
+  assert.deepEqual([x.task('Data').state, x.task('Data').detail], ['blocked', 'Stopped without reporting']);
+  assert.match(await x.ask(m, 'updates'), /stopped without reporting[\s\S]*doesn’t mean it is finished[\s\S]*I think it works/);
+});
+
+test('questions go up one level, and answers come back', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  const data = x.find('Data');
+  await x.ask(data, 'start', { name: 'Checker', with: 'codex', task: 'y' });
+  await x.ask(x.find('Checker'), 'ask', { name: 'Which format?' });
+  assert.equal(x.task('Checker').state, 'clarification');
+  assert.doesNotMatch(await x.ask(m, 'updates'), /Which format/); // its agent comes first
+  assert.match(await x.ask(data, 'updates'), /Checker asks[\s\S]*Which format/);
+  await x.ask(data, 'answer', { name: 'Checker', task: 'CSV' });
+  assert.match(await x.ask(x.find('Checker'), 'updates'), /CSV/);
+  await x.ask(data, 'blocked', { name: 'No sample file' });
+  assert.match(await x.ask(m, 'updates'), /can’t go on[\s\S]*No sample file/);
+  await assert.rejects(x.ask(data, 'answer', { name: 'Data', task: 'x' }), /that you handed out/); // nobody answers for their boss
+  await x.plan(m, ['Next']);
+  await x.ask(m, 'ask', { name: 'Which league?' });
+  assert.deepEqual([x.view().goal.question, x.s.alerts.at(-1)], ['Which league?', 'Your orchestrator has a question']);
+  // An agent that is gone can't judge its subagents.
+  x.crew.closed(data.term);
+  x.s.commits.set('w2', 'z'); await x.ask(x.find('Checker'), 'done', { report: 'Checked' });
+  assert.match(await x.ask(m, 'updates'), /Checker reports/);
+});
+
+test('a permission question shows on the right agent, and others go on', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['Data'], ['Page']);
+  x.see({ name: 'Orchestrator' }, { name: 'Data', appState: 'needs-you', waitingFor: 'permission prompt' }, { name: 'Page', appState: 'working' });
+  assert.deepEqual([x.task('Data').state, x.task('Page').state], ['user', 'working']);
+  await x.later(10_000);
+  assert.deepEqual(x.s.woken, []); // the orchestrator can't answer it, so it isn't disturbed
+  assert.match(await x.ask(m, 'updates'), /Data waits for the user/);
+  await assert.rejects(x.ask(m, 'answer', { name: 'Data', task: 'yes' }), /isn’t waiting for an answer/);
+  x.see({ name: 'Data', appState: 'working' });
+  assert.equal(x.task('Data').state, 'working');
+  await x.ask(x.find('Page'), 'hook-ask'); x.see();
+  assert.equal(x.task('Page').state, 'user');
+});
+
+test('the project’s tests decide with the orchestrator, on exactly what was reported', async t => {
+  const x = setup(t), m = x.lead();
+  x.rules({ checks: ['npm test'] });
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  const bad = { status: 'failed', output: '1 failing' };
+  x.s.tests.push(bad, bad, bad);
+  await assert.rejects(x.finish('Data'), /tests fail[\s\S]*1 failing/);
+  await assert.rejects(x.finish('Data'), /tests fail/);
+  assert.equal(x.task('Data').state, 'assigned'); // its agent tries first
+  await x.finish('Data');
+  assert.match(await x.ask(m, 'updates'), /tests FAIL on exactly this version/);
+  await assert.rejects(x.ask(m, 'accept', { name: 'Data' }), /can’t be accepted/);
+  await x.ask(m, 'revise', { name: 'Data', task: 'Fix the test' });
+  x.s.rules = ['package.json']; await x.finish('Data');
+  assert.match(await x.ask(m, 'updates'), /tests pass on exactly this version[\s\S]*package\.json/);
+  assert.deepEqual([x.task('Data').checked.commit, x.s.testing.at(-1)], [x.task('Data').result, [['npm test'], 'C:\\copy-Data']]);
+  x.s.commits.set('w1', 'sneaky');
+  await assert.rejects(x.ask(m, 'accept', { name: 'Data' }), /changed more after it reported/);
+  assert.match(await x.ask(m, 'checks', { task: 'npm run all' }), /Only the user/);
+  assert.deepEqual(x.store.rules(x.project.id).checks, ['npm test']); // asking changes nothing
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true);
+  assert.deepEqual(x.store.rules(x.project.id).checks, ['npm run all']);
+});
+
+test('work isn’t sent back or tried again forever', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  for (let i = 0; i < 4; i++) { await x.finish('Data'); await x.ask(m, 'revise', { name: 'Data', task: 'Again ' + i }); }
+  await x.finish('Data');
+  await assert.rejects(x.ask(m, 'revise', { name: 'Data', task: 'Once more' }), /already sent back 4 times/);
+  assert.equal(x.s.alerts.at(-1), 'Data needs a look');
+  await x.ask(m, 'start', { name: 'Page', with: 'codex', task: 'y' });
+  for (let i = 0; i < 2; i++) { await x.ask(x.find('Page'), 'blocked', { name: 'No' }); await x.ask(m, 'retry', { name: 'Page' }); await x.settle(); }
+  await x.ask(x.find('Page'), 'blocked', { name: 'No' });
+  await assert.rejects(x.ask(m, 'retry', { name: 'Page' }), /already tried 3 times/);
+});
+
+test('a prerequisite that never got done blocks what needs it', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['A'], ['B', 'A'], ['C', 'B']);
+  await x.ask(m, 'cancel', { name: 'A' }); await x.settle();
+  assert.deepEqual(['A', 'B', 'C'].map(n => x.task(n).state), ['cancelled', 'blocked', 'dependency']);
+  assert.match(await x.ask(m, 'updates'), /B is blocked[\s\S]*waits for A/);
+  assert.match(await x.ask(x.find('A'), 'updates'), /was cancelled[\s\S]*Stop working/);
+  await assert.rejects(x.ask(m, 'accept', { name: 'B' }), /Only reported work/);
+  await assert.rejects(x.ask(m, 'start', { name: 'B2', with: 'codex', task: 'Do B', agent: 'B' }), /Exactly this task/);
+});
+
+test('one agent can take several tasks after each other in the same copy', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['One', '', { agent: 'Dev' }], ['Two', '', { agent: 'Dev' }]);
+  assert.deepEqual([x.task('Two').state, x.task('Two').detail, x.s.copies.length], ['ready', 'Waiting for Dev to finish its other task', 1]);
+  x.see({ name: 'Dev' }); await x.finish('Dev'); await x.ask(m, 'accept', { name: 'One' }); await x.settle();
+  assert.deepEqual([x.task('Two').state, x.s.copies.length, x.list().length], ['assigned', 1, 2]);
+  await x.later(5_000);
+  assert.deepEqual(x.s.woken, ['Dev']);
+  assert.match(await x.ask(x.find('Dev'), 'hook'), /# Your task\nDo Two/);
+  await assert.rejects(x.ask(m, 'task', { name: 'Three', with: 'claude', task: 'z', agent: 'Dev' }), /already runs on Codex/);
+});
+
+test('taking control keeps everyone else away until it is given back', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  await x.ask(m, 'start', { name: 'Page', with: 'codex', task: 'y' });
+  x.see({ name: 'Orchestrator' }, { name: 'Data' }, { name: 'Page', appState: 'working' });
+  await x.finish('Data'); await x.ask(m, 'updates'); await x.ask(m, 'revise', { name: 'Data', task: 'Make it blue' });
+  await x.crew.user.takeControl(x.project.id, 'w1');
+  assert.deepEqual([x.view().held, x.task('Data').state], [['w1'], 'review']); // the unread request was taken back
+  for (const [command, args] of [['tell', { task: 'hi' }], ['revise', { task: 'z' }], ['cancel', {}], ['accept', {}]]) await assert.rejects(x.ask(m, command, { name: 'Data', ...args }), /took control|Only reported|no open task/);
+  assert.equal(await x.ask(x.find('Data'), 'updates'), 'Nothing new in the other terminals.');
+  await assert.rejects(x.ask(x.find('Data'), 'start', { name: 'Sub', with: 'codex', task: 'x' }), /took control of you/);
+  await assert.rejects(x.ask(m, 'start', { name: 'New', agent: 'Page', task: 'Do it' }).then(() => { throw new Error('queued'); }), /queued/); // others go on
+  assert.match(await x.ask(m, 'updates'), /took control of Data[\s\S]*not delivered/);
+  await x.later(120_000);
+  assert.equal(x.s.woken.includes('Data'), false);
+  // It survives a restart.
+  const again = setup(t, { db: x.db, first: false });
+  assert.deepEqual(again.view().held, ['w1']);
+  x.s.commits.set('w1', 'by-hand');
+  await x.crew.user.returnControl(x.project.id, 'w1');
+  assert.match(await x.ask(m, 'updates'), /gave Data back[\s\S]*changed a\.js[\s\S]*What the user told it still counts/);
+  await assert.rejects(x.crew.user.returnControl(x.project.id, 'w1'), /don’t have control/);
+});
+
+test('what the user cancelled is never handed out again', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.crew.user.cancel(x.project.id, x.task('Data').id);
+  assert.match(await x.ask(m, 'updates'), /user cancelled “Data”/);
+  await assert.rejects(x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'X' }), /already said no/);
+  await assert.rejects(x.ask(m, 'retry', { name: 'Data' }), /nothing to try again/);
+  assert.throws(() => x.crew.user.cancel(999, x.task('Data').id), /Unknown/);
+});
+
+test('pause holds everything new, resume checks before going on', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['A'], ['B', 'A']);
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'working' });
+  x.crew.user.pause(x.project.id);
+  await assert.rejects(x.ask(m, 'start', { name: 'C', with: 'codex', task: 'x' }), /paused the team/);
+  await x.finish('A'); // work that was under way is still recorded
+  await assert.rejects(x.ask(m, 'accept', { name: 'A' }), /paused/);
+  await x.later(120_000);
+  assert.deepEqual([x.s.woken, x.list().length], [[], 2]);
+  await x.crew.user.resume(x.project.id); x.see({ name: 'Orchestrator' }, { name: 'A' }); await x.later(5_000);
+  assert.deepEqual(x.s.woken, ['Orchestrator']);
+  await x.ask(m, 'accept', { name: 'A' }); await x.settle();
+  assert.equal(x.task('B').state, 'assigned');
+});
+
+test('stop ends the objective, keeps the work and the terminals, and only the user can start again', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['A'], ['B', 'A']);
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'working' });
+  assert.deepEqual(x.crew.user.stop(x.project.id), { working: ['A'] });
+  assert.deepEqual([x.task('A').state, x.task('B').state, x.view().goal.state, x.s.terms.size], ['cancelled', 'cancelled', 'stopped', 2]);
+  await assert.rejects(x.ask(m, 'plan', { name: 'Again' }), /stopped the team/);
+  await x.later(120_000);
+  assert.equal(x.list().length, 2);
+  await x.crew.user.resume(x.project.id);
+  assert.match(await x.ask(m, 'plan', { name: 'Something else' }), /Noted/);
+});
+
+test('switching modes while they work changes what happens next, not what exists', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['A'], ['B', 'A']);
+  x.crew.user.setMode(x.project.id, { mode: 'approval' });
+  assert.equal(x.task('B').state, 'approval'); // queued under Autonomous, so it needs a click now
+  assert.deepEqual([x.task('A').state, x.list().length], ['assigned', 2]);
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true);
+  assert.equal(x.task('B').state, 'dependency');
+  x.crew.user.setMode(x.project.id, { mode: 'manual' });
+  await x.finish('A'); await x.settle();
+  await assert.rejects(x.ask(m, 'accept', { name: 'A' }), /Manual/);
+  assert.equal(x.task('B').state, 'dependency');
+  x.crew.user.setMode(x.project.id, { mode: 'approval' });
+  await x.ask(m, 'start', { name: 'C', with: 'codex', task: 'x' });
+  x.crew.user.setMode(x.project.id, { mode: 'autonomous', tools: ALL }); await x.settle();
+  assert.deepEqual([x.task('C').state, x.view().asks.length, x.find('C')], ['proposed', 0, undefined]); // the old question isn't a yes
+  assert.throws(() => x.crew.user.setMode(x.project.id, { mode: 'everything' }), /Choose/);
+});
+
+test('without room work waits in line, and a rush of new agents stops', async t => {
+  const x = setup(t), m = x.lead();
+  x.s.full = { why: 'memory', text: 'Waiting for memory: 0.5 GB free' };
+  assert.match(await x.ask(m, 'start', { name: 'A', with: 'codex', task: 'x' }), /waits: Waiting for memory/);
+  assert.equal(x.list().length, 1);
+  x.s.full = null; await x.later(6_000);
+  assert.equal(x.find('A').kind, 'agent');
+  for (let i = 0; i < 6; i++) await x.ask(m, 'start', { name: 'N' + i, with: 'codex', task: 'x' + i }).catch(() => {});
+  assert.deepEqual([x.view().hold, x.view().reason, x.list().length], ['paused', 'many agents were opened in a short time', 7]);
+  await assert.rejects(x.ask(m, 'start', { name: 'More', with: 'codex', task: 'q' }), /paused/);
+});
+
+test('room is measured on this computer, not guessed by an AI', async () => {
+  const at = (free, disk = 1e12, cpu = 0) => { let n = 0; const r = createResources({ memory: async () => free, disk: async () => disk, cpus: () => [{ times: { user: n * cpu, idle: n++ * (100 - cpu) } }], now: () => 0 }); for (let i = 0; i < 12; i++) r.look(); return r; };
+  const why = async (r, o = {}) => (await r.full({ root: '/', running: 2, ...o }))?.why ?? null;
+  assert.equal(await why(at(8e9)), null);
+  assert.equal(await why(at(1e9)), 'memory');
+  assert.equal(await why(at(1e9), { running: 0 }), null); // one agent alone may use what is left
+  assert.equal(await why(at(null)), null);
+  assert.equal(await why(at(8e9, 1e9)), 'disk');
+  assert.equal(await why(at(8e9, 1e12, 99)), 'processor');
+  assert.equal(await why(at(8e9), { most: 2 }), 'limit');
+  assert.equal(at(8e9).tooFast(Array(PACE.most).fill(0)), true);
+  assert.ok(NEEDS.memory > NEEDS.alone);
+});
+
+test('an AI that ran out of quota can be replaced in the same copy', async t => {
+  const x = setup(t, { tools: ['codex'] }), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator', appState: 'working' }, { name: 'Data', appState: 'failed', problem: { limit: true, text: 'Usage limit reached', id: 'p' } });
+  assert.deepEqual([x.task('Data').state, x.task('Data').detail], ['blocked', 'Out of quota']);
+  assert.match(await x.ask(m, 'updates'), /ran out of quota[\s\S]*lets another AI take over/);
+  assert.match(await x.ask(m, 'retry', { name: 'Data', with: 'claude' }), /has to agree before another AI sees this work/);
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle();
+  const data = x.find('Data');
+  assert.deepEqual([data.tool, data.workspace, x.s.copies.length, x.list().length], ['claude-code', 'w1', 1, 2]);
+  assert.match(await x.ask(data, 'brief'), /Another AI \(Codex\) started this/);
+});
+
+test('a crash or closed terminal is reported, and the task can go on in its copy', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator', appState: 'working' }, { name: 'Data', appState: 'working', key: 'codex-0123abcd-aaaa' });
+  x.s.running.set(x.find('Data').term, 'codex-0123abcd-aaaa'); x.see();
+  x.crew.closed(x.find('Data').term);
+  assert.equal(x.task('Data').state, 'blocked');
+  assert.match(await x.ask(m, 'updates'), /Data is gone[\s\S]*work so far is kept/);
+  await x.ask(m, 'retry', { name: 'Data' }); await x.settle();
+  const data = x.find('Data');
+  assert.match(x.s.terms.get(data.term).spec.args.join(' '), /resume.*0123abcd-aaaa/); // the same conversation, not a second one
+  assert.match(await x.ask(data, 'updates'), /# Your task\nx/);
+});
+
+test('after a restart nothing runs by itself, nothing runs twice, and unread news isn’t lost', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['A'], ['B'], ['C', 'A']);
+  x.see({ name: 'Orchestrator', appState: 'working', key: 'codex-0000aaaa-1111' }, { name: 'A', appState: 'working', key: 'codex-0123abcd-aaaa' }, { name: 'B', appState: 'working' });
+  x.s.running.set(m.term, 'codex-0000aaaa-1111').set(x.find('A').term, 'codex-0123abcd-aaaa'); x.see();
+  await x.finish('B'); await x.ask(m, 'updates'); await x.ask(m, 'accept', { name: 'B' }); await x.ask(x.find('A'), 'ask', { name: 'Which one?' });
+  await x.ask(m, 'hook'); // handed over, but the app closes before it is known to be read
+  x.crew.shutdown(); for (const m of x.list()) x.crew.closed(m.term);
+  assert.equal(x.task('A').state, 'clarification'); // closing the app is not the agent's failure
+  const y = setup(t, { db: x.db, first: false });
+  assert.deepEqual([y.view().hold, y.view().reason, y.s.terms.size], ['paused', 'BuildSpace was restarted', 0]);
+  await y.settle(); assert.equal(y.list().length, 0);
+  await y.crew.user.resume(y.project.id); await y.settle();
+  assert.deepEqual(y.list().map(o => o.name).sort(), ['A', 'Orchestrator']); // B was finished, C still waits
+  const args = name => y.s.terms.get(y.find(name).term).spec.args.join(' ');
+  assert.match(args('A'), /resume.*0123abcd-aaaa/); assert.match(args('Orchestrator'), /resume.*0000aaaa-1111/);
+  assert.match(await y.ask(y.find('Orchestrator'), 'updates'), /Which one\?[\s\S]*user resumed the team/);
+  assert.match(await y.ask(y.find('A'), 'updates'), /opened again[\s\S]*Don’t start over/);
+  assert.deepEqual([y.s.copies.length, y.task('B').state], [0, 'completed']);
+});
+
+test('an interrupted copy or a pending approval is still there after a restart', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.db.saveWorkspace(x.project.path, { id: 'w1', name: 'Data', root: 'C:\\copy-Data', branch: 'b/Data', base: 'main', ai: true }); // made, but nobody was opened in it
+  const y = setup(t, { db: x.db, first: false });
+  y.lead();
+  y.crew.user.decide(y.project.id, y.view().asks[0].id, true); await y.settle();
+  assert.deepEqual([y.find('Data').workspace, y.s.copies.length], ['w1', 0]); // used, not made a second time
+});
+
+test('a quiet team with work left gets a nudge, and then the user is asked', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['A']);
+  x.see({ name: 'Orchestrator' }, { name: 'A' }); await x.finish('A'); await x.ask(m, 'updates');
+  let nudges = 0;
+  for (let i = 0; i < 12; i++) { await x.later(65_000); if (/objective isn’t finished/.test(await x.ask(m, 'updates'))) nudges++; }
+  assert.equal(nudges, 3);
+  assert.match(x.view().goal.question, /stopped before the objective was finished/);
+  assert.equal(x.s.alerts.at(-1), 'Your team stopped');
+});
+
+test('two AIs that keep waking each other are stopped', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator' }, { name: 'Data', appState: 'working' });
+  for (let i = 0; i < 60 && !x.view().hold; i++) { await x.ask(x.find('Data'), 'ask', { name: 'Question ' + i }); await x.later(11_000); await x.ask(m, 'updates'); await x.ask(m, 'answer', { name: 'Data', task: 'Answer ' + i }).catch(() => {}); }
+  assert.match(x.view().reason, /was woken 40 times in ten minutes/);
+});
+
+test('large teams stay quick', async t => {
+  const x = setup(t), m = x.lead();
+  x.crew.user.setMode(x.project.id, { mode: 'autonomous', tools: ALL });
+  const names = Array.from({ length: 60 }, (_, i) => 'Agent ' + i);
+  await x.ask(m, 'plan', { name: 'Big' });
+  for (const name of names) await x.ask(m, 'task', { name, with: 'codex', task: 'Part ' + name, after: name === 'Agent 0' ? '' : 'Agent 0' });
+  await x.ask(m, 'go'); await x.settle();
+  const from = performance.now();
+  for (let i = 0; i < 100; i++) x.see();
+  const each = (performance.now() - from) / 100;
+  assert.ok(each < 25, each.toFixed(1) + ' ms per look');
+});

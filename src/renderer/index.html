@@ -59,6 +59,7 @@
         <div class="chip crumbs">
           <button id="crumb-project" class="crumb current" title="See the whole project"></button>
           <button id="lead-open" class="btn" title="The main chat of this project, in its own terminal">Orchestrator</button>
+          <button id="team-mode" class="btn" aria-haspopup="menu" title="How much the orchestrator may do by itself"></button>
         </div>
       </div>
 
@@ -86,6 +87,7 @@
           <div id="term-tabs" class="term-tabs" role="tablist"></div>
           <div class="term-actions">
             <button id="term-files" class="btn" title="Browse this project’s files (Ctrl+Shift+E)">▦ Files</button>
+            <button id="term-control" class="btn" hidden></button>
             <button id="term-bg" class="btn" hidden title="Keep this Claude Code session running after you close BuildSpace">↧ Keep running after I close</button>
             <button id="term-popout" class="btn" title="Open this session in Windows Terminal">Pop out ↗</button>
             <button id="term-reopen" class="btn" hidden>Reopen session</button>
@@ -93,7 +95,7 @@
             <button id="term-close" class="btn" title="Hide the terminals. Tabs stay open and sessions keep working.">Hide</button>
           </div>
         </header>
-        <div class="term-subbar"><span id="term-sub" class="term-sub"></span><span id="term-shared" class="term-shared" hidden><span id="term-shared-text"></span> <button id="term-shared-agent" class="link">Open an agent instead</button></span></div>
+        <div class="term-subbar"><span id="term-sub" class="term-sub"></span><span id="term-ask" class="term-shared" hidden><span id="term-ask-text"></span> <button id="term-ask-open" class="copy-btn">See it</button></span><span id="term-shared" class="term-shared" hidden><span id="term-shared-text"></span> <button id="term-shared-agent" class="link">Open an agent instead</button></span></div>
         <div id="term-body" class="term-body"></div>
       </section>
 

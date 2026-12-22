@@ -102,8 +102,18 @@ export async function openSettings({ onChange = () => {} } = {}) {
     toggle('alerts.failed', 'When a session fails'),
     toggle('alerts.sound', 'Play a sound'),
   ];
+  // While a team works, most turns that end only matter to its orchestrator.
+  const teamChoice = el('select', { 'aria-label': 'While a team works' },
+    ...[['important', 'Orchestrator and important events'], ['lead', 'Orchestrator only'], ['all', 'Everything'], ['quiet', 'Nothing, I’ll look myself']]
+      .map(([value, label]) => el('option', { value }, label)));
+  teamChoice.value = settings['alerts.team'];
+  teamChoice.onchange = async () => { if (!await save('alerts.team', teamChoice.value)) teamChoice.value = settings['alerts.team']; };
+  const teamRow = el('div', { class: 'set-row static' },
+    el('span', { class: 'set-text' }, el('span', { class: 'set-label' }, 'While a team works'), el('span', { class: 'set-hint' }, 'Permission questions always show in the list')), teamChoice);
   function syncDisabled() {
     const off = settings['alerts.when'] === 'off';
+    teamRow.classList.toggle('disabled', off);
+    teamChoice.disabled = off;
     for (const row of kindToggles) {
       row.classList.toggle('disabled', off);
       row.querySelector('input').disabled = off;
@@ -115,7 +125,7 @@ export async function openSettings({ onChange = () => {} } = {}) {
     el('section', { class: 'col-a' },
       el('h3', {}, 'Desktop alerts'),
       seg,
-      ...kindToggles),
+      ...kindToggles, teamRow),
     el('div', { class: 'col-b' },
     el('section', {},
       el('h3', {}, 'Startup'),

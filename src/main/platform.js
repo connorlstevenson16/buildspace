@@ -3,6 +3,7 @@
 // so the Mac branches are tested on Windows and the other way round.
 // The Mac branches were written on Windows: see STATUS.md for what still needs a run on a real Mac.
 import { execFile } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 
 const here = process.platform;
@@ -288,4 +289,23 @@ export function aiTerminalSpec(words, { platform = here, env = process.env } = {
 export function withProgramFolder(env, dir, platform = here) {
   const name = Object.keys(env).find((k) => (isWindows(platform) ? k.toUpperCase() === 'PATH' : k === 'PATH')) ?? 'PATH';
   return { ...env, [name]: dir + (isWindows(platform) ? ';' : ':') + (env[name] ?? '') };
+}
+
+// One fixed command in the background, for asking an AI program something. Same safe words as above.
+export function aiCommandSpec(words, { platform = here, env = process.env } = {}) {
+  const spec = aiTerminalSpec(words, { platform, env });
+  if (isWindows(platform)) return { ...spec, args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', spec.args.at(-1) + '; exit $LASTEXITCODE'] };
+  return { ...spec, args: ['-l', '-c', spec.args.at(-1).split('; exec ')[0]] };
+}
+
+// Memory a new program could use, in bytes, or null when unknown. A Mac counts files it only keeps
+// for speed as used, so its own percentage is asked for instead.
+export async function availableMemory({ platform = here, free = os.freemem, total = os.totalmem, run = execFile } = {}) {
+  if (platform !== 'darwin') return free();
+  return new Promise((resolve) => {
+    run('/usr/bin/memory_pressure', ['-Q'], { timeout: 4000 }, (error, stdout) => {
+      const percent = /free percentage:\s*(\d{1,3})%/i.exec(String(stdout ?? ''))?.[1];
+      resolve(error || percent === undefined ? null : (total() * Math.min(100, +percent)) / 100);
+    });
+  });
 }

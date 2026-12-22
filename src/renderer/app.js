@@ -1,8 +1,9 @@
-import { closedLead, crewGalaxy, crewKind, crewOrder } from '../shared/crew-view.js';
+import { closedLead, crewGalaxy, crewKind, crewOrder, askText, memberLine, modeLabel, taskOf } from '../shared/crew-view.js';
 import { showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
 import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
 import { providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
+import { createTeamMenu } from './team-menu.js';
 import { createGraph } from './graph.js';
 import { createTerminalView } from './terminal-view.js';
 import { showModal } from './modal.js';
@@ -92,16 +93,31 @@ const asked = new Set();
 async function loadCrew(projectId) {
   if (asked.has(projectId)) return;
   asked.add(projectId);
-  const { members, past } = await window.buddy.crewList(projectId);
+  const now = await window.buddy.crewList(projectId);
   if (crews.has(projectId)) return; // something newer came in meanwhile
-  crews.set(projectId, { members, past });
+  crews.set(projectId, now);
   render();
 }
 const memberOf = (t) => crewOf(t.projectId).find((m) => m.term === t.id) ?? null;
-window.buddy.onCrewChanged(({ projectId, members, past }) => {
-  crews.set(projectId, { members, past });
+const teamOf = (projectId) => crews.get(projectId)?.team ?? null;
+window.buddy.onCrewChanged((now) => {
+  crews.set(now.projectId, now);
   render();
 });
+// Messages that were just handed from one AI to another. The galaxy draws each one once.
+const signals = [];
+window.buddy.onCrewSignal(({ projectId, from, to }) => {
+  const start = performance.now();
+  for (let i = signals.length; i--;) if (start - signals[i].start > 1300) signals.splice(i, 1);
+  if (projectId === view.projectId && signals.length < 40) signals.push({ from, to, start });
+});
+const teamMenu = createTeamMenu({ h, teamOf });
+$('team-mode').onclick = (e) => currentProject() && teamMenu.open(e.currentTarget, currentProject().id);
+$('term-ask-open').onclick = () => activeTabInfo() && teamMenu.review(activeTabInfo().projectId);
+$('term-control').onclick = () => {
+  const t = activeTabInfo(), m = t && memberOf(t);
+  if (m) teamMenu.control(t.projectId, m, !teamOf(t.projectId).held.includes(m.workspace));
+};
 window.buddy.onCrewOpened((info) => {
   openTab({ kind: 'shell', name: info.name, projectId: info.projectId, workspace: info.workspace ?? undefined }, info.termId, {
     onExit: () => removeTab(info.termId),
@@ -249,13 +265,18 @@ function render() {
   const vis = visibleProjects(snapshot.projects, showFinished);
   const vproject = vis.find((p) => p.id === view.projectId) ?? null;
   const pastLead = closedLeadOf(project?.id);
-  const scene = crewGalaxy(vproject, crewOf(vproject?.id), pastLead);
+  const team = teamOf(project?.id);
+  const scene = crewGalaxy(vproject, crewOf(vproject?.id), pastLead, team, signals);
   graph.setView(view.mode === 'home' ? { mode: 'home', projects: vis } : { mode: 'project', project: scene });
 
   // project name label (top left), only inside a project
   $('crumbs').hidden = !project;
   $('crumb-project').textContent = project?.name ?? '';
   $('lead-open').textContent = crewOf(project?.id).some((m) => m.kind === 'orchestrator') ? 'Orchestrator' : pastLead ? 'Reopen orchestrator' : 'Start orchestrator';
+
+  $('team-mode').hidden = !team;
+  $('team-mode').textContent = (team?.asks.length ? 'Needs your OK' : modeLabel(team)) + ' ▾';
+  $('team-mode').classList.toggle('needs', !!team && (team.asks.length > 0 || !!team.hold));
 
   renderSidebar(project, vis);
   renderNotices();
@@ -455,6 +476,15 @@ function renderTabs() {
   const other = mine && snapshot.projects.find((p) => p.id === t.projectId)?.sessions.find((o) => o.alive && !o.worktree && o.key !== mine.key);
   $('term-shared').hidden = !other;
   if (other) $('term-shared-text').textContent = '⚠ ' + other.name + ' works in this folder too. They can overwrite each other’s changes.';
+  // Who directs this agent. Watching it changes nothing.
+  const member = t?.kind === 'shell' && !t.ended && memberOf(t), team = member && teamOf(t.projectId);
+  const held = !!team && team.held.includes(member.workspace);
+  $('term-control').hidden = !team || !member.workspace || (!held && !crewOf(t.projectId).some((m) => m.kind === 'orchestrator') && !taskOf(team, member));
+  $('term-control').textContent = held ? 'Return to orchestrator' : 'Take control';
+  $('term-control').title = held ? 'The orchestrator hears what changed and can give it work again' : 'Only you direct this agent until you give it back. It keeps running.';
+  const ask = team && member.kind === 'orchestrator' && team.asks[0];
+  $('term-ask').hidden = !ask;
+  if (ask) $('term-ask-text').textContent = askText(ask).line + '. Nothing starts until you answer.';
   $('term-popout').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.attach;
   $('term-bg').hidden = !(t?.kind === 'shell' && !t.ended && inShell[t.id]?.background && !memberOf(t)); // it would leave the team
   $('term-reopen').hidden = !(t?.ended && s && reopens(s));
@@ -615,6 +645,7 @@ function sessionMenu(e, s) {
     open?.kind === 'shell' && s.capabilities.background && !memberOf(open) &&
       item('Keep running after I close', current => moveToBackground(open, current.key)),
     stopMode(s, open || reopens(s)) && item(s.capabilities.stop ? 'Stop…' : 'Stop in terminal…', requestStop),
+    ...teamItems(open, item),
     item('Rename session', current => { renaming = current.key; render(); }),
     s.capabilities.review && item(s.reviewed ? 'Mark unreviewed' : 'Mark reviewed',
       current => window.buddy.setReviewed(current.key, !s.reviewed)));
@@ -632,6 +663,15 @@ function sessionMenu(e, s) {
     const i = buttons.indexOf(document.activeElement);
     buttons[(i + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length].focus();
   };
+}
+
+// An agent's own entries: who directs it, and the task it is on.
+function teamItems(tab, item) {
+  const m = tab?.kind === 'shell' && memberOf(tab), team = m && teamOf(tab.projectId);
+  if (!team || !m.workspace) return [];
+  const held = team.held.includes(m.workspace), task = taskOf(team, m);
+  return [item(held ? 'Return to orchestrator' : 'Take control', () => teamMenu.control(tab.projectId, m, !held)),
+    task && item('Cancel its task…', () => teamMenu.cancelTask(tab.projectId, task))];
 }
 
 const tabShortId = () => (sheetOpen ? activeTabInfo()?.shortId ?? null : null);
@@ -659,7 +699,7 @@ function agentRow(s, host = null) {
       if (e.key === 'Enter' && e.target === e.currentTarget) openAgent(s);
     },
   },
-    mini(s.appState),
+    mini((host && memberLine(teamOf(host.projectId), memberOf(host))?.you) ? 'needs-you' : s.appState),
     editing
       ? renameInput({
           name: s.name,
@@ -692,8 +732,19 @@ function agentRow(s, host = null) {
         },
       }, 'ⓘ'),
       host && closeShellButton(host, s.name)),
-    h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], sessionLine(s)].filter(Boolean).join(' · ')),
+    h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], (host && memberLine(teamOf(host.projectId), memberOf(host))?.text) || sessionLine(s)].filter(Boolean).join(' · ')),
+    host && askLine(host),
     host && whereLine(host));
+}
+
+// What the orchestrator wants the user to decide, right under it.
+function askLine(t) {
+  const m = memberOf(t), ask = teamOf(t.projectId)?.asks[0];
+  return m?.kind === 'orchestrator' && ask && h('span', { class: 'copy-line clash' }, h('span', { class: 'copy-text' }, 'Nothing starts until you answer'),
+    h('button', { class: 'copy-btn', onclick: (e) => {
+      e.stopPropagation();
+      teamMenu.review(t.projectId, ask.id);
+    } }, 'See it'));
 }
 
 function closeShellButton(t, name) {

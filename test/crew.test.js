@@ -14,19 +14,26 @@ function setup(t) {
   const project = db.addProject('Demo', 'C:\\demo'), other = db.addProject('Other', 'C:\\other');
   const terms = new Map(), links = new Map(), opened = [], running = new Map(), copies = [], froms = [];
   let n = 0, l = 0;
+  db.crew().setRules(project.id, { mode: 'autonomous', tools: ['claude-code', 'codex', 'antigravity'] });
   const hooks = { copy: async () => {}, time: 0 }, typed = [], compared = { base: 'main', copies: {} };
   const crew = createCrew({ store: db.crew(), projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }),
     copies: { latest: () => compared, fresh: async () => compared, text: async (_p, w) => ({ files: [{ kind: 'changed', path: 'a.js' }], hidden: ['.env'], patch: '+from ' + w.name, cut: false }) },
     terminals: { write: (id, text) => typed.push([id, text]), open: (spec, info) => { terms.set(++n, { spec, info }); return n; }, close: id => terms.delete(id) },
     links: { add: id => { links.set('link' + ++l, id); return 'link' + l; }, remove: dir => links.delete(dir) },
     copy: async (p, name, from) => { froms.push(from); await hooks.copy(name); copies.push(name); const w = { id: 'w' + copies.length, name, root: 'C:\\copy-' + name, branch: 'buildspace/w' + copies.length, base: 'main' }; db.saveWorkspace(p.path, w); return w; },
+    git: { tip: async () => 'c0', bring: async () => [], save: async () => 'c1', between: async () => [], contains: async () => false, mainTip: async () => 'c0', notable: () => ({ rules: [], tests: [] }) },
+    checks: async () => ({ status: 'passed', output: '' }), resources: { full: async () => null, tooFast: () => false },
     sessionIn: term => running.get(term) ?? null, now: () => hooks.time, opened: o => opened.push(o) });
   const lead = (tool = 'claude-code') => { const { termId } = crew.openLead(project.id, tool); return crew.list(project.id).find(m => m.term === termId); };
   const ask = (m, command, args = {}) => crew.handle(m.id, { command, args });
   const start = (m, name, w = 'codex', task = 'Do it') => ask(m, 'start', { name, with: w, task });
+  // The user opens this one themselves, so it has no task to report on.
+  const own = (name, tool = 'codex') => crew.openAgent(project.id, { name, tool });
+  // Its task is over. What it does after that is between it and the user.
+  const settle = async (boss, name) => { await ask(find(name), 'done', { report: 'All set' }); await ask(boss, 'accept', { name }); await ask(boss, 'updates'); };
   const find = name => crew.list(project.id).find(m => m.name === name);
   const see = (...sessions) => crew.observe({ projects: [{ id: project.id, sessions: sessions.map(s => ({ tool: 'codex', appState: 'needs-you', alive: true, prompt: null, completion: null, lastText: null, name: s.key, ...s })) }, { id: other.id, sessions: [] }] });
-  return { typed, compared, crew, db, project, other, terms, links, opened, running, hooks, copies, froms, lead, ask, start, find, see };
+  return { typed, compared, crew, db, project, other, terms, links, opened, running, hooks, copies, froms, lead, ask, start, own, settle, find, see };
 }
 
 test('a project starts with just the orchestrator’s terminal, and only one', async t => {
@@ -76,9 +83,9 @@ test('unclear, duplicate and simultaneous starts leave nothing behind', async t 
 });
 
 test('the orchestrator hears what the user finished with someone else, once', async t => {
-  const { lead, start, find, ask, running, see } = setup(t);
+  const { lead, own, find, ask, running, see } = setup(t);
   const m = lead();
-  await start(m, 'Chief');
+  await own('Chief');
   running.set(m.term, 'lead').set(find('Chief').term, 'chief');
   see({ key: 'lead' }, { key: 'chief', appState: 'working' });
   assert.equal(await ask(m, 'updates'), 'Nothing new in the other terminals.');
@@ -98,10 +105,11 @@ test('the orchestrator hears what the user finished with someone else, once', as
 });
 
 test('an agent only hears about its own subagents', async t => {
-  const { lead, start, find, ask, running, see } = setup(t);
+  const { lead, start, settle, find, ask, running, see } = setup(t);
   const m = lead();
   await start(m, 'Data'); await start(m, 'Page'); await start(find('Data'), 'Helper');
   for (const name of ['Data', 'Page', 'Helper']) running.set(find(name).term, name);
+  await settle(find('Data'), 'Helper');
   see(...['Data', 'Page', 'Helper'].map(key => ({ key, completion: '1', lastText: key + ' is done' })));
   const news = await ask(find('Data'), 'updates');
   assert.match(news, /Helper is done/);
@@ -259,9 +267,9 @@ test('a request to solve a clash is only typed into a quiet terminal, and never 
 // From Claude Code's own output to the orchestrator's news, with nothing filled in by hand:
 // it only ever calls a session in a terminal "idle", never "done".
 test('what a Claude Code agent finished, or why it stopped, reaches the orchestrator', async t => {
-  const { crew, db, project, lead, ask, start, find, running } = setup(t);
+  const { crew, db, project, lead, ask, own, find, running } = setup(t);
   const m = lead('codex');
-  await start(m, 'Data', 'claude');
+  await own('Data', 'claude-code');
   running.set(find('Data').term, 'c1');
   const sample = name => readFileSync(new URL('../spike/fixtures/' + name, import.meta.url), 'utf8');
   let status = 'busy', text = sample('transcript-spike-c.jsonl');
@@ -282,9 +290,9 @@ test('what a Claude Code agent finished, or why it stopped, reaches the orchestr
 
 const SEVEN = 'codex-01a29c28-601e-7a91-a4cc-1767b4cb2ef4';
 test('an AI that closed or crashed in its terminal is noticed, reported and can be continued', async t => {
-  const { crew, project, lead, ask, start, find, running, see, hooks } = setup(t);
+  const { crew, project, lead, ask, own, find, running, see, hooks } = setup(t);
   const m = lead();
-  await start(m, 'Data');
+  await own('Data');
   const data = find('Data');
   running.set(data.term, SEVEN);
   see({ key: SEVEN, appState: 'working' }); see({ key: SEVEN, appState: 'working' });

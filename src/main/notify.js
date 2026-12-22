@@ -32,6 +32,15 @@ export function sessionStates(snapshot) {
   return m;
 }
 
+// While a team works by itself, most turns that end are nobody's business but the orchestrator's.
+// `role`: { lead, busy } for a team's session. A permission question always counts as important.
+export function teamWants(ev, role, settings) {
+  const how = settings['alerts.team'];
+  if (!role?.busy || how === 'all') return true;
+  if (how === 'quiet' || ev.kind === 'finished') return false;
+  return ev.kind === 'needs-you' || role.lead || how === 'important';
+}
+
 // Should this alert show, given your settings and whether the app window is in front?
 const KIND_SETTING = { 'needs-you': 'alerts.needsYou', finished: 'alerts.finished', failed: 'alerts.failed' };
 export function shouldAlert(ev, settings, windowFocused) {

@@ -9,37 +9,49 @@ export const cliFolder = path.join(path.dirname(fileURLToPath(import.meta.url)),
 const ABOUT = 'You are in a BuildSpace terminal. Before your first reply, run the command: buildspace brief. It says who you are here and which buildspace commands you can use.';
 const BEGIN = 'Run the command: buildspace brief. Then do the task it gives you.';
 
-// What finished elsewhere is added to each message the user sends: the AI runs `buildspace hook`
-// itself, for this launch only. Nothing in the user's own settings or project changes. Codex asks
-// them to review it once, and asks again if this text ever changes. Antigravity can't take a hook
-// for one launch, so it uses `buildspace updates`.
+// The AI program itself runs these, for this launch only. Nothing in the user's own settings or
+// project changes. `hook` adds news to a message the user sends, `hook-end` runs when a turn ends,
+// `hook-wait` lets Claude Code be woken by news while it is idle, and `hook-ask` says that Codex shows
+// a permission question. None of them can answer one. Codex asks the user to review each once, and
+// again if its text ever changes. Antigravity can't take a hook for one launch.
+const codexHook = (event, command) => 'hooks.' + event + "=[{hooks=[{type='command',command='buildspace " + command + "',timeout=10}]}]";
 const HOOKS = {
-  BUILDSPACE_CLAUDE_HOOKS: path.join(cliFolder, 'claude-hooks.json'),
-  BUILDSPACE_CODEX_HOOKS: "hooks.UserPromptSubmit=[{hooks=[{type='command',command='buildspace hook',timeout=10}]}]",
+  BUILDSPACE_CODEX_HOOKS: codexHook('UserPromptSubmit', 'hook'),
+  BUILDSPACE_CODEX_END: codexHook('Stop', 'hook-end'),
+  BUILDSPACE_CODEX_ASK: codexHook('PermissionRequest', 'hook-ask'),
+  BUILDSPACE_AGY_SETTINGS: path.join(cliFolder, 'antigravity.json'),
 };
+// Antigravity only gets one setting: never use paid credits when the plan runs out. Its documentation
+// doesn't say whether permission rules for one launch replace the user's own, so none are passed.
+const agy = ['--settings', { env: 'BUILDSPACE_AGY_SETTINGS' }];
+// `buildspace` commands never need a question of their own: the app decides on every one of them.
+// The -agent files also let an agent with an approved task edit files inside its own copy.
+const settings = (tool, edits) => path.join(cliFolder, tool + (edits ? '-agent' : '-hooks') + '.json');
 const claude = ['--permission-mode', 'manual', '--append-system-prompt', ABOUT, '--settings', { env: 'BUILDSPACE_CLAUDE_HOOKS' }];
-const codex = ['--ask-for-approval', 'on-request', '--sandbox', 'workspace-write', '-c', 'developer_instructions=' + ABOUT, '-c', { env: 'BUILDSPACE_CODEX_HOOKS' }];
+// Its sandbox may write in the copy and in this terminal's own request folder, nowhere else.
+const codex = ['--ask-for-approval', 'on-request', '--sandbox', 'workspace-write', '--add-dir', { env: 'BUILDSPACE_LINK' }, '-c', 'developer_instructions=' + ABOUT,
+  '-c', { env: 'BUILDSPACE_CODEX_HOOKS' }, '-c', { env: 'BUILDSPACE_CODEX_END' }, '-c', { env: 'BUILDSPACE_CODEX_ASK' }];
 
 // `begin`: start working right away instead of waiting for the user's first message.
 const start = {
-  // Always manual: it asks before edits and commands, in its own terminal.
+  // Always manual: it asks before anything the settings above don't name, in its own terminal.
   'claude-code': begin => ['claude', ...claude, ...(begin ? [BEGIN] : [])],
   codex: begin => ['codex', ...codex, ...(begin ? [BEGIN] : [])],
   // It has no way to pass instructions along, so they are its first message.
-  antigravity: begin => ['agy', '--prompt-interactive', begin ? BEGIN : ABOUT],
+  antigravity: begin => ['agy', ...agy, '--prompt-interactive', begin ? BEGIN : ABOUT],
 };
 export const tools = Object.keys(start);
 // Pick up a saved conversation. It already knows where it is from the first time.
 const resume = {
   'claude-code': id => ['claude', '--resume', id, ...claude],
   codex: id => ['codex', 'resume', id, ...codex],
-  antigravity: id => ['agy', '--resume', id],
+  antigravity: id => ['agy', '--resume', id, ...agy],
 };
 
-
-export function crewTerminal(tool, { begin = false, again = null, link, cwd, env, app = process.execPath, platform = process.platform }) {
+export function crewTerminal(tool, { begin = false, again = null, edits = false, link, cwd, env, app = process.execPath, pid = process.pid, platform = process.platform }) {
   if (!Object.hasOwn(start, tool)) throw new Error('Choose Claude Code, Codex or Antigravity.');
   if (again != null && !/^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/.test(again)) throw new Error('That conversation can’t be reopened.');
-  const own = { ...withProgramFolder(env, cliFolder, platform), BUILDSPACE_LINK: link, BUILDSPACE_APP: app, ...HOOKS };
+  const own = { ...withProgramFolder(env, cliFolder, platform), BUILDSPACE_LINK: link, BUILDSPACE_APP: app, BUILDSPACE_PID: String(pid), ...HOOKS,
+    BUILDSPACE_CLAUDE_HOOKS: settings('claude', edits) };
   return { ...aiTerminalSpec(again ? resume[tool](again) : start[tool](begin), { platform, env: own }), cwd };
 }

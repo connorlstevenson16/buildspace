@@ -1,7 +1,7 @@
 // Bookkeeping for open terminal tabs (pure, so it can be tested without real terminals).
 // Only a background agent's attach view is safe to evict. Plain shells
 // and resumed sessions can lose work if their terminal is killed.
-// Room for a whole team: every agent has a terminal of its own.
+// For terminals the user opens. A team's own don't count: resources.js decides whether there is room.
 export const TAB_LIMIT = 24;
 
 export function createTabRegistry({ limit = TAB_LIMIT } = {}) {
@@ -11,18 +11,18 @@ export function createTabRegistry({ limit = TAB_LIMIT } = {}) {
   return {
     // Run start before changing the registry. A failed spawn must neither
     // evict a working terminal nor leave a phantom tab behind.
-    add({ label, shortId = null, key = null, cwd = null, kind = 'attach', replaceShellId = null }, start = () => {}) {
+    add({ label, shortId = null, key = null, cwd = null, kind = 'attach', replaceShellId = null, team = false }, start = () => {}) {
       // A confirmed background transfer replaces its own shell, even at capacity.
       const replacing = kind === 'attach' && shortId && tabs.get(replaceShellId)?.kind === 'shell';
       let evicted = null;
-      if (!replacing && tabs.size >= limit) {
+      if (!replacing && !team && [...tabs.values()].filter((t) => !t.team).length >= limit) {
         evicted = [...tabs.values()].filter((t) => t.kind === 'attach' && t.shortId).sort((a, b) => a.openedAt - b.openedAt)[0] ?? null;
         if (!evicted) return { tab: null, evicted: null, full: true };
       }
       start();
       if (evicted) tabs.delete(evicted.id);
       if (replacing) tabs.delete(replaceShellId);
-      const tab = { id: next++, label, shortId, key, cwd, kind, openedAt: next };
+      const tab = { id: next++, label, shortId, key, cwd, kind, openedAt: next, ...(team && { team }) };
       tabs.set(tab.id, tab);
       return { tab, evicted, replaced: replacing ? replaceShellId : null };
     },

@@ -1,5 +1,10 @@
 import { createTeamController } from './team.js';
 import { createCrew } from './crew.js';
+import { copyWork } from './crew-copies.js';
+import { typedByHand } from './crew-mail.js';
+import { createResources } from './resources.js';
+import { parseCommands, runChecks } from './orchestration/checks.js';
+import { queueNews } from './adapters/codex/queue.js';
 import { changesIn, createCopyWatch } from './clash.js';
 import { createLinks } from './link.js';
 import { createLocks } from './locks.js';
@@ -9,7 +14,7 @@ import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
 import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
-import { transitions, sessionStates, describe, shouldAlert } from './notify.js';
+import { transitions, sessionStates, describe, shouldAlert, teamWants } from './notify.js';
 import { removeStrayShortcuts } from './stray-shortcut.js';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -309,6 +314,8 @@ function registerIpc() {
       .finally(() => monitor.refresh());
   }
   links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request) => crew.handle(id, request), log });
+  const resources = createResources();
+  setInterval(() => resources.look(), 3000).unref();
   copyWatch = createCopyWatch({ project: projectById, changed: sendCopies, log });
   crew = createCrew({ store: db.crew(), copies: { latest: copyWatch.latest, fresh: copyWatch.fresh, text: changesIn }, projects: () => db.listProjects(), terminals, links, env: () => childEnv(), log,
     // A subagent's copy starts from its agent's last commit, anyone else's from the project's.
@@ -319,6 +326,16 @@ function registerIpc() {
       if (w) await verifyWorkspace(p, w);
       return createWorkspace(db, p, name, { ai: true, start: w ? await workspaceTip(w) : null });
     }),
+    git: copyWork, checks: runChecks, resources, locked: (id, fn) => locks.run(id, fn),
+    // Codex has a command of its own for this. Claude Code is woken by its hook, and Antigravity can't be.
+    wake: { codex: (m) => queueNews(m.session?.replace(/^codex-/, ''), { cwd: projectById(m.project)?.path, env: childEnv() }) },
+    alert: (id, ev) => {
+      const prefs = readSettings(db), p = projectById(id);
+      if (!p || prefs['alerts.team'] === 'quiet' || !shouldAlert(ev, prefs, windowFocused())) return;
+      showAlert({ title: ev.title + ' · ' + p.name, body: ev.body ?? '' }, crew.list(id).find((m) => m.kind === 'orchestrator')?.session ?? null, prefs);
+    },
+    // A message that was really handed over, for the line between two planets.
+    passed: (id, from, to) => send('crew:signal', { projectId: id, from, to }),
     sessionIn: (termId) => (shellClaudeNow.get(termId) ?? shellCodexNow.get(termId) ?? shellAgyNow.get(termId))?.key ?? null,
     // Its own first words would be "run buildspace brief", so use the name it was given.
     named: (key, name) => { if (!db.displayName(key)) db.setDisplayName(key, name); },
@@ -336,7 +353,7 @@ function registerIpc() {
     send('copies:changed', { projectId: id, base: found?.base ?? null, copies: Object.fromEntries(copies) });
   }
   ipcMain.handle('crew:tools', async (_e, id) => ({ installed: await adapter.managed?.installed?.() ?? null, past: crew.past(Number(id))?.tool ?? null }));
-  const crewNow = (id) => ({ projectId: id, members: crew.list(id), past: crew.past(id) });
+  const crewNow = (id) => ({ projectId: id, members: crew.list(id), past: crew.past(id), team: crew.view(id) });
   ipcMain.handle('crew:list', (_e, id) => crewNow(Number(id)));
   const crewHandler = (channel, fn) => ipcMain.handle(channel, async (_e, id, ...args) => {
     try {
@@ -364,6 +381,31 @@ function registerIpc() {
     clearEnded(p.id, String(copy));
     return crew.reopen(p.id, String(copy));
   });
+  // The user's own decisions about their team. Only this window can send them.
+  crewHandler('team:mode', async (p, input) => {
+    const tools = Array.isArray(input?.tools) ? input.tools.filter((t) => ['claude-code', 'codex', 'antigravity'].includes(t)) : [];
+    if (input?.mode === 'autonomous' && !tools.length) throw new Error('Allow at least one AI.');
+    const checks = typeof input?.checks === 'string' ? parseCommands(input.checks) : undefined;
+    if (checks && (checks.length > 8 || checks.some((c) => c.length > 300))) throw new Error('Use at most 8 test commands of up to 300 characters.');
+    const most = input?.most === null || input?.most === undefined ? input?.most : Number(input.most);
+    if (most != null && !(Number.isInteger(most) && most > 0 && most < 1000)) throw new Error('Use a whole number, or leave it empty.');
+    crew.user.setMode(p.id, { mode: String(input?.mode), tools, checks, most });
+    return {};
+  });
+  crewHandler('team:decide', async (p, askId, yes) => { crew.user.decide(p.id, Number(askId), yes === true); return {}; });
+  crewHandler('team:hold', async (p, what) => {
+    if (what === 'pause') crew.user.pause(p.id);
+    else if (what === 'resume') await crew.user.resume(p.id);
+    else if (what === 'stop') return crew.user.stop(p.id);
+    else throw new Error('Unknown action.');
+    return {};
+  });
+  crewHandler('team:control', async (p, copy, take) => {
+    if (take === true) await crew.user.takeControl(p.id, String(copy));
+    else await crew.user.returnControl(p.id, String(copy));
+    return {};
+  });
+  crewHandler('team:cancel', async (p, task) => ({ text: crew.user.cancel(p.id, Number(task)) }));
   crewHandler('crew:solve', async (p, copy) => {
     await copyWatch.fresh(p.id);
     return crew.askToSolve(p.id, String(copy));
@@ -507,10 +549,11 @@ function registerIpc() {
     }
     const report = await reviewWorkspace(p, w);
     // Results belong to one exact commit, so later edits make them out of date.
-    const tests = w.team ? db.orchestration(p.id).checkFor(report.tip) : null;
+    const ran = w.team ? null : crew.testsFor(p.id, w.id), tests = w.team ? db.orchestration(p.id).checkFor(report.tip) : ran?.commit ? ran : null;
+    const steers = w.ai ? await copyWork.notableIn(w, report.tip, crew.view(p.id).checks).catch(() => null) : null;
     const found = (await copyWatch.fresh(p.id).catch(() => null))?.copies[w.id];
     const sessions = await adapter.list(), agent = crew.memberIn(p.id, w.id);
-    return { ...report, tests: tests && { status: tests.status, output: tests.output.slice(-4000), stale: report.uncommitted.length > 0 },
+    return { ...report, tests: tests && { status: tests.status, output: tests.output.slice(-4000), stale: report.uncommitted.length > 0 || (!!ran && ran.commit !== report.tip) }, steers,
       clash: found?.clashes.find((c) => c.with === null)?.files ?? null,
       alsoIn: (found?.clashes ?? []).filter((c) => c.with !== null).map((c) => ({ name: p.workspaces.find((o) => o.id === c.with)?.name, files: c.files })),
       agent: agent && { name: agent.name, quiet: crew.quiet(agent) },
@@ -558,6 +601,7 @@ function registerIpc() {
       const busy = workspaceBusy(p, w, terminals.list(), sessions, unsavedFiles);
       if (busy) throw new Error(busy);
     });
+    crew.copyFinished(p.id, w.id, options.action === 'merge');
     copyWatch.fresh(p.id).catch(() => {}); // the others may clash with what was just merged
     return done;
   });
@@ -776,7 +820,10 @@ function registerIpc() {
       return { ok: false, error: errText(err) };
     }
   });
-  ipcMain.on('term:input', (_e, id, data) => terminals.write(id, data));
+  ipcMain.on('term:input', (_e, id, data) => {
+    if (typedByHand(data)) crew.typed(Number(id));
+    terminals.write(id, data);
+  });
   ipcMain.on('term:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
   ipcMain.handle('term:close', (_e, id) => {
     trustWatch.remove(Number(id));
@@ -1005,7 +1052,7 @@ function alertOnChanges(snap) {
         if (ev.kind === 'needs-you' && (notifications === 'inspect' ||
             (notifications === 'sun' && !lead && !adapter.managed.find(project.id, ev.key).pending().length))) continue;
       }
-      if (!shouldAlert(ev, prefs, focused)) {
+      if (!shouldAlert(ev, prefs, focused) || (project && !teamWants(ev, crew?.roleOf(project.id, ev.key), prefs))) {
         log(`alert skipped by settings: ${ev.kind} ${ev.name}`);
         continue;
       }
@@ -1031,6 +1078,7 @@ async function captureForDev(out, js) {
 
 app.on('window-all-closed', () => {
   adapter.managed?.shutdown();
+  crew?.shutdown(); // before the terminals go, so this doesn't look like every agent crashed
   terminals?.closeAll();
   links?.close();
   teams?.work.stopTests();

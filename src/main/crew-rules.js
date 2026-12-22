@@ -1,0 +1,102 @@
+// What an AI in a team terminal may ask BuildSpace to do. Every request passes here, in the main
+// process, whatever the AI was told. Pure, so each rule can be tested on its own.
+import { createHash } from 'node:crypto';
+
+export const modes = ['manual', 'approval', 'autonomous'];
+export const modeName = { manual: 'Manual', approval: 'Approval-based', autonomous: 'Autonomous' };
+export const NAME = /^[\p{L}\p{N}][\p{L}\p{N} _-]{0,39}$/u;
+
+// Reading, and what the AI programs themselves report. Always allowed: none of it hands out work.
+const reading = ['brief', 'updates', 'team', 'changes', 'wait', 'hook', 'hook-end', 'hook-wait', 'hook-ask'];
+// Handing out, judging or changing someone's work.
+const leading = ['start', 'accept', 'revise', 'answer', 'tell', 'retry', 'cancel'];
+const planning = ['plan', 'task', 'go', 'finish', 'checks'];
+// About its own work. Always recorded, also while everything is on hold.
+const working = ['done', 'ask', 'blocked', 'note', 'check', 'sync'];
+export const commands = [...reading, ...leading, ...planning, ...working];
+
+const allowed = {
+  orchestrator: new Set([...reading, ...leading, ...planning, 'ask', 'note']),
+  agent: new Set([...reading, ...leading, ...working]),
+  subagent: new Set([...reading, ...working]),
+};
+const starts = { orchestrator: 'agents', agent: 'subagents' };
+
+// → null when it may go ahead, or a sentence that says why not.
+export function refusal({ kind, command, mode, hold, reason, held = false }) {
+  if (!allowed[kind]?.has(command)) {
+    if (kind === 'subagent' && command === 'start') return 'A subagent cannot open more subagents.';
+    return kind === 'orchestrator' ? 'That command is for agents.' : 'Only the orchestrator can do that.';
+  }
+  if (reading.includes(command) || working.includes(command)) return null;
+  if (mode === 'manual') return 'This project is set to Manual, so only the user opens agents and hands out work. Suggest what you would do and let them decide. They can change the mode next to the project’s name.';
+  if (hold) return 'The user has ' + (hold === 'stopped' ? 'stopped' : 'paused') + ' the team' + (reason ? ' (' + reason + ')' : '') + '. Nothing new can be handed out until they choose Resume. Only they can do that.';
+  if (held) return 'The user took control of you, so you can’t direct anyone right now.';
+  return null;
+}
+
+// Does this need the user's click first? `tools` are the AIs they allowed in Autonomous.
+export function needsClick({ mode, tools = [], wanted = [] }) {
+  if (mode !== 'autonomous') return true;
+  return wanted.some(tool => !tools.includes(tool));
+}
+
+export const states = {
+  proposed: ['approval', 'dependency', 'ready', 'cancelled'],
+  approval: ['proposed', 'dependency', 'ready', 'cancelled'],
+  dependency: ['ready', 'approval', 'blocked', 'cancelled'],
+  ready: ['assigned', 'approval', 'dependency', 'blocked', 'failed', 'cancelled'],
+  assigned: ['working', 'ready', 'user', 'clarification', 'blocked', 'review', 'failed', 'cancelled'],
+  working: ['clarification', 'user', 'blocked', 'review', 'ready', 'failed', 'cancelled'],
+  clarification: ['working', 'user', 'blocked', 'review', 'ready', 'failed', 'cancelled'],
+  user: ['working', 'clarification', 'blocked', 'review', 'ready', 'failed', 'cancelled'],
+  blocked: ['working', 'dependency', 'ready', 'user', 'clarification', 'review', 'failed', 'cancelled'],
+  review: ['completed', 'revision', 'user', 'cancelled'],
+  revision: ['working', 'clarification', 'user', 'blocked', 'review', 'ready', 'failed', 'cancelled'],
+  failed: ['ready', 'dependency', 'cancelled'],
+  completed: [],
+  cancelled: [],
+};
+export const over = state => state === 'completed' || state === 'cancelled';
+// Someone is or should be working on it right now.
+export const active = state => ['assigned', 'working', 'clarification', 'user', 'blocked', 'review', 'revision'].includes(state);
+export const stateName = {
+  proposed: 'Proposed', approval: 'Waiting for your OK', dependency: 'Waiting for another task', ready: 'Ready', assigned: 'Starting', working: 'Working',
+  clarification: 'Has a question', user: 'Waiting for you', blocked: 'Blocked', review: 'Being reviewed', revision: 'Changes asked for', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled',
+};
+
+// The same request in other capitals or spacing is still the same request.
+export const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts.map(p => typeof p === 'string' ? p.toLowerCase().replace(/\s+/g, ' ').trim() : p))).digest('hex').slice(0, 32);
+
+const fold = s => s.trim().toLowerCase();
+// `fresh`: [{ name, agent, after: [names] }]. `known`: tasks that already exist, [{ id, name, state }].
+// → each fresh task's prerequisites as { known: [ids], fresh: [names] }. Throws with a sentence for the AI.
+export function checkPlan(fresh, known = []) {
+  const need = (ok, text) => { if (!ok) throw new Error(text); };
+  need(fresh.length, 'There is nothing new in the plan. Add tasks first: buildspace task <name> --with <ai> --task "..."');
+  const mine = new Map(fresh.map(t => [fold(t.name), t])), old = new Map(known.map(t => [fold(t.name), t]));
+  need(mine.size === fresh.length, 'Two tasks have the same name.');
+  const waits = new Map();
+  for (const t of fresh) {
+    const found = { known: [], fresh: [] };
+    for (const name of t.after) {
+      const key = fold(name);
+      need(key !== fold(t.name), t.name + ' cannot wait for itself.');
+      if (mine.has(key)) found.fresh.push(mine.get(key).name);
+      else {
+        const before = old.get(key);
+        need(before, t.name + ' waits for “' + name + '”, but there is no such task.');
+        need(before.state !== 'cancelled', t.name + ' waits for “' + name + '”, which was cancelled.');
+        found.known.push(before.id);
+      }
+    }
+    waits.set(fold(t.name), found);
+  }
+  const done = new Set();
+  while (done.size < fresh.length) {
+    const next = [...mine.keys()].filter(k => !done.has(k) && waits.get(k).fresh.every(n => done.has(fold(n))));
+    need(next.length, 'These tasks wait for each other in a circle: ' + [...mine.keys()].filter(k => !done.has(k)).map(k => mine.get(k).name).join(', ') + '.');
+    for (const k of next) done.add(k);
+  }
+  return [...done].map(k => ({ task: mine.get(k), waits: waits.get(k) })); // prerequisites come first
+}

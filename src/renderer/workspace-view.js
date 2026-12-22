@@ -81,7 +81,7 @@ export function createWorkspaceView({ h, askToSolve }) {
     if (!report.ok) return note('Could not review “' + w.name + '”', report.error);
     if (report.wrong) return mend(p, w, report.wrong);
     if (report.bulk) return askAboutBulk(p, w, button, report.bulk);
-    const { files, preview, blocked, ignored, uncommitted, tests, clash, alsoIn, agent, closes, base } = report;
+    const { files, preview, blocked, ignored, uncommitted, tests, steers, clash, alsoIn, agent, closes, base } = report;
     const busy = closes ? null : agent && !agent.quiet ? agent.name + ' is still working or waiting for an answer. Review again when it’s done.' : report.busy;
     const tested = tests && (tests.stale ? 'Edited since it was last tested.' :
       { passed: 'Your tests passed on exactly this result.', failed: 'Your tests failed on this result.', error: 'Your tests could not finish on this result.' }[tests.status]);
@@ -104,7 +104,9 @@ export function createWorkspaceView({ h, askToSolve }) {
           (agent ? agent.name + ' can bring ' + base + ' into its copy and solve it there. Then review it again.' : 'Open its agent from the sidebar and ask it to bring in ' + base + ' and solve it. Then review it again.')),
         alsoIn.map(o => h('p', {}, (o.name ?? 'Another copy') + ' changed the same lines in ' + list(o.files) + '. Whichever is merged second has to solve that.')),
         files.length ? files.length.toLocaleString() + (files.length === 1 ? ' changed file' : ' changed files') : 'Nothing changed in this copy.',
-        w.team && files.length && (tested || 'Not tested.'),
+        (w.team || tests) && files.length && (tested || 'Not tested.'),
+        steers?.rules.length > 0 && h('p', { class: 'clash-note' }, 'Look closely at ' + list(steers.rules) + '. ' + (steers.rules.length === 1 ? 'It decides' : 'They decide') + ' how tests run, what gets installed or what AI tools are told.'),
+        steers?.tests.length > 0 && h('p', {}, 'Existing tests were rewritten: ' + list(steers.tests) + '.'),
         tests?.output && h('details', {}, h('summary', {}, 'Test output'), h('pre', { class: 'workspace-diff' }, tests.output)),
         files.length && h('ul', { class: 'files' }, files.slice(0, SHOWN).map(f =>
           h('li', {}, h('span', { class: 'tag' }, f.kind), f.path)), files.length > SHOWN && h('li', {}, 'and ' + (files.length - SHOWN).toLocaleString() + ' more')),

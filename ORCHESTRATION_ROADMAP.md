@@ -220,3 +220,58 @@ After trying the terminals, the owner asked for every agent to branch off by def
 Limits. A clean test-merge says nothing about whether the code works together. That depends on the orchestrator reading the changes, or on an agent testing them together. Not yet tried with real AIs or on a large project. (Large projects: see Phase 7, part 2.)
 
 A closed orchestrator now stays in the list and, dimmed, in the centre of the galaxy, with one click to continue. Before, it vanished after a restart and the owner thought it was gone.
+
+## Phase 7.5 • Orchestration reliability and autonomy readiness • started 2026-12-22
+
+Goal: give the orchestrator one complex objective, walk away for an hour, and come back to finished, tested work that is ready to review, unless a decision only the user can make got in the way. Phase 8 (continuous improvement) is not part of this.
+
+### Audit (7.5.1)
+
+Baseline: 399 of 399 tests at `099ad6b`, run in an isolated clone with its own temp and data folders.
+
+What the terminal team already had: real terminals per agent, one copy and branch each, private folders that decide who is asking, news added to the user's next message, clash checks, crash recovery for copies.
+
+What was missing for unattended work:
+- An idle orchestrator only heard news when the user sent a message.
+- Nothing in the main process decided whether an AI could open an agent. The only gate was the AI's own permission prompt.
+- No tasks, dependencies, approvals, takeover, pause or stop in the terminal team. They exist only in the earlier engine, which nothing in the window starts.
+- An agent working by itself stopped at its first file edit, because Claude Code's manual mode asks for each one.
+- Finished work never reached another agent's copy.
+- A hard limit of 24 terminals.
+
+Reused from the earlier engine: the migration chain and transactions, `orchestration/checks.js` (the user's test commands without API keys), `commitWork` and `bringIn` in `workspaces.js`, and its rules about plans, revisions and authority. Not revived: the engine itself (`team.js`, `orchestration.js`, `communication.js`, the managed adapters). It drives hidden conversations instead of terminals, and running both would mean two sources of truth. It stays with its tests and saved data.
+
+Documentation that didn't match: README said "Windows only for now" above working Mac instructions. CLAUDE.md said there is no mode picker, which this phase changes at the owner's request.
+
+### How an idle AI is woken
+
+Checked offline with the real programs, a fake key and a stand-in server (SPIKE.md, "Waking an idle session").
+
+| AI | Mechanism | Typed into the terminal? |
+|---|---|---|
+| Claude Code | A `Stop` and `SessionStart` hook with `asyncRewake`, for that launch only. Claude Code labels it as not user input | No |
+| Codex | Its own command, `codex queue --thread <id>`, with one fixed sentence that says it is from BuildSpace | No |
+| Antigravity | None documented. It uses `buildspace wait` while it works. When idle, its row says news is waiting | Not possible |
+
+### Plan
+
+| Step | Content |
+|---|---|
+| 7.5.2 | `crew-rules.js`: Manual, Approval-based and Autonomous per project, checked in the main process for every request. SQLite version 12 |
+| 7.5.3 | `crew-mail.js`: saved messages, delivery by hook, wake-up or command, and proof that they were read |
+| 7.5.4 | `crew-work.js`: objective, tasks, dependencies and reviews. Accepted work is brought into the copy that needs it |
+| 7.5.5 | Permission prompts reported to the right row, questions that go up one level at a time, **Take control** and **Return to orchestrator** |
+| 7.5.6 | `resources.js`: memory, processor, disk and pace. Work waits in line instead of being refused. Provider limits, stalls and restarts |
+| 7.5.7 | Results tied to commits, tests tied to the commit they ran on, an order to merge in |
+| 7.5.8 | One small menu beside the project's name, approval on the orchestrator's row, task state on each agent's row |
+| 7.5.9 | Tests and an independent security review |
+| 7.5.10 | Live scenarios A to E, only after the owner agrees to the quota they use |
+
+### Decisions
+
+- Screen names stay orchestrator, agent and subagent.
+- Every project starts in Approval-based. It keeps what the owner likes today, asking before an agent opens, and moves that gate into BuildSpace. Settings from the old panel are not carried over, so no project becomes Autonomous by itself.
+- Only work from an approved plan wakes anyone. Sessions the user opened alone still add their news to the next message, so they cost no extra turns.
+- An agent with an approved task may edit its own copy without asking. Commands still ask, except `buildspace`. Agents save and test through `buildspace done` and `buildspace check`, so they rarely need any other.
+- BuildSpace never merges into the user's branch. Finished work is brought together in the copy of the last task, or listed in an order to merge.
+- After a restart nothing continues by itself. The user clicks **Resume**.
