@@ -97,9 +97,45 @@ export function orchestration(db, projectId, monitor) {
       exec(`INSERT INTO orch_projects(scope,project,mode) VALUES(?,?,?)
         ON CONFLICT(scope) DO UPDATE SET mode=excluded.mode`, id, projectId, mode);
       exec("INSERT INTO orch_events(scope,type,detail,created) VALUES(?,'mode',?,?)", id, mode, Date.now());
+      exec('UPDATE orch_preferences SET autonomous=0,revision=revision+1 WHERE scope=?', id);
       return id;
     });
     scope = result;
+  }
+
+  function preferences() {
+    const mode = verify();
+    const prefs = scope && one('SELECT * FROM orch_preferences WHERE scope=?', scope);
+    return {
+      policy: mode === 'orchestrated' ? (prefs?.autonomous ? 'autonomous' : 'approval') : 'manual',
+      notifications: prefs?.notifications ?? 'important', revision: prefs?.revision ?? 0,
+    };
+  }
+
+  // Only a user action can expand authority. Keep the original configure()
+  // strict for non-interactive callers. A switch never resumes work.
+  function changePolicy(policy, revision, confirmed) {
+    const next = transaction(db, () => {
+      const prev = preferences();
+      check(prev.revision === revision && verify() !== 'continuous', 'Review current project settings.');
+      check(['manual', 'approval', 'autonomous'].includes(policy), 'Invalid policy.');
+      check(policy !== 'autonomous' || confirmed === true, 'Confirm autonomous handoffs first.');
+      const id = scope ?? randomUUID();
+      const mode = policy === 'manual' ? 'manual' : 'orchestrated';
+      exec(`INSERT INTO orch_projects(scope,project,mode) VALUES(?,?,?)
+        ON CONFLICT(scope) DO UPDATE SET mode=excluded.mode`, id, projectId, mode);
+      exec(`INSERT INTO orch_preferences(scope,autonomous,revision) VALUES(?,?,1)
+        ON CONFLICT(scope) DO UPDATE SET autonomous=excluded.autonomous,revision=revision+1`, id, Number(policy === 'autonomous'));
+      const r = scope && active();
+      if (r?.status === 'running') {
+        exec("UPDATE orch_runs SET status='paused',updated=? WHERE id=?", Date.now(), r.id);
+        event('run-paused', { run: r.id, detail: 'mode change' });
+      }
+      exec("INSERT INTO orch_events(scope,run,type,detail,created) VALUES(?,?,'policy',?,?)",
+        id, r?.id ?? null, policy, Date.now());
+      return id;
+    });
+    scope = next;
   }
 
   function enroll({ kind, parent = null, sessionKey, helperId = null, name, role, model = null }) {
@@ -163,7 +199,8 @@ export function orchestration(db, projectId, monitor) {
   }
 
   function control(id, manual, summary) {
-    write(() => {
+    transaction(db, () => {
+      verify();
       const a = agent(id);
       check(!a.native && typeof manual === 'boolean' && Boolean(a.manual) !== manual, 'Invalid control change.');
       const detail = manual ? optional(summary) : text(summary);
@@ -181,7 +218,7 @@ export function orchestration(db, projectId, monitor) {
           }
         }
       }
-      if (run) notifyLead(run, id, manual ? 'control-acquired' : 'control-released', detail);
+      if (run && verify() === 'orchestrated') notifyLead(run, id, manual ? 'control-acquired' : 'control-released', detail);
       event(manual ? 'control-acquired' : 'control-released', { run, agent: id, detail });
     });
   }
@@ -272,6 +309,14 @@ export function orchestration(db, projectId, monitor) {
           depend(id, prerequisite);
         });
       },
+      priority(id, priority) {
+        change(() => {
+          const t = task(run, id);
+          check(!actor && !t.finished && Number.isSafeInteger(priority), 'User priority required.');
+          exec('UPDATE orch_tasks SET priority=?,updated=? WHERE id=?', priority, Date.now(), id);
+          event('priority', { run, task: id, agent: t.assignee, detail: String(priority) });
+        });
+      },
       assign(id, assignee) {
         change(r => {
           check(!actor || actor === r.lead, 'Only the lead or user can assign.');
@@ -348,11 +393,31 @@ export function orchestration(db, projectId, monitor) {
   }
 
   return {
-    mode: verify,
+    mode: verify, preferences, changePolicy,
+    userEvent(id, type, detail) {
+      transaction(db, () => {
+        verify();
+        agent(id);
+        check(['direct', 'interrupt', 'permission', 'granted', 'denied', 'closed', 'error'].includes(type), 'Unknown event.');
+        event(type, { agent: id, run: active()?.id, detail: optional(detail) });
+      });
+    },
+    notifications(value) {
+      transaction(db, () => {
+        verify();
+        check(scope && ['sun', 'important', 'all', 'inspect'].includes(value), 'Invalid preferences.');
+        exec(`INSERT INTO orch_preferences(scope,notifications) VALUES(?,?)
+          ON CONFLICT(scope) DO UPDATE SET notifications=excluded.notifications`, scope, value);
+        event('notifications', { detail: value });
+      });
+    },
     communication(run, managed) {
       check(verify() === 'orchestrated' && active()?.id === key(run), 'No active orchestration.');
+      const revision = preferences().revision;
       return createCommunication({
-        scope, projectId, write, one, exec, agent, active, task, available, event,
+        scope, projectId, write, one, exec, agent, task, available, event,
+        active: () => preferences().revision === revision ? active() : null,
+        revise: taskId => commands(run, null, true).transition(taskId, 'working'),
         transition: (id, actor, ...args) => commands(id, actor, true).transition(...args),
       }, run, managed);
     },

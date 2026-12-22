@@ -106,6 +106,13 @@ const migrations = [`
   ) STRICT;
   CREATE INDEX orch_outstanding ON orch_dispatch(status);
   CREATE UNIQUE INDEX orch_one_delegation ON orch_messages(task) WHERE type='delegation-request';
+`, `
+  CREATE TABLE orch_preferences (
+    scope TEXT PRIMARY KEY REFERENCES orch_projects,
+    autonomous INTEGER NOT NULL DEFAULT 0 CHECK(autonomous IN (0,1)),
+    notifications TEXT NOT NULL DEFAULT 'important' CHECK(notifications IN ('sun','important','all','inspect')),
+    revision INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

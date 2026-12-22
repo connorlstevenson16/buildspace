@@ -1,3 +1,4 @@
+import { createTeamController } from '../src/main/team.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -228,3 +229,25 @@ for (const provider of ['codex', 'claude-code']) {
     assert(!chat.snapshot().busy);
   });
 }
+
+test('team controller enrolls once, inspects without sending, and preserves direct access in manual mode', async t => {
+  const { manager, monitor, transport, options, db, writes } = setup(t);
+  const teams = createTeamController({ db, monitor, managed: manager, changed() {} });
+  const id = options.projectId;
+  const input = { action: 'create', provider: 'codex', role: 'Lead', name: 'Sun', revision: 0, run: null };
+  await assert.rejects(teams.act(id, input), /confirmation/);
+  const agent = await teams.act(id, { ...input, confirmed: true });
+  assert.equal(teams.read(id, agent).agents[0].connected, true);
+  assert.equal(teams.read(id, agent).agents[0].session_id, 'thread');
+  assert(!writes.some(m => m.method === 'turn/start'));
+  await teams.act(id, { action: 'mode', policy: 'manual', run: null, revision: 0 });
+  const sent = teams.act(id, { action: 'send', agent, text: 'test', run: null, revision: 1, confirmed: true });
+  await untilSent(writes);
+  frames.codex.forEach(transport.receive);
+  await sent;
+  const state = teams.read(id, agent);
+  assert.equal(state.agents[0].conversation.at(-1).text, 'word');
+  assert.equal(state.agents[0].manual, 1);
+  assert.equal(state.policy, 'manual');
+  assert.equal(writes.filter(m => m.method === 'turn/start').length, 1);
+});

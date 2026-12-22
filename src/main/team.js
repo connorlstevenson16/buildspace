@@ -1,0 +1,207 @@
+import { randomUUID } from 'node:crypto';
+
+function requireState(ok, message = 'Project changed. Refresh and try again.') {
+  if (!ok) throw new Error(message);
+}
+
+export function createTeamController({ db, managed, monitor, changed }) {
+  const starting = new Set();
+  const apiFor = id => db.orchestration(id, monitor);
+  const read = (id, selected) => {
+    const api = apiFor(id);
+    const data = api.snapshot();
+    for (const agent of data.agents) {
+      if (agent.retired || agent.native) continue;
+      const view = managed.find(id, agent.session_key);
+      agent.connected = !!view && !view.disconnected;
+      if (!agent.connected) continue;
+      agent.busy = view.busy;
+      agent.model = view.model ?? agent.model;
+      agent.requests = view.pending();
+      if (selected === agent.id) agent.conversation = view.snapshot().events;
+    }
+    return { ...data, ...api.preferences(), starting: starting.has(id) };
+  };
+
+  async function act(id, input) {
+    const api = apiFor(id);
+    const prefs = api.preferences();
+    const data = api.snapshot();
+    const team = data.agents.filter(a => !a.retired);
+    const run = data.runs.find(r => !r.finished);
+    const agent = team.find(a => a.id === input.agent);
+    const view = agent && !agent.native && managed.find(id, agent.session_key);
+    const enabled = prefs.policy !== 'manual';
+    requireState(input.revision === prefs.revision && input.run === (run?.id ?? null));
+    const confirmed = () => requireState(input.confirmed === true, 'User confirmation required.');
+    const connected = () => requireState(view && !view.disconnected, 'This conversation is disconnected.');
+    const take = reason => {
+      connected();
+      if (!agent.manual) api.control(agent.id, true, reason);
+    };
+    if (input.action === 'pauseAll' || input.action === 'stopAll') {
+      const stop = input.action === 'stopAll';
+      if (stop) confirmed();
+      const interruptions = [];
+      for (const project of db.listProjects()) {
+        const owner = apiFor(project.id);
+        if (owner.mode() !== 'orchestrated') continue;
+        const snapshot = owner.snapshot();
+        const current = snapshot.runs.find(r => !r.finished);
+        if (!current || (!stop && current.status !== 'running')) continue;
+        owner.runState(current.id, stop ? 'cancelled' : 'paused');
+        if (stop) for (const member of snapshot.agents) {
+          if (member.manual || member.retired || member.native) continue;
+          const channel = managed.find(project.id, member.session_key);
+          if (channel?.busy) interruptions.push(channel.interrupt().then(() => owner.userEvent(member.id, 'interrupt')));
+        }
+        changed(project.id);
+      }
+      const results = await Promise.allSettled(interruptions);
+      requireState(results.every(r => r.status === 'fulfilled'), 'Runs cancelled. Check sessions that could not be interrupted.');
+      return;
+    }
+    switch (input.action) {
+      case 'mode': return api.changePolicy(input.policy, input.revision, input.confirmed);
+      case 'notifications': return api.notifications(input.value);
+      case 'take': return api.control(input.agent, true);
+      case 'release': return api.control(input.agent, false, input.text);
+      case 'send':
+        confirmed();
+        take('Direct user message');
+        api.userEvent(agent.id, 'direct');
+        await view.sendDirect(input.text, () => {
+          const current = api.snapshot().agents.find(a => a.id === agent.id);
+          requireState(current?.manual && !current.retired &&
+            current.generation === agent.generation + (agent.manual ? 0 : 1));
+        });
+        return;
+      case 'interrupt':
+        confirmed();
+        take('User interruption');
+        await view.interrupt();
+        api.userEvent(agent.id, 'interrupt');
+        return;
+      case 'decision': {
+        connected();
+        confirmed();
+        const request = view.pending().find(r => r.request === input.request);
+        requireState(request && typeof input.allowed === 'boolean' && (!input.allowed || request.canAccept),
+          'Approval unavailable.');
+        await view.decide(request.request, input.allowed);
+        api.userEvent(agent.id, input.allowed ? 'granted' : 'denied', request.request);
+        return;
+      }
+      case 'close':
+        confirmed();
+        requireState(view && !view.busy, 'Interrupt this turn first.');
+        view.close();
+        api.userEvent(agent.id, 'closed');
+        return;
+    }
+    requireState(enabled, 'Enable orchestration first.');
+    switch (input.action) {
+      case 'create': {
+        confirmed();
+        requireState(!starting.has(id), 'Already opening a session.');
+        const parent = team.find(a => a.id === input.parent);
+        const kind = !input.parent ? 'sun' : parent?.kind === 'sun' ? 'planet' : 'moon';
+        requireState(kind === 'sun' ? !team.length : parent && !parent.native && !parent.manual &&
+          managed.find(id, parent.session_key)?.disconnected === false && (kind !== 'moon' || parent.kind === 'planet'), 'Choose an available parent.');
+        requireState([input.name, input.role].every(s => typeof s === 'string' && s.trim() && s.length <= 120),
+          'Enter a name and role.');
+        starting.add(id);
+        changed(id);
+        let chat;
+        try {
+          chat = await managed.open({ provider: input.provider, projectId: id, workspaceId: input.workspace ?? null });
+          await monitor.poll();
+          requireState(api.preferences().revision === prefs.revision);
+          if (parent) requireState(api.snapshot().agents.some(a => a.id === parent.id && !a.retired &&
+            !a.manual && a.generation === parent.generation));
+          const key = api.enroll({ kind, parent: parent?.id ?? null, sessionKey: chat.key,
+            name: input.name, role: input.role, model: chat.model });
+          chat.observe(e => {
+            if (['permission', 'error'].includes(e.type)) api.userEvent(key, e.type, e.request);
+            changed(id);
+          });
+          return key;
+        } catch (error) {
+          chat?.close();
+          throw error;
+        } finally { starting.delete(id); }
+      }
+      case 'retire':
+        confirmed();
+        requireState(!starting.has(id) && !team.some(a => managed.find(id, a.session_key)?.busy), 'Finish active turns first.');
+        api.retireTeam();
+        for (const a of team) managed.find(id, a.session_key)?.close();
+        return;
+      case 'objective': {
+        confirmed();
+        connected();
+        requireState(agent.kind === 'sun' && !run && !agent.manual && !view.busy);
+        requireState(typeof input.text === 'string' && input.text.trim() && input.text.length < 31500, 'Invalid objective.');
+        const key = api.startRun({ lead: agent.id, objective: input.text });
+        // A planning conversation is advisory. No model output is executable.
+        await view.send('Propose a read-only plan for this objective. Do not perform the work or use tools.\n' + input.text,
+          () => {
+            const current = api.snapshot();
+            requireState(api.preferences().revision === prefs.revision &&
+              current.runs.some(r => r.id === key && r.status === 'planning') &&
+              current.agents.some(a => a.id === agent.id && a.generation === agent.generation));
+          });
+        return;
+      }
+    }
+    requireState(run, 'No active run.');
+    const user = api.user(run.id);
+    const task = data.tasks.find(t => t.id === input.task && t.run === run.id);
+    switch (input.action) {
+      case 'task':
+        requireState(agent?.parent && !agent.native && view && !view.disconnected, 'Choose a connected worker.');
+        return user.addTask({ id: randomUUID(), title: input.title, instructions: input.text,
+          criteria: input.criteria || null, description: input.description || null, assignee: input.agent,
+          dependencies: input.dependencies ?? [] });
+      case 'assign':
+        requireState(agent?.parent && !agent.native && view && !view.disconnected && !task?.reconcile);
+        return user.assign(input.task, input.agent);
+      case 'priority': return user.priority(input.task, input.priority);
+      case 'cancelTask': confirmed(); return user.transition(input.task, 'cancelled');
+      case 'accept':
+        confirmed();
+        requireState(task && !task.reconcile, 'Reconcile before accepting.');
+        return user.transition(input.task, 'completed', input.text);
+      case 'reconcile': return api.reconcile(run.id, input.task, input.text);
+      case 'pause': return api.runState(run.id, 'paused');
+      case 'cancel': confirmed(); return api.runState(run.id, 'cancelled');
+      case 'finish': confirmed(); return api.runState(run.id, 'completed', input.text);
+      case 'resume': confirmed(); return api.runState(run.id, 'running', input.text);
+      case 'ack': return api.communication(run.id, managed).acknowledge(input.message);
+    }
+    confirmed();
+    const broker = api.communication(run.id, managed);
+    let message;
+    switch (input.action) {
+      case 'delegate':
+        requireState(task);
+        message = broker.delegate(task.id);
+        break;
+      case 'revise': message = broker.revise(input.task, input.text); break;
+      case 'follow': message = broker.followUp(input.message, input.text); break;
+      case 'discuss': message = broker.discuss({ id: randomUUID(), from: input.agent, to: input.to, topic: input.text }); break;
+      case 'deliver': message = input.message; break;
+      default: throw new Error('Unknown action.');
+    }
+    changed(id);
+    await broker.relay(message, prefs.policy === 'autonomous' ? 4 : 1);
+  }
+
+  return {
+    read,
+    async act(id, input) {
+      try { return await act(id, input); }
+      finally { changed(id); }
+    },
+  };
+}

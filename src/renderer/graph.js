@@ -78,6 +78,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
   canvas.addEventListener('contextmenu', (e) => {
     const p = toWorld(e.offsetX, e.offsetY);
     const hit = hitAt(p.x, p.y);
+    if (hit?.data?.agentId || hit?.parent?.agentId) return;
     if (hit?.kind === 'session') onSessionMenu(e, hit.data);
     if (hit?.kind === 'subagent') onSessionMenu(e, hit.parent);
   });
@@ -91,7 +92,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     }
     if (hit.kind === 'project') onClickProject(hit.data);
     else if (hit.kind === 'session') onClickSession(hit.data);
-    else if (hit.kind === 'subagent') onClickSession(hit.parent);
+    else if (hit.kind === 'subagent') onClickSession(hit.data.agentId ? hit.data : hit.parent, hit.data);
   });
   canvas.addEventListener('dblclick', (e) => {
     const p = toWorld(e.offsetX, e.offsetY);
@@ -102,7 +103,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     (e) => {
       e.preventDefault();
       const before = toWorld(e.offsetX, e.offsetY);
-      cam.k = clamp(cam.k * Math.exp(-e.deltaY * 0.0015), 0.4, 2.6);
+      cam.k = clamp(cam.k * Math.exp(-e.deltaY * 0.0015), view.project?.sun ? 0.05 : 0.4, 2.6);
       const after = toWorld(e.offsetX, e.offsetY);
       cam.x += (after.x - before.x) * cam.k;
       cam.y += (after.y - before.y) * cam.k;
@@ -128,7 +129,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
   // ---------- frame loop ----------
   function frame(now) {
     const t = reduceMotion ? 0 : (now - t0) / 1000;
-    const enter = easeOut(clamp((now - enterAt) / 520, 0, 1));
+    const enter = reduceMotion ? 1 : easeOut(clamp((now - enterAt) / 520, 0, 1));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     nowS = (now - t0) / 1000;
@@ -350,12 +351,12 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
 
     const looks = planetLooks(ss);
     const planets = ss.map((s, i) => {
-      const rr = first + i * gap;
+      const rr = p.sun && ss.length > 9 ? first + Math.floor(i / 8) * 110 : first + i * gap;
       // Keep angular speed independent of the panel width so opening it cannot jump the orbit.
       // In a crowded view, keep angular separation as the orbits turn.
-      const dense = ss.length > 6;
-      const speed = dense ? 0.065 : 0.9 / Math.pow((145 + i * 58) / 60, 1.5);
-      const a = i * (dense ? 2 * Math.PI / ss.length : 2.39996) - Math.PI / 2 + orbitClock * speed;
+      const dense = ss.length > 6 && !p.sun;
+      const speed = p.sun && ss.length > 6 ? 0.035 : dense ? 0.065 : 0.9 / Math.pow((145 + i * 58) / 60, 1.5);
+      const a = i * (p.sun && ss.length > 9 ? Math.PI / 4 : dense ? 2 * Math.PI / ss.length : 2.39996) - Math.PI / 2 + orbitClock * speed;
       return { s, i, rr, a, speed, look: looks.get(s.key), x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr * flat };
     });
 
@@ -375,8 +376,20 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     const behind = planets.filter((pl) => pl.y < cy), front = planets.filter((pl) => pl.y >= cy);
     behind.forEach((pl) => drawPlanet(pl, p, t, cx, cy, flat));
     drawSun(p, cx, cy, t);
-    extras.drawFlare(nowS, cx, cy, 34, p.color);
+    if (p.sun) {
+      hits.push({ kind: 'session', data: p.sun, project: p, x: cx, y: cy, r: 34 });
+      if (p.sun.manual || p.sun.appState !== 'idle') ring(cx, cy, 39, p.sun.manual ? '#c4b5fd' : STATE_COLORS[p.sun.appState], 0.9, 2);
+    } else extras.drawFlare(nowS, cx, cy, 34, p.color);
     front.forEach((pl) => drawPlanet(pl, p, t, cx, cy, flat));
+    if (!reduceMotion && p.pulses?.length) {
+      const positions = new Map(hits.map(hit => [hit.data.agentId, hit]));
+      for (const pulse of p.pulses) {
+        const f = (performance.now() - pulse.start) / 1300;
+        const from = positions.get(pulse.from), to = positions.get(pulse.to);
+        if (!from || !to || f < 0 || f >= 1) continue;
+        node(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f, 3, '#bae6fd', 1, 5, true);
+      }
+    }
     const bounds = {
       cx, cy, left: cx - (available / 2 + cam.x) / k, right: cx + (available / 2 - cam.x) / k,
       top: cy - (cy + cam.y) / k, bottom: cy + (cy - cam.y) / k,
@@ -385,11 +398,11 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
       ctx.save();
       ctx.globalAlpha *= focusOf('session', s, p);
       label(s.name, x, y - 3, 12.5, '#dfe3ec', 600, width);
-      label(sessionLine(s), x, y + 12, 11, '#adb7ce', 500, width);
+      label(s.teamLine ?? sessionLine(s), x, y + 12, 11, '#adb7ce', 500, width);
       ctx.restore();
     }
-    label(p.name, cx, cy + 34 + 26, 15, '#eef0f5', 600); // on top, so passing planets never hide it
-    label(p.countLine, cx, cy + 34 + 44, 12, p.counts['needs-you'] ? '#fbbf24' : '#7d8496', 500);
+    label(p.sun?.name ?? p.name, cx, cy + 34 + 26, 15, '#eef0f5', 600); // on top, so passing planets never hide it
+    label(p.sun?.teamLine ?? p.countLine, cx, cy + 34 + 44, 12, p.counts['needs-you'] ? '#fbbf24' : '#7d8496', 500);
   }
 
   function drawSun(p, cx, cy, t) {
@@ -398,7 +411,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     halo(cx, cy, r * 4.2 * breathe, p.color, 0.16);
     halo(cx, cy, r * 2.1, mix(p.color, '#ffffff', 0.3), 0.35);
     const c = p.counts;
-    if (c['needs-you']) ripple(cx, cy, r, STATE_COLORS['needs-you'], t, 1.3);
+    if (p.sun ? p.sun.appState === 'needs-you' : c['needs-you']) ripple(cx, cy, r, STATE_COLORS['needs-you'], t, 1.3);
     const g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
     g.addColorStop(0, '#ffffff');
     g.addColorStop(0.35, mix(p.color, '#ffffff', 0.6));
@@ -437,8 +450,9 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     const subs = s.subagents ?? [];
     subs.forEach((sub, k) => {
       const sa = (k / subs.length) * Math.PI * 2 + t * (sub.finished ? 0.12 : 0.6);
-      const sx = x + Math.cos(sa) * (r + 20), sy = y + Math.sin(sa) * (r + 20) * 0.75;
-      const hc = sub.finished ? '#9ca3af' : STATE_COLORS.working;
+      const radius = Math.max(r + 20, subs.length * 3.5);
+      const sx = x + Math.cos(sa) * radius, sy = y + Math.sin(sa) * radius * 0.75;
+      const hc = sub.manual ? '#c4b5fd' : sub.agentId ? STATE_COLORS[sub.appState] : sub.finished ? '#9ca3af' : STATE_COLORS.working;
       node(sx, sy, 4.5, hc, sub.finished ? 0.45 : 1, sub.finished ? 0 : 8, true);
       if (hover?.data === sub) ring(sx, sy, 8, '#ffffff', 0.7, 1.5);
       hits.push({ x: sx, y: sy, r: 7, kind: 'subagent', data: sub, parent: s, project: p });
@@ -454,6 +468,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
     planetBody(x, y, r, body, alpha, cx, cy, look);
     if (look.rings) planetRing(x, y, r, body, alpha, look.ringTilt, true);
     if (live) ring(x, y, r + 4, col, 0.95, 2.2); // the state ring: amber = needs you, green = working
+    if (s.manual) ring(x, y, r + 6, '#c4b5fd', 1, 2);
     if (s.key === selectedKey) ring(x, y, r + 8, '#ffffff', 0.9, 2);
     else if (hover?.data === s) ring(x, y, r + 8, '#ffffff', 0.5, 1.5);
     hits.push({ x, y, r: r + 2, kind: 'session', data: s, project: p });

@@ -38,9 +38,9 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
     const cwd = workspace?.root ?? project.path;
     const initial = await stat(cwd, { bigint: true });
     if (!initial.isDirectory()) throw new Error('Project unavailable.');
-    async function revalidate() {
+    async function revalidate(existing = false) {
       const now = db.listProjects().find(p => p.id === projectId);
-      if (closing || now?.path !== project.path || scope.mode() !== 'orchestrated') {
+      if (closing || now?.path !== project.path || !((existing && scope.mode() === 'manual') || scope.mode() === 'orchestrated')) {
         throw new Error('Project or mode changed.');
       }
       const current = await stat(cwd, { bigint: true });
@@ -78,13 +78,13 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
     let disconnected = false;
     let busy = false;
     const startedAt = Date.now();
-    const waiting = new Set();
+    const waiting = new Map();
     let latest = null;
     let model = null;
     function emit(event) {
       if (event.type === 'disconnected') disconnected = true;
       if (event.type === 'model') model = event.model;
-      if (event.type === 'permission') waiting.add(event.request);
+      if (event.type === 'permission') waiting.set(event.request, event);
       if (event.type === 'decision' || event.type === 'resolved') waiting.delete(event.request);
       if (event.type === 'result' || event.type === 'error') {
         latest = event;
@@ -106,7 +106,7 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
 
     const view = {
       belongs: () => {
-        try { return scope.mode() === 'orchestrated'; } catch { return false; }
+        try { return ['manual', 'orchestrated'].includes(scope.mode()); } catch { return false; }
       },
       key, provider, projectId, workspaceId, cwd, sessionId: session.id,
       get model() { return model ?? session.model ?? null; },
@@ -131,26 +131,28 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
       capabilities: managedCapabilities(provider),
       get busy() { return busy; },
       get disconnected() { return disconnected; },
+      pending: () => structuredClone([...waiting.values()]),
       snapshot: () => ({ busy, disconnected, events: structuredClone(events) }),
       observe(listener) {
         subscribers.add(listener);
         return () => subscribers.delete(listener);
       },
-      async send(prompt, beforeWrite) {
+      sendDirect(prompt, guard) { return view.send(prompt, guard, true); },
+      async send(prompt, beforeWrite, direct = false) {
         if (busy || disconnected || closing) throw new Error('Conversation unavailable.');
         if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 32000 || prompt.includes('\0')) {
           throw new Error('Invalid prompt.');
         }
         busy = true;
         try {
-          await revalidate();
+          await revalidate(direct);
           const result = await session.send(prompt, async () => {
-            await revalidate();
+            await revalidate(direct);
             if (disconnected) throw new Error('Conversation closed.');
           }, () => {
             beforeWrite?.();
             // Notify observers only after the synchronous provider write.
-            queueMicrotask(() => emit({ type: beforeWrite ? 'delivery' : 'user', text: prompt }));
+            queueMicrotask(() => emit({ type: beforeWrite && !direct ? 'delivery' : 'user', text: prompt }));
           });
           emit({ type: 'result', ...result });
           return result;
@@ -164,7 +166,7 @@ export function createManagedSessions(db, { resolve = executable, connect, read 
       },
       async decide(request, allowed) {
         if (!session.decide || disconnected) throw new Error('Approval unavailable.');
-        await revalidate();
+        await revalidate(true);
         if (closing) throw new Error('Conversation closing.');
         session.decide(request, allowed);
         emit({ type: 'decision', request, allowed });

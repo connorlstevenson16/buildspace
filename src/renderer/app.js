@@ -1,3 +1,4 @@
+import { createTeamView } from './team-view.js';
 import { showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
 import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
@@ -24,7 +25,7 @@ let settings = null;
 
 const graph = createGraph($('graph'), {
   onClickProject: (p) => openProject(p.id),
-  onClickSession: (s) => select(s?.key ?? null),
+  onClickSession: s => s?.agentId ? team.inspect(s.agentId) : select(s?.key ?? null),
   onHover: showTooltip,
   onSessionMenu: sessionMenu,
 });
@@ -43,6 +44,7 @@ makeResizable({
 // Files sheet: shares the space with the terminal sheet, so opening one hides the other.
 const filesView = createFilesView(window.buddy, {
   onOpen: () => {
+    team.hide();
     hideSheet();
     if (selectedKey) select(null);
   },
@@ -81,6 +83,22 @@ const setChildren = (el, ...kids) => el.replaceChildren(...kids.flat(3).filter((
 const pill = (s) => h('span', { class: `pill ${s.appState}` }, sessionStatus(s));
 const mini = (state, title) => h('span', { class: `mini ${state}`, title });
 
+const team = createTeamView({
+  h, render,
+  enter() {
+    hideSheet();
+    filesView.hide();
+    selectedKey = null;
+    graph.setSelected(null);
+  },
+  navigate(id, then) {
+    if (view.projectId !== id && leavingWithUnsaved(() => { openProject(id); then(); })) return;
+    if (view.projectId !== id) openProject(id);
+    then();
+  },
+  browse: workspace => filesView.show(view.projectId, workspace ?? 'project'),
+});
+
 // ---------- navigation ----------
 // Leaving a project drops its open files, so unsaved edits are asked about first.
 function leavingWithUnsaved(next) {
@@ -111,6 +129,9 @@ function select(key) {
     if (leavingWithUnsaved(() => select(key))) return;
     openProject(target.p.id);
   }
+  const owned = key && team.byKey(key);
+  if (owned) return team.inspect(owned.id);
+  team.hide();
   selectedKey = key;
   graph.setSelected(key);
   render();
@@ -127,9 +148,11 @@ function render() {
   if (view.mode === 'project' && !currentProject()) view = { mode: 'home', projectId: null };
   const project = currentProject();
 
+  team.sync(snapshot.projects, project);
   const vis = visibleProjects(snapshot.projects, showFinished);
   const vproject = vis.find((p) => p.id === view.projectId) ?? null;
-  graph.setView(view.mode === 'home' ? { mode: 'home', projects: vis } : { mode: 'project', project: vproject });
+  const scene = team.galaxy(vproject);
+  graph.setView(view.mode === 'home' ? { mode: 'home', projects: vis } : { mode: 'project', project: scene });
 
   // project name label (top left), only inside a project
   $('crumbs').hidden = !project;
@@ -138,6 +161,7 @@ function render() {
   renderSidebar(project, vis);
   renderNotices();
   renderEmpty(project, vproject);
+  if (scene?.sun) $('empty').hidden = true;
   renderPanel();
   renderTabs();
   $('new-term').hidden = !project;
@@ -207,6 +231,7 @@ function followTab() {
   if (pid != null && pid !== view.projectId && snapshot.projects.some((p) => p.id === pid)) openProject(pid);
 }
 function showSheet() {
+  team.hide();
   if (!tabs.length) return;
   sheetOpen = true;
   filesView.hide();
@@ -739,7 +764,7 @@ function renderSidebar(project, vis) {
           'aria-label': `Remove ${p.name}`,
           onclick: (e) => {
             e.stopPropagation();
-            if (confirm(`Remove “${p.name}” from BuildSpace?\n\nThe folder and its files are not touched.`)) window.buddy.removeProject(p.id);
+            if (confirm(`Remove “${p.name}” from BuildSpace?\n\nThe folder and its files are not touched.`)) window.buddy.removeProject(p.id).catch(error => showModal({ title: 'Project still open', body: error.message, actions: [{ label: 'OK' }] }));
           },
         }, '✕'));
     }),
@@ -873,7 +898,7 @@ function renderPanel() {
   const panel = $('panel');
   const found = selectedKey && findSession(selectedKey);
   panel.classList.toggle('open', Boolean(found));
-  graph.setRightInset(found ? panel.offsetWidth + 16 : 0);
+  graph.setRightInset(found ? panel.offsetWidth + 16 : team.inset());
   if (!found) return;
   const { s } = found;
   const finished = FINISHED.has(s.rawState) || s.appState === 'done';
@@ -1103,7 +1128,8 @@ function showTooltip(hit, x, y) {
   }
   let title, body;
   if (hit.kind === 'project') [title, body] = [hit.data.name, hit.data.countLine];
-  else if (hit.kind === 'session') [title, body] = [hit.data.name, sessionLine(hit.data)];
+  else if (hit.kind === 'session') [title, body] = [hit.data.name, hit.data.teamLine ?? sessionLine(hit.data)];
+  else if (hit.data.agentId) [title, body] = [hit.data.name, hit.data.teamLine];
   else [title, body] = [`Helper of ${hit.parent?.name ?? 'agent'}`, `${hit.data.description} · ${hit.data.finished ? 'finished' : 'working'}`];
   tip.replaceChildren(h('b', {}, title), body);
   tip.hidden = false;
@@ -1198,13 +1224,13 @@ $('add-project').addEventListener('click', addProject);
 $('panel-close').addEventListener('click', () => select(null));
 $('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));
 // Closing the window ends plain terminals, so ask first (agents started earlier keep running).
-window.buddy.onCloseRequested(async ({ shells = 0, claudes = 0, codexes = 0, unsaved = 0 }) => {
+window.buddy.onCloseRequested(async ({ managed = 0, shells = 0, claudes = 0, codexes = 0, unsaved = 0 }) => {
   const lost = unsaved > 0 ? `Your unsaved changes in ${unsaved === 1 ? 'one file' : `${unsaved} files`} will be lost. To keep them, cancel and save first (${keyText('Ctrl+S')}).` : '';
   const ok = await showModal({
     icon: '✕',
     color: '#f87171',
     title: 'Close BuildSpace?',
-    body: [shells === 0 ? '' : claudes > 0
+    body: [managed ? 'Managed conversations will close. In-flight work may stop. Task and message history will remain.' : '', shells === 0 ? '' : claudes > 0
       ? `Claude Code is running in ${claudes === 1 ? 'one of your terminals' : `${claudes} of your terminals`}. Closing ends ${claudes === 1 ? 'it' : 'them'}. To keep ${claudes === 1 ? 'it' : 'them'} going, cancel and use “Keep running after I close” above the terminal first. Background agents keep running either way.`
       : `${shells === 1 ? 'Your open terminal closes' : `Your ${shells} open terminals close`}, and anything still running in ${shells === 1 ? 'it' : 'them'} stops${codexes > 0 ? ', unless it runs independently' : ''}. Background Claude agents keep running.`,
     codexes > 0 ? 'Closing disconnects Codex. Work may stop unless its background service is running. Reopen a listed session from the sidebar.' : '',
@@ -1289,7 +1315,7 @@ addEventListener('keydown', (e) => {
     if (!filesView.editorWantsEscape()) filesView.hide();
     return;
   }
-  if (selectedKey) return select(null);
+  if (selectedKey || team.visible()) return select(null);
   if (view.mode === 'project') goHome();
 });
 
@@ -1304,6 +1330,7 @@ window.buddy.onFocusSession((key) => {
 window.buddy.onSnapshot((snap) => {
   snapshot = snap;
   render();
+  team.updated();
   maybeRestore();
 });
 // Reopen the project you had open last time, as soon as the project list has loaded.

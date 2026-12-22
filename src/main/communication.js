@@ -81,6 +81,17 @@ export function createCommunication(context, run, managed) {
       return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'answer', content, replyTo: last.id });
     });
   }
+  function revise(taskId, content) {
+    return write(() => {
+      running();
+      const t = task(run, taskId);
+      const worker = eligible(t);
+      const last = one(`SELECT m.id,d.stage FROM orch_messages m JOIN orch_dispatch d ON d.message=m.id
+        WHERE m.task=? ORDER BY m.rowid DESC LIMIT 1`, t.id);
+      check(t.status === 'review' && last?.stage === 'inbox', 'Wait for the current review.');
+      return queue({ recipient: worker.id, task: t.id, stage: 'work', type: 'revision', content, replyTo: last.id });
+    });
+  }
   function discuss({ id, from, to, topic }) {
     return write(() => {
       running();
@@ -112,8 +123,8 @@ export function createCommunication(context, run, managed) {
       check(guards[worker.id] !== undefined, 'Assignment changed.');
       if (m.stage === 'delegate') check(worker.id === m.destination && worker.parent === m.recipient &&
         t.status === 'pending', 'Assignment changed.');
-      if (m.stage === 'work') check(worker.id === m.recipient && (worker.parent === m.sender || (m.sender === null && m.type === 'answer')) &&
-        (status === 'sent' ? t.status === 'working' : ['pending', 'working', 'blocked'].includes(t.status)), 'Assignment changed.');
+      if (m.stage === 'work') check(worker.id === m.recipient && (worker.parent === m.sender || (m.sender === null && ['answer', 'revision'].includes(m.type))) &&
+        (status === 'sent' ? t.status === 'working' : m.type === 'revision' ? t.status === 'review' : ['pending', 'working', 'blocked'].includes(t.status)), 'Assignment changed.');
     }
     return { view: channel(agent(m.recipient)), t, r };
   }
@@ -181,7 +192,8 @@ export function createCommunication(context, run, managed) {
       const result = await view.send(prompt, () => write(() => {
         const checked = validate(read(id), 'reserved');
         check(checked.view === view, 'Provider channel changed.');
-        if (m.stage === 'work' && checked.t.status !== 'working') transition(run, agent(m.recipient), m.task, 'working');
+        if (m.type === 'revision') context.revise(m.task);
+        else if (m.stage === 'work' && checked.t.status !== 'working') transition(run, agent(m.recipient), m.task, 'working');
         mark(m, 'sent');
       }));
       check(typeof result.turnId === 'string' && result.turnId.length <= 256 && result.turnId.length, 'Missing turn receipt.');
@@ -211,7 +223,7 @@ export function createCommunication(context, run, managed) {
   }
 
   return {
-    delegate, discuss, followUp, deliver,
+    delegate, discuss, followUp, revise, deliver,
     async relay(id, limit = 3) {
       check(Number.isInteger(limit) && limit >= 1 && limit <= 6, 'Invalid exchange limit.');
       for (let i = 0; id && i < limit; i++) {

@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="vendor/xterm.css" />
   <link rel="stylesheet" href="vendor/monaco/vs/editor/editor.main.css" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="./team.css">
 </head>
 <body>
   <div class="app">
@@ -58,9 +59,17 @@
       <div id="crumbs" class="overlay top-left" hidden>
         <div class="chip crumbs">
           <span id="crumb-project" class="crumb current"></span>
+          <select id="team-mode" aria-label="Project mode" disabled>
+            <option value="manual">Manual</option>
+            <option value="approval">Approval-based</option>
+            <option value="autonomous">Autonomous</option>
+          </select>
+          <button id="team-open" class="btn">Team</button>
         </div>
       </div>
 
+      <aside id="team-panel" aria-label="Project orchestration" hidden></aside>
+      <button id="team-alert" class="btn" hidden></button>
       <div class="overlay top-right" id="notices"></div>
 
       <div class="overlay bottom-left legend" aria-label="Legend">

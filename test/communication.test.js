@@ -1,3 +1,4 @@
+import { createTeamController } from '../src/main/team.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -25,7 +26,8 @@ function setup(t) {
   function enroll(key, kind, parent) {
     const view = {
       key, cwd, provider: parent ? 'codex' : 'claude-code', workspaceId: null, projectId: project.id,
-      disconnected: false, busy: false,
+      disconnected: false, busy: false, pending: () => [], snapshot: () => ({ events: [] }),
+      sendDirect: text => prompts.push([key, text]),
       async send(prompt, guard) {
         view.before?.();
         guard();
@@ -57,7 +59,9 @@ function setup(t) {
     db = openDb(file);
     return db.orchestration(project.id, monitor);
   };
-  return { api, run, user, lead, worker, peer, moon, broker, views, prompts, replies, reopen, managed };
+  const controller = createTeamController({ db, managed, monitor, changed() {} });
+  const act = (action, args = {}) => controller.act(project.id, { action, run, revision: api.preferences().revision, ...args });
+  return { act, controller, project, api, run, user, lead, worker, peer, moon, broker, views, prompts, replies, reopen, managed };
 }
 
 test('approved route binds identities and receipts, keeps review and user acknowledgement separate', async t => {
@@ -180,7 +184,7 @@ test('restart freezes in-flight work, never resends or acknowledges an abandoned
 test('v1 migration preserves historical records without routing them', async t => {
   const { user, worker, reopen, run, managed } = setup(t);
   user.message({ id: 'old', recipient: worker, type: 'question', content: 'old' });
-  const restored = reopen('DROP TABLE orch_dispatch; DROP INDEX orch_one_delegation; PRAGMA user_version=1');
+  const restored = reopen('DROP TABLE orch_preferences; DROP TABLE orch_dispatch; DROP INDEX orch_one_delegation; PRAGMA user_version=1');
   assert.equal(restored.snapshot().messages[0].content, 'old');
   await assert.rejects(restored.communication(run, managed).deliver('old'));
 });
@@ -223,4 +227,113 @@ test('busy lead leaves a second delegation queued and a disconnect fails closed'
   views.get('worker').disconnected = true;
   await assert.rejects(broker.deliver(next), /unavailable/);
   assert.equal(prompts.length, 1);
+});
+
+test('project policy is explicit, revision checked, durable and independent of continuous execution', async t => {
+  const { api, act, reopen, prompts } = setup(t);
+  assert.equal(api.preferences().policy, 'approval');
+  await assert.rejects(act('mode', { policy: 'autonomous' }), /Confirm/);
+  await act('mode', { policy: 'autonomous', confirmed: true });
+  assert.equal(api.snapshot().runs[0].status, 'paused');
+  await assert.rejects(act('resume', { revision: 0, confirmed: true }), /changed/);
+  await act('notifications', { value: 'inspect' });
+  await assert.rejects(act('notifications', { value: 'unknown' }));
+  const after = reopen('SELECT 1');
+  assert.deepEqual(after.preferences(), { policy: 'autonomous', revision: 1, notifications: 'inspect' });
+  assert.equal(after.mode(), 'orchestrated');
+  assert.equal(prompts.length, 0);
+});
+
+test('approval mode sends just one turn even if a larger budget is supplied', async t => {
+  const { api, act, replies, prompts } = setup(t);
+  await assert.rejects(act('delegate', { task: 'job' }));
+  replies.push('assignment', 'completion', 'summary');
+  await act('delegate', { task: 'job', confirmed: true, limit: 900 });
+  assert.equal(prompts.length, 1);
+  const message = api.snapshot().messages.at(-1).id;
+  await act('mode', { policy: 'autonomous', confirmed: true });
+  await assert.rejects(act('deliver', { confirmed: true, message }));
+  await act('resume', { confirmed: true });
+  await act('deliver', { confirmed: true, message });
+  assert.equal(prompts.length, 3);
+  assert.equal(api.snapshot().tasks[0].status, 'review');
+});
+
+test('changing policy during preflight invalidates a previous broker even after resuming', async t => {
+  const { api, act, broker, prompts, views, run } = setup(t);
+  await act('mode', { policy: 'autonomous', confirmed: true });
+  api.runState(run, 'running');
+  assert.throws(() => broker.delegate('job'));
+  views.get('lead').before = () => {
+    api.changePolicy('approval', 1);
+    api.runState(run, 'running');
+  };
+  await assert.rejects(act('delegate', { task: 'job', confirmed: true }));
+  assert.equal(prompts.length, 0);
+});
+
+test('manual suspension keeps direct messages and manual release, rejects automated operations', async t => {
+  const { api, act, controller, project, worker, prompts } = setup(t);
+  await act('mode', { policy: 'manual' });
+  assert.equal(api.mode(), 'manual');
+  await assert.rejects(act('delegate', { task: 'job', confirmed: true }));
+  await assert.rejects(act('send', { agent: 'unknown', text: 'hello', confirmed: true }));
+  await act('send', { agent: worker, text: 'hello', confirmed: true });
+  assert.deepEqual(prompts, [['worker', 'hello']]);
+  const s = controller.read(project.id, worker);
+  assert(s.agents.find(a => a.id === worker).manual);
+  assert.equal(s.tasks[0].reconcile, 1);
+  await act('release', { agent: worker, text: 'done' });
+  await act('mode', { policy: 'approval' });
+  assert.equal(api.snapshot().runs[0].status, 'paused');
+  assert.equal(api.snapshot().tasks[0].reconcile, 1);
+});
+
+test('user approval binds to one live request with matching scope and provider capabilities', async t => {
+  const { act, views, worker } = setup(t);
+  const view = views.get('worker');
+  let current = [{ request: 'req', canAccept: false }];
+  view.pending = () => current;
+  view.decide = (id, value) => { assert.equal(id, 'req'); assert.equal(value, false); current = []; };
+  const args = { agent: worker, request: 'req', confirmed: true };
+  await assert.rejects(act('decision', { ...args, allowed: true }));
+  await assert.rejects(act('decision', { ...args, request: 'other', allowed: false }));
+  await act('decision', { ...args, allowed: false });
+  await assert.rejects(act('decision', { ...args, allowed: false }));
+});
+
+test('global pause preserves sessions, confirmed stop excludes people in manual control', async t => {
+  const { act, views, api, worker } = setup(t);
+  const stopped = [];
+  for (const [key, view] of views) {
+    view.busy = true;
+    view.interrupt = async () => stopped.push(key);
+  }
+  await act('take', { agent: worker });
+  await act('pauseAll');
+  assert.equal(api.snapshot().runs[0].status, 'paused');
+  assert.deepEqual(stopped, []);
+  await assert.rejects(act('stopAll'));
+  await act('stopAll', { confirmed: true });
+  assert.equal(api.snapshot().runs[0].status, 'cancelled');
+  assert.deepEqual(stopped.sort(), ['helper', 'lead', 'peer']);
+});
+
+test('only a user can prioritize or request another revision after a report', async t => {
+  const { api, act, run, replies, prompts } = setup(t);
+  const task = 'job';
+  assert.throws(() => api.forSession(run, 'lead').priority(task, 5));
+  await act('priority', { task, priority: 8 });
+  assert.equal(api.snapshot().tasks[0].priority, 8);
+  await act('mode', { policy: 'autonomous', confirmed: true });
+  await act('resume', { confirmed: true });
+  replies.push('assignment', 'completion', 'summary', 'completion', 'summary');
+  await act('delegate', { task, confirmed: true });
+  await assert.rejects(act('revise', { task, text: 'More evidence' }));
+  await act('revise', { task, text: 'More evidence', confirmed: true });
+  assert.equal(prompts[3][1].from, 'local user');
+  assert.equal(prompts[3][1].kind, 'revision');
+  assert.equal(api.snapshot().tasks[0].status, 'review');
+  await act('accept', { task, confirmed: true });
+  await assert.rejects(act('revise', { task, text: 'again', confirmed: true }));
 });

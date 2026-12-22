@@ -1,3 +1,4 @@
+import { createTeamController } from './team.js';
 import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace } from './workspaces.js';
 import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
@@ -222,9 +223,10 @@ function createWindow() {
     // (never a native dialog).
     const shells = terminals?.shellCount() ?? 0;
     const resumed = terminals?.resumeCount() ?? 0;
-    if (!closeConfirmed && (shells > 0 || resumed > 0 || unsavedFiles > 0)) {
+    const managed = adapter.managed.observations().length;
+    if (!closeConfirmed && (managed || shells > 0 || resumed > 0 || unsavedFiles > 0)) {
       e.preventDefault();
-      send('app:close-requested', { shells, claudes: shellClaudeNow.size, codexes: shellCodexNow.size + resumed, unsaved: unsavedFiles });
+      send('app:close-requested', { shells, managed, claudes: shellClaudeNow.size, codexes: shellCodexNow.size + resumed, unsaved: unsavedFiles });
       return;
     }
     db.putSetting('window.bounds', win.getNormalBounds());
@@ -254,6 +256,15 @@ const projectById = (id) => db.listProjects().find((p) => p.id === Number(id)) ?
 const errText = (err) => String(err?.message ?? err);
 
 function registerIpc() {
+  const teams = createTeamController({ db, monitor, managed: adapter.managed,
+    changed: id => send('team:changed', id) });
+  for (const method of ['read', 'act']) {
+    ipcMain.handle('team:' + method, (event, id, input) => {
+      if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
+          !Number.isSafeInteger(id)) throw new Error('Invalid team request.');
+      return teams[method](id, input);
+    });
+  }
   ipcMain.handle('snapshot:get', () => monitor.current());
   ipcMain.handle('setup:get', () => (setup.checked ? setup : checkSetup()));
   ipcMain.handle('setup:recheck', () => checkSetup({ refreshPath: true }));
@@ -327,6 +338,9 @@ function registerIpc() {
     return project;
   });
   ipcMain.handle('project:remove', async (_e, id) => {
+    if (adapter.managed.observations().some(s => adapter.managed.find(Number(id), s.key))) {
+      throw new Error('Close managed conversations before removing this project.');
+    }
     db.removeProject(Number(id));
     await monitor.refresh();
   });
@@ -781,6 +795,15 @@ function alertOnChanges(snap) {
     const prefs = readSettings(db);
     const focused = Boolean(win?.isFocused()) && !devEnv('BUDDY_ALERT_WHEN_FOCUSED'); // dev switch for testing
     for (const ev of transitions(lastStates, next)) {
+      const project = snap.projects.find(p => p.sessions.some(s => s.key === ev.key));
+      if (project && adapter.managed.find(project.id, ev.key)) {
+        const api = db.orchestration(project.id);
+        const { notifications } = api.preferences();
+        const lead = api.snapshot().agents.some(a => !a.retired && a.kind === 'sun' && a.session_key === ev.key);
+        if (ev.kind === 'finished' && (notifications === 'inspect' || (!lead && notifications !== 'all'))) continue;
+        if (ev.kind === 'needs-you' && (notifications === 'inspect' ||
+            (notifications === 'sun' && !lead && !adapter.managed.find(project.id, ev.key).pending().length))) continue;
+      }
       if (!shouldAlert(ev, prefs, focused)) {
         log(`alert skipped by settings: ${ev.kind} ${ev.name}`);
         continue;
