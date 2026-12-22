@@ -71,7 +71,8 @@ test('settings for one launch never loosen anything', () => {
   const read = f => JSON.parse(readFileSync(new URL('../src/cli/' + f, import.meta.url), 'utf8'));
   const lead = read('claude-hooks.json'), agent = read('claude-agent.json'), agy = read('antigravity.json');
   assert.deepEqual(lead.permissions, { allow: ['Bash(buildspace *)'] });
-  assert.deepEqual([...agent.permissions.allow].sort(), ['Bash(buildspace *)', 'Edit(*)', 'Write(*)']);
+  // Only its own folder. `Edit(*)` would mean every folder in older versions of Claude Code.
+  assert.deepEqual(agent.permissions, { allow: ['Edit(./**)', 'Bash(buildspace *)'], blockWritesOutsideWorkingDirectories: true });
   assert.deepEqual(agent.hooks, lead.hooks);
   for (const s of [lead, agent]) assert.deepEqual(Object.keys(s).sort(), ['hooks', 'permissions']);
   for (const h of Object.values(lead.hooks).flat().flatMap(x => x.hooks)) assert.match(h.command, /^buildspace hook(-\w+)?$/);

@@ -23,6 +23,8 @@ const CALM_MS = 20_000;
 const WAIT_MS = 100_000;
 // Its AI is gone from its terminal for this long: it was closed or it crashed.
 const GONE_MS = 8_000;
+// A conversation that was continued shows up quickly, because nothing is asked first.
+const BACK_MS = 40_000;
 const doing = s => s.problem ? (s.problem.limit ? 'out of quota' : 'stopped with an error') + ' (' + clip(flat(s.problem.text), 200) + ')' : states[s.appState] ?? 'idle';
 // Claude Code takes 10,000 characters from a hook and Codex about 2,500 tokens.
 const HOOK_MAX = 6000;
@@ -72,6 +74,7 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
       m.term = terminals.open(spec, { label: m.kind + ' ' + m.name, kind: 'shell', team: true, onExit: () => gone(m) });
       m.opened = now();
       m.begin = !!how.begin;
+      m.again = !!how.again;
       open.set(m.id, m);
       store.add(m);
     } catch (error) {
@@ -197,7 +200,7 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
   // take so much text here, so a lot of news is shortened and `updates` still has all of it.
   function hook(m, req) {
     m.hooked = true;
-    m.turn = true;
+    m.turn = m.newTurn = true;
     const letters = mail.take(m, req), news = unheard(m), full = report(news);
     if (!full) return letters;
     // Both together have to fit.
@@ -237,6 +240,7 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
 
   function brief(m) {
     const project = projects().find(p => p.id === m.project), leads = m.kind === 'orchestrator', t = leads ? null : work.current(m.project, m.address);
+    const last = !leads && !t && store.lastTask(m.project, m.address);
     const above = t && t.owner !== LEAD ? team(m.project).find(o => o.address === t.owner)?.name ?? 'The orchestrator' : 'The orchestrator';
     const state = leads && work.overview(m.project), goal = leads && store.goal(m.project);
     return ['# You are ' + m.name + ', ' + (leads ? 'the orchestrator of ' : m.kind === 'agent' ? 'an agent on ' : 'a subagent on ') + project?.name,
@@ -267,7 +271,8 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
       'Never change the main branch, push, or delete anyone’s copy. The user reviews and merges in BuildSpace.',
       goal && '# The objective\n' + goal.text,
       state && '# Tasks\n' + state,
-      t ? work.taskText(t) : m.task && '# Your last task\n' + m.task,
+      t ? work.taskText(t) : last ? '# No open task\n“' + last.name + '” is ' + ({ completed: 'finished', cancelled: 'cancelled', failed: 'given up for now' }[last.state] ?? 'not handed out right now') + (last.state === 'cancelled' && ['user', 'stop'].includes(last.ended_by) ? ' by the user' : '') + '. Don’t start it or go on with it. Say so in one line and wait for the user.' :
+        m.task && '# Your last task\n' + m.task,
       '# Open now\n' + roster(m)].filter(Boolean).join('\n\n');
   }
 
@@ -422,12 +427,13 @@ export function createCrew({ store, projects, terminals, links, env, copy, copie
         // Sessions missing because they could not be read say nothing about whether it still runs.
         if (key || !m.session || snapshot.error) m.lost = null;
         else m.lost ??= now();
-        const ended = m.lost !== null && now() - m.lost > GONE_MS;
+        const never = m.again && !key && !m.session && !snapshot.error && now() - m.opened > BACK_MS;
+        const ended = never || (m.lost !== null && now() - m.lost > GONE_MS);
         if (ended !== !!m.ended) {
           m.ended = ended;
           if (ended && m.busy) store.note(m.project, { session: m.session, completion: 'closed ' + now(), name: m.name, tool: m.tool, asked: clip(m.task, 300),
             said: 'Its AI closed or crashed before it finished. What it changed so far is still there.', quiet: m.address !== LEAD && !!work.current(m.project, m.address) });
-          if (ended) work.left(m, 'Its AI closed or crashed');
+          if (ended) work.left(m, never ? 'Its conversation could not be opened again' : 'Its AI closed or crashed');
           changed(m.project);
         }
         if (key) m.busy = rows.get(m.project)?.find(s => s.key === key)?.appState === 'working';

@@ -56,6 +56,12 @@ test('a saved conversation reopens with the same safeguards, and only by a plain
   const again = (tool, id) => crewTerminal(tool, { again: id, link: '/l', cwd: '/p', env: { PATH: '/bin' }, app: '/app', platform: 'darwin' }).args.join(' ');
   assert.match(again('claude-code', '0123abcd-aaaa'), /--resume.*0123abcd-aaaa.*--permission-mode.*manual/);
   assert.match(again('codex', '0123abcd-aaaa'), /resume.*0123abcd-aaaa.*on-request.*workspace-write/);
+  // `codex resume` stops with an error when it gets --add-dir, so its request folder is a setting there.
+  assert.doesNotMatch(again('codex', '0123abcd-aaaa'), /add-dir/);
+  assert.match(again('codex', '0123abcd-aaaa'), /-c "\$BUILDSPACE_CODEX_FOLDER"/);
+  const folder = link => crewTerminal('codex', { ...options, link, again: '0123abcd-aaaa' }).env.BUILDSPACE_CODEX_FOLDER;
+  assert.equal(folder('C:\\a b\\c'), "sandbox_workspace_write.writable_roots=['C:\\a b\\c']");
+  assert.equal(folder("C:\\O'Neil"), "sandbox_workspace_write.writable_roots=['''C:\\O'Neil''']");
   assert.match(again('antigravity', '0123abcd-aaaa'), /agy.*--resume.*0123abcd-aaaa/);
   for (const bad of ['--dangerous', 'a b c d e f g', '$(whoami)', '']) assert.throws(() => again('codex', bad), /reopened/);
 });

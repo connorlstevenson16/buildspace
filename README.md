@@ -4,7 +4,7 @@ A desktop workspace for developers who work from the terminal. Every project get
 
 Your projects show up as galaxies on one screen, so you can see all of them at a glance and jump between them.
 
-**Windows only for now** (tested on Windows 11). Mac support is planned.
+**Windows 11, plus new Mac support that nobody has tried on a real Mac yet.** See [Install](#install).
 
 ## What it does
 
@@ -195,23 +195,50 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 
 1. Open a project and choose **Start orchestrator**. Pick an AI. It opens in its own terminal, in your project folder.
 2. Talk to it about what you want to build. This is the project's main chat. If it can do the job alone, that's all there is.
-3. When splitting the work would help, it suggests agents and asks you first. Say yes, and allow the `buildspace start` command when its AI asks. Each agent opens in its own terminal with its own copy of the project, and starts on its task.
-4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it or talk to it. Click the project's name at the top to get back to the galaxy. **Check its terminal** means it hasn't started yet, usually because its AI is asking whether to trust the new folder.
-5. You don't have to report back. What the others finished since your last message is added to your next one, including AI sessions you started yourself in this project.
-6. When an agent is done, choose **Review** on its row to see the changes and merge them. Your own branch changes only when you merge.
+3. When splitting the work would help, it makes a plan with agents. How much it may do without asking is up to you, see below. Each agent opens in its own terminal with its own copy of the project, and starts on its task.
+4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it. Click the project's name at the top to get back to the galaxy.
+5. When an agent reports its work, the orchestrator reads it, asks for changes or accepts it. Tasks that were waiting for it then start.
+6. When everything is accepted, the orchestrator tells you what was done and in which order to merge. Choose **Review** on a row to see the changes and merge them. Your own branch changes only when you merge.
 
 You can also open one yourself with **New agent**. It waits for you to say what to do, and the orchestrator hears about its work like any other.
 
-Agents can open subagents the same way. Closing BuildSpace ends these terminals. The orchestrator and any agent with a copy stay in the list as **Closed**. Click one to carry on with the same conversation. If an AI closes or crashes inside its terminal, its row offers **Continue**, and if it runs out of quota the row says so. If BuildSpace or your computer stops while a copy is being made, merged or removed, it finishes or undoes that the next time it starts. When something isn't saved anywhere else, **Review** shows it and asks you. To start over instead, use **Reopen orchestrator** at the top.
+### How much it may do by itself
 
-**Good to know**
+The small menu next to the project's name:
 
-- Every AI asks before it edits or runs commands, in its own terminal and by its own rules. Codex may edit inside its own copy without asking. BuildSpace never answers for you.
-- The first time you use Codex this way, it says **Hooks need review**. Choose **Review hooks**, check that the command is `buildspace hook` and trust it. That is how the news reaches Codex. It asks once.
-- Antigravity can't get the news added for it, so it's told to run `buildspace updates` before it answers. The same goes for Codex if you don't trust the hook. If one seems out of date, ask it to run that.
-- The orchestrator catches up when you send it a message. It never starts talking by itself.
-- Passing on updates means one AI reads what another one wrote, so parts of a Codex conversation can reach Claude, for example. They are also saved in BuildSpace's data folder. Keep secrets out.
+| | What happens |
+|---|---|
+| **Manual** | You open agents and hand out work. The orchestrator can only advise. |
+| **Approval-based** (the default) | It proposes a plan or an agent. You see it next to its name and say yes or no, once for the whole plan. Nothing opens before that. |
+| **Autonomous** | It plans, opens agents, hands out work, checks it and asks for changes without asking you. |
+
+Whatever you choose, only you can merge, throw work away, answer permission questions or change this menu. BuildSpace itself checks this for every request, so an AI can't talk its way around it. You can switch while agents work, and it counts from that moment. Nothing is closed or lost.
+
+The same menu has **Pause the team**, **Stop the team** and **Team settings**: which AIs it may open, the commands that test the work, and an optional limit on how many agents work at once. There's no fixed limit otherwise. When memory, disk space or processor time run short, new agents wait in line.
+
+### Stepping in
+
+- **Watching changes nothing.** Open any agent's terminal and look.
+- **Take control** (at the top of an agent's terminal) makes it yours. The orchestrator is told and can't give it work until you choose **Return to orchestrator**. The others go on.
+- **Waiting for you** on a row means that agent's AI asks for something only you can allow. Answer in its terminal.
+- After BuildSpace restarts, the team is paused. **Resume the team** picks up the same conversations. Finished tasks aren't done again.
+
+### How news travels
+
+- **Claude Code and Codex** hear about news as soon as they're free, without anything being typed into their terminals. While you're typing in one, it isn't disturbed.
+- **Antigravity** has no way to be woken. While it works it can wait for answers. If it has stopped, its row says **News is waiting. Send it a message**.
+- Agents you opened yourself never wake anyone. Their news is added to your next message.
+- If an AI closes or crashes inside its terminal, its row offers **Continue**. If it runs out of quota, the row says so, and the orchestrator can suggest another AI for that task.
+
+### Good to know
+
+- With a task from an approved plan, an agent may edit files in its own copy without asking. Claude Code still asks before it runs most commands, so a Claude agent can stop until you answer. Codex runs commands inside its own sandbox and asks for anything outside it.
+- Test commands you save run on each finished task, in that agent's copy, with your account's access to the computer. API keys are removed first.
+- The first time you use Codex this way, it says **Hooks need review**. Choose **Review hooks**, check that all three commands start with `buildspace hook` and trust them. It asks once, and again if an update changes them.
+- One AI reads what another one wrote, so parts of a Codex conversation can reach Claude, for example. Messages are also saved in BuildSpace's data folder. Keep secrets out.
+- An agent's own copy keeps work apart. It isn't a security barrier: programs an agent runs have the access its AI's own settings give them.
 - Agents start from your last commit. Commit first if they need newer work.
-- Using more agents uses more of your subscriptions.
+- Using more agents uses more of your subscriptions. BuildSpace never passes API keys to them. If you've turned on paid extra usage with a provider, that provider's own rules decide when it's used.
 - Your repository's Git hooks don't run for the copies agents write in.
+- Closing BuildSpace ends these terminals. The orchestrator and any agent with a copy stay in the list as **Closed**.
 - Untested on a Mac.

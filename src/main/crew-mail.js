@@ -116,7 +116,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, pas
     w?.done(text);
   }
 
-  async function wakeUp(m) {
+  async function wakeUp(m, rows) {
     m.lastWake = now();
     m.errors = sessionOf(m)?.problem ? (m.errors ?? 0) + 1 : 0;
     m.wakes = [...(m.wakes ?? []).filter(t => now() - t < WAKES.ms), now()];
@@ -137,6 +137,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, pas
     m.wokenAt = now();
     // The messages stay "waiting" until that session asks for them, so a failed wake-up loses nothing.
     const ok = await way(m).catch(error => { log('waking ' + m.name + ' failed: ' + error.message); return false; });
+    log((ok ? 'asked ' : 'could not ask ') + providerName(m.tool) + ' to wake ' + m.name + ', ' + (now() - rows.at(-1).created) + ' ms after its newest message');
     if (!ok) { m.missed = TRIES; m.wokenAt = null; m.stuck = true; }
     changed(m.project);
   }
@@ -161,7 +162,8 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, pas
           m.missed = (m.missed ?? 0) + 1;
           for (const r of store.mail(project, m.address, 'handed')) if (r.tries <= TRIES) store.setMail(r.id, { state: 'waiting' });
         }
-        if (canWake(m)) jobs.push(wakeUp(m));
+        const rows = canWake(m);
+        if (rows) jobs.push(wakeUp(m, rows));
       }
       await Promise.all(jobs);
     },

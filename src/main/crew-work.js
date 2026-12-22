@@ -295,7 +295,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   // AI programs stop a command that takes too long, so a slow answer follows as a message.
   async function answerOrMail(m, t, job, kind) {
     let late = false, timer;
-    const slow = new Promise(r => { timer = setTimeout(() => { late = true; r(null); }, ANSWER_MS); });
+    const slow = new Promise(r => { timer = setTimeout(() => { late = true; r(null); }, ANSWER_MS); timer.unref?.(); });
     const first = await Promise.race([job, slow]);
     clearTimeout(timer);
     if (!late) { if (first.bad) throw new Error(first.text); return first.text; }
@@ -384,11 +384,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const t = mine(m, name, 'agent');
     need(text, 'Write your answer: --task "..."');
     fits(text);
-    need(t.state === 'clarification' || t.state === 'blocked', t.agent + ' isn’t waiting for an answer.');
+    // A late answer may still reach an agent at work. One at a permission question waits for the user, never for another AI.
+    need(['clarification', 'blocked', 'working', 'revision'].includes(t.state), t.agent + ' isn’t waiting for an answer' + (t.state === 'user' ? ' from you: only the user can answer what its terminal asks.' : '.'));
     notHeld(t);
     need(isOpen(m.project, t.workspace), t.agent + ' isn’t open. This opens it with your answer: buildspace retry ' + t.name + ' --task "..."');
     forgive(t);
-    move(t, 'working', { detail: null });
+    if (['clarification', 'blocked'].includes(t.state)) move(t, 'working', { detail: null });
     reminded.delete(t.id);
     tellAgent(t, 'answer', '# Answer about ' + t.name + '\n' + quote(text));
     return t.agent + ' gets your answer.' + reach(t);
@@ -513,6 +514,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   }
 
   // ---- Safeguards that don't depend on any AI ----
+  // A plan the orchestrator was still writing. Once the user has it to approve, it's their turn.
+  const unproposed = id => store.goal(id)?.state === 'planning' && !store.asks(id).length && store.tasks(id).some(t => t.state === 'proposed');
   function hold(id, kind, reason = null, by = 'app') {
     store.setRules(id, { hold: kind, reason });
     store.log(id, kind, { who: by, detail: reason });
@@ -542,7 +545,9 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       if (!m.address) continue;
       const s = crew.sessionOf(m), working = s?.appState === 'working', asks = !!s?.waitingFor || !!m.asking;
       busy ||= working;
-      if (!working) m.rested = true;
+      if (s && !working) m.rested = true;
+      // A new turn after it stopped to ask: someone helped it. Its own hook says so exactly, where there is one.
+      const helped = working && (m.hooked ? m.newTurn : m.rested);
       if (m.address === LEAD && goal?.question && working && m.rested && m.typedAt > (m.askedAt ?? 0)) { store.setGoal(goal.id, { question: null }); goal.question = null; crew.changed(id); }
       const t = m.address === LEAD ? null : tasks.filter(t => t.workspace === m.address && active(t.state)).at(-1);
       m.forgiven = t && t.state !== 'blocked' ? oldProblem.get(t.id) ?? null : null;
@@ -561,7 +566,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         tellBoss(t, 'permission', '## ' + t.agent + ' waits for the user\nIts AI asks for something only the user can allow, in its own terminal. Others can go on.', false);
       } else if (!asks && t.state === 'user') move(t, 'working', { detail: null });
       else if (working && ['assigned', 'revision'].includes(t.state)) move(t, 'working', t.state === 'assigned' && t.detail && m.slow !== t.id ? {} : { detail: null });
-      else if (working && m.rested && ['blocked', 'clarification'].includes(t.state)) move(t, 'working', { detail: null }); // someone helped it in its terminal
+      else if (helped && ['blocked', 'clarification'].includes(t.state)) move(t, 'working', { detail: null }); // someone helped it in its terminal
       if (working) m.rested = false;
       if (problem && !['blocked', 'review', 'failed'].includes(t.state)) {
         move(t, 'blocked', { detail: problem.limit ? 'Out of quota' : 'Stopped with an error' });
@@ -695,7 +700,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       hold(id, 'stopped', null, 'user');
       expireAsks(id, 'stopped');
       for (const stop of store.tasks(id).map(t => testing.get(t.id))) stop?.abort();
-      const working = crew.team(id).filter(m => m.address !== LEAD && crew.sessionOf(m)?.appState === 'working').map(m => m.name);
+      const starting = m => !crew.sessionOf(m) && current(id, m.address)?.state === 'assigned';
+      const working = crew.team(id).filter(m => m.address !== LEAD && !m.ended && (crew.sessionOf(m)?.appState === 'working' || starting(m))).map(m => m.name);
       for (const t of store.tasks(id)) if (!over(t.state)) move(t, 'cancelled', { ended_by: 'stop', detail: 'You stopped the team' });
       mail.dropInstructions(id);
       const goal = store.goal(id);
@@ -731,6 +737,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         if (continued) tellAgent(t, 'resume', carryOn(t));
       }
       if (goal?.state === 'running') mail.post(id, { from: 'user', to: LEAD, kind: 'control', wake: true, body: '## The user resumed the team\nWhere things are:\n' + overview(id) + '\nOnly act if something needs you.' });
+      else if (unproposed(id)) mail.post(id, { from: 'user', to: LEAD, kind: 'control', wake: true, body: '## The user resumed the team\nYour plan was never started. So far it has:\n' + overview(id) + '\nIf something is missing, add it. Then run "buildspace go".' });
       pump(id);
     },
     async takeControl(id, workspace) {
@@ -833,7 +840,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           if (m.address === LEAD) {
             if (goal) store.setGoal(goal.id, { question: clip(words, 1000) });
             m.askedAt = now();
-            m.rested = false;
+            m.rested = m.newTurn = false;
             crew.changed(id);
             alert(id, { kind: 'needs-you', title: 'Your orchestrator has a question', body: clip(words, 250) });
             return 'The user is told. End your turn with the question, so they can answer it here.';
@@ -841,7 +848,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           const t = own(m);
           fits(words);
           move(t, 'clarification', { detail: clip(flat(words), 160) });
-          m.rested = false;
+          m.rested = m.newTurn = false;
           tellBoss(t, 'question', '## ' + t.agent + ' asks about “' + t.name + '”\n' + quote(words) + '\nAnswer with: buildspace answer ' + t.agent + ' --task "...". If only the user can decide it, ask them.');
           deliver(id);
           return nameAt(id, boss(t)) + ' gets your question. Work on something else in your task that doesn’t depend on it, or end your turn. ' + (m.tool === 'antigravity' ? 'Run "buildspace wait" to hear the answer.' : 'The answer reaches you by itself.');
@@ -851,7 +858,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           need(words, 'Say what stops you: buildspace blocked "..."');
           fits(words);
           move(t, 'blocked', { detail: clip(flat(words), 160) });
-          m.rested = false;
+          m.rested = m.newTurn = false;
           tellBoss(t, 'blocker', '## ' + t.agent + ' can’t go on with “' + t.name + '”\n' + quote(words) + '\nHelp with: buildspace answer ' + t.agent + ' --task "...".');
           deliver(id);
           return nameAt(id, boss(t)) + ' is told. End your turn.';
@@ -890,7 +897,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       for (const p of projects()) {
         mail.recover(p.id);
         const r = rules(p.id);
-        if (r.mode !== 'manual' && !r.hold && store.tasks(p.id).some(t => ['dependency', 'ready', 'review'].includes(t.state) || active(t.state))) {
+        if (r.mode !== 'manual' && !r.hold && (unproposed(p.id) || store.tasks(p.id).some(t => ['dependency', 'ready', 'review'].includes(t.state) || active(t.state)))) {
           store.setRules(p.id, { hold: 'paused', reason: 'BuildSpace was restarted' });
           store.log(p.id, 'paused', { who: 'app', detail: 'restarted' });
         }

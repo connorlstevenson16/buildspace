@@ -55,6 +55,8 @@ export function crewStore(db) {
     setTask: (id, patch) => set('crew_tasks', id, { ...patch, updated: Date.now() }),
     dropTask: id => exec("DELETE FROM crew_tasks WHERE id=? AND state='proposed'", id),
     task: id => task(one('SELECT * FROM crew_tasks WHERE id=?', id)),
+    // What a copy was last used for, also after its objective ended.
+    lastTask: (project, workspace) => task(one('SELECT * FROM crew_tasks WHERE project=? AND workspace=? ORDER BY id DESC LIMIT 1', project, workspace)),
     // The open objective's tasks and everything unfinished outside one.
     tasks: project => all(`SELECT * FROM crew_tasks WHERE project=? AND (goal=(SELECT id FROM crew_goals WHERE project=? AND finished IS NULL)
       OR (goal IS NULL AND (finished IS NULL OR finished>?))) ORDER BY id`, project, project, Date.now() - 86_400_000).map(task),

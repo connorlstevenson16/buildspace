@@ -500,6 +500,20 @@ test('after a restart nothing runs by itself, nothing runs twice, and unread new
   assert.deepEqual([y.s.copies.length, y.task('B').state], [0, 'completed']);
 });
 
+test('a plan that was only half written is picked up again after a restart', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'plan', { name: 'Build it' });
+  await x.ask(m, 'task', { name: 'A', with: 'codex', task: 'Do A' });
+  x.see({ name: 'Orchestrator', key: 'codex-0000aaaa-1111' }); x.s.running.set(m.term, 'codex-0000aaaa-1111'); x.see();
+  x.crew.shutdown(); x.crew.closed(m.term);
+  const y = setup(t, { db: x.db, first: false });
+  assert.deepEqual([y.view().hold, y.view().reason], ['paused', 'BuildSpace was restarted']);
+  await y.crew.user.resume(y.project.id); await y.settle();
+  const told = await y.ask(y.find('Orchestrator'), 'updates');
+  assert.match(told, /Your plan was never started[^]*A[^]*buildspace go/);
+  assert.equal(y.task('A').state, 'proposed'); // the orchestrator decides when it's complete
+});
+
 test('an interrupted copy or a pending approval is still there after a restart', async t => {
   const x = setup(t, { mode: 'approval' }), m = x.lead();
   await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
@@ -732,6 +746,46 @@ test('an agent that never starts is reported, once', async t => {
   for (let i = 0; i < 10; i++) await x.later(60_000);
   assert.deepEqual(x.s.alerts.slice(before).filter(a => /hasn’t started/.test(a)), ['A hasn’t started']);
   assert.match(x.task('A').detail, /Look at its terminal/);
+});
+
+test('stopping names agents that are only starting, and they learn there is nothing to do', async t => {
+  const x = setup(t), m = x.lead(); await x.plan(m, ['A']);
+  assert.deepEqual(x.crew.user.stop(x.project.id), { working: ['A'] });
+  const told = await x.ask(x.find('A'), 'brief');
+  assert.match(told, /# No open task\n“A” is cancelled by the user\. Don’t start it/);
+  assert.doesNotMatch(told, /# Your (last )?task/);
+});
+
+test('a question stays open until someone answers it', async t => {
+  const x = setup(t), m = x.lead(); await x.plan(m, ['A'], ['B']); const a = x.find('A');
+  await x.ask(a, 'hook'); await x.ask(a, 'ask', { name: 'CSV or JSON?' });
+  await x.later(0); // its session can't be seen yet, and then it shows as finishing its turn
+  x.see({ name: 'A', appState: 'working' });
+  assert.equal(x.task('A').state, 'clarification');
+  await x.ask(a, 'hook-end'); x.see({ name: 'A' }); x.see({ name: 'A', appState: 'working' });
+  assert.equal(x.task('A').state, 'clarification');
+  await x.ask(a, 'hook'); x.see({ name: 'A', appState: 'working' }); // the user wrote to it
+  assert.equal(x.task('A').state, 'working');
+  assert.match(await x.ask(m, 'answer', { name: 'A', task: 'CSV' }), /gets your answer/); // a late answer still arrives
+  assert.match(await x.ask(a, 'updates'), /> CSV/);
+  // Without hooks, only a session that was really seen at rest counts.
+  await x.ask(x.find('B'), 'ask', { name: 'Which?' }); await x.later(0); x.see({ name: 'B', appState: 'working' });
+  assert.equal(x.task('B').state, 'clarification');
+});
+
+test('a conversation that can’t be opened again is noticed, and the work starts from its copy', async t => {
+  const x = setup(t), m = x.lead(); await x.plan(m, ['A']); x.see({ name: 'Orchestrator' });
+  x.store.setSession(x.find('A').id, 'codex-0123abcd-aaaa-4000-8000-000000000001');
+  x.crew.closed(x.find('A').term);
+  await x.ask(m, 'retry', { name: 'A' }); await x.settle();
+  const args = () => x.s.terms.get(x.find('A').term).spec.args.join(' ');
+  assert.match(args(), /resume.*0123abcd-aaaa/);
+  for (let i = 0; i < 5; i++) await x.later(10_000);
+  assert.deepEqual([x.task('A').state, x.task('A').detail, x.find('A').ended], ['blocked', 'Its conversation could not be opened again', true]);
+  assert.match(await x.ask(m, 'updates'), /A is gone/);
+  await x.ask(m, 'retry', { name: 'A' }); await x.settle();
+  assert.doesNotMatch(args(), /resume/);
+  assert.match(await x.ask(x.find('A'), 'brief'), /may have started this before/);
 });
 
 test('closing the app stops tests that are running', async t => {

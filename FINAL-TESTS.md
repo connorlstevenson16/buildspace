@@ -156,3 +156,26 @@ Checked with stand-ins, and offline with the real Claude Code and Codex programs
 - [ ] A real agent installs packages in a project without a `.gitignore`. The row says so, **Review** offers **Ignore**, and the orchestrator brings it up.
 - [ ] A real project the size the owner works with, for a day. Typing in terminals stays smooth.
 - [ ] The same on a real Mac.
+
+## Phase 7.5 - A team that works by itself (2026-12-22)
+
+Checked offline in the real app on Windows, with the real Claude Code and Codex programs and a stand-in server that plays the AIs. No quota used. This proves that messages, tasks and controls work. It says nothing about how well real AIs plan or build.
+
+- [x] One objective from plan to finish, with Claude Code and with Codex as the orchestrator: agents working side by side, a question answered, work sent back and redone, a third task that waits for both and gets their files.
+- [x] The orchestrator and Codex agents are woken by themselves, without typing in a terminal.
+- [x] An agent opens a real subagent, gets its report and accepts it.
+- [x] Codex asks for permission. The row says it waits for the user, other agents go on, and after "no" nothing was written.
+- [x] Take control, talk to the agent, return it. The orchestrator's request in between is refused.
+- [x] Pause, resume and stop.
+- [x] Close BuildSpace in the middle, reopen, resume. Same conversations, nothing done twice.
+- [x] The project's own branch is untouched in all of these.
+
+With real AIs, each needs the owner's OK because it uses quota:
+
+- [ ] **A** Autonomous: the small app with frontend, backend, database, tests and docs, split between Claude Code and Codex, reviewed and tested.
+- [ ] **B** Approval-based: a smaller objective. Say no once, and check that no stays no, also through `buildspace`.
+- [ ] **C** Watch an agent, take control, give it a different instruction, return it.
+- [ ] **D** Close and reopen BuildSpace in the middle.
+- [ ] **E** Ordinary terminals, files, Git changes and independent agents without an orchestrator.
+- [ ] Antigravity as an agent and as the orchestrator. It can't be woken.
+- [ ] Everything above on a real Mac.

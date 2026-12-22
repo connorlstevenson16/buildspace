@@ -275,3 +275,21 @@ Checked offline with the real programs, a fake key and a stand-in server (SPIKE.
 - An agent with an approved task may edit its own copy without asking. Commands still ask, except `buildspace`. Agents save and test through `buildspace done` and `buildspace check`, so they rarely need any other.
 - BuildSpace never merges into the user's branch. Finished work is brought together in the copy of the last task, or listed in an order to merge.
 - After a restart nothing continues by itself. The user clicks **Resume**.
+
+### Result (2026-12-22)
+
+Steps 7.5.1 to 7.5.9 are built. 7.5.10, the live scenarios, needs the owner's OK and hasn't run.
+
+- **Tests**: 470 of 470 on Windows, up from 399. The AIs in them are stand-ins.
+- **Rehearsals**: whole objectives in the real app with the real Claude Code and Codex programs, talking to a local stand-in server instead of an account. The list is in FINAL-TESTS.md. They prove the plumbing, not how well real AIs plan or code.
+- **Independent review** of the first version: 22 findings, 6 of them serious, among them running a command through a crafted message, accepting work that wasn't tested, and one AI's text passing for the user's decision. All are fixed, each with a test.
+- **Found by rehearsing**: Codex refuses `--add-dir` when continuing a conversation, so agents stayed silent after a restart. A question could close itself. The orchestrator could answer an agent that was waiting for the user's permission. An agent that was just starting when the user pressed Stop was still told to begin. A half-written plan was forgotten after a restart. All fixed.
+- **Database**: version 12 adds `crew_rules`, `crew_goals`, `crew_tasks`, `crew_asks`, `crew_mail`, `crew_control` and `crew_log`. Existing data isn't changed.
+
+### Limits that remain
+
+- Antigravity can't be woken when idle, and hasn't been rehearsed with its real program.
+- A Claude Code agent asks before most commands, so installing packages or starting a server waits for the user. `buildspace check` runs the saved test commands without asking.
+- On Windows, Codex passes `buildspace` text through cmd.exe, so `%NAME%`, inner double quotes and a lone `&` in it can arrive changed.
+- Copies keep work apart. They aren't a security barrier against a program an agent runs.
+- Nothing here has run on a Mac.

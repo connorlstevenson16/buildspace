@@ -219,3 +219,25 @@ Checked offline with the real programs and a stand-in server that always answers
 - **Antigravity**: its wording for a limit has not been seen. BuildSpace goes by words such as "quota" in the error.
 - Samples: `spike/fixtures/transcript-usage-limit.jsonl`, `spike/fixtures/codex-rollout-usage-limit.jsonl`.
 - Ending the BuildSpace process also ends the terminals and the AIs in them. Nothing is left running.
+
+## Waking an idle session • Windows, 2026-12-22
+
+Checked offline with the real programs, a fake key and a stand-in server. No login, no quota. Claude Code 2.1.355, codex-cli 0.179.0, agy 1.6.1.
+
+- **Claude Code**: a `Stop` or `SessionStart` hook with `asyncRewake: true` keeps running after the turn. When it ends with exit code 2, Claude Code starts a turn with what the hook printed. The screen says "Stop hook feedback", and the AI is told it isn't user input. One waiting hook per session. It ends with the session.
+- **Codex**: `codex queue --thread <id> --message "…"` adds a message to an open session, and Codex runs it when the session is free. It shows as a message in the chat, so the sentence says it is from BuildSpace. `UserPromptSubmit` hooks run for it too, so the news arrives with it.
+- **Codex** hooks used: `UserPromptSubmit`, `Stop` (can keep the turn going) and `PermissionRequest` (only reports; it never answers). Trust is asked once per hook text.
+- **Codex** `resume` with `--add-dir` ends with "Cannot confirm --add-dir in the current workspace before resuming". `-c sandbox_workspace_write.writable_roots=['…']` works.
+- **Codex** with any `-c` option runs inside its own terminal instead of the shared background server, and says so under "1 warning" (F2). So its hooks see that terminal's environment, and closing the terminal ends its work. `codex queue` still reaches it. `codex --help` calls `-c` deprecated: check it again with each new version.
+- **Antigravity**: no documented way to wake an idle session.
+
+### What an agent may do without asking
+
+- **Claude Code**, manual mode: `Edit(./**)` allows new files and edits in the working folder and below. `Edit(*)` means every folder in some versions and prints a warning. `Write(…)` rules aren't used, only `Edit(…)`. `permissions.blockWritesOutsideWorkingDirectories: true` denies writes outside and to `.claude/settings.json`. A redirect to a file outside, `$(…)` and `&&` with other commands still ask.
+- **Windows PowerShell 5.1** starts `buildspace.cmd` through cmd.exe, so text such as `x&whoami` in an argument could run as a command. Through Git Bash and the `buildspace` script it doesn't. That's why only Bash is allowed without asking.
+- **Codex**: a command that needs more than its sandbox shows its own question. Its `PermissionRequest` hook tells BuildSpace, and the answer is given in the terminal.
+
+### Not known
+
+- Whether `asyncRewake` and `codex queue` turns count differently for a subscription. They are ordinary turns of the user's own signed-in session.
+- Codex Plus and Pro may use credits the user already bought once the plan's limit is reached. No documented setting turns that off.
