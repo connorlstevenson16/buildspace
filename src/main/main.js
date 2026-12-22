@@ -3,7 +3,7 @@ import { createCrew } from './crew.js';
 import { changesIn, createCopyWatch } from './clash.js';
 import { createLinks } from './link.js';
 import { createLocks } from './locks.js';
-import { createWorkspace, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace, workspaceTip } from './workspaces.js';
+import { bulkIn, createWorkspace, ignoreBulk, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace, workspaceTip } from './workspaces.js';
 import { mendWorkspace, repairWorkspace } from './mend.js';
 import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
@@ -331,7 +331,7 @@ function registerIpc() {
   function sendCopies(id, found) {
     const copies = (projectById(id)?.workspaces ?? []).map((w) => {
       const c = found?.copies[w.id];
-      return [w.id, { files: c?.files.length ?? null, clashes: c?.clashes ?? [], tool: crew.whoIn(id, w.id), missing: !w.step && !workspacePresent(projectById(id), w) }];
+      return [w.id, { files: c?.files.length ?? null, aside: c?.aside ?? [], clashes: c?.clashes ?? [], tool: crew.whoIn(id, w.id), missing: !w.step && !workspacePresent(projectById(id), w) }];
     });
     send('copies:changed', { projectId: id, base: found?.base ?? null, copies: Object.fromEntries(copies) });
   }
@@ -494,12 +494,17 @@ function registerIpc() {
     if (!w) throw new Error('This workspace is no longer listed.');
     return w;
   }
-  workspaceHandler('workspace:review', async (p, id) => {
+  workspaceHandler('workspace:review', async (p, id, options) => {
     let w = owned(p, id);
     const wrong = await mendWorkspace(db, p, w, copyBusy(p, w));
     if (wrong) return { wrong: { ...wrong, base: w.base, root: w.root, branchName: w.branch } };
     w = owned(projectById(p.id), id);
     if (w.team && workspacePresent(p, w)) await teams.work.settle(p.id, w);
+    // Thousands of new files are most likely packages. Ask before reading them all.
+    if (options?.everything !== true) {
+      const bulk = await bulkIn(p, w);
+      if (bulk.folders.length) return { bulk };
+    }
     const report = await reviewWorkspace(p, w);
     // Results belong to one exact commit, so later edits make them out of date.
     const tests = w.team ? db.orchestration(p.id).checkFor(report.tip) : null;
@@ -530,6 +535,13 @@ function registerIpc() {
     crew.closed(agent.term);
     for (let i = 0; i < 40 && workspaceBusy(p, w, terminals.list(), await adapter.list(), unsavedFiles); i++) await new Promise((r) => setTimeout(r, 300));
   }
+  workspaceHandler('workspace:ignore', async (p, id) => {
+    const w = owned(p, id), agent = crew.memberIn(p.id, w.id);
+    if (agent && !crew.quiet(agent)) throw new Error(agent.name + ' is still working in this copy. Try again when it’s done.');
+    await ignoreBulk(p, w);
+    copyWatch.fresh(p.id).catch(() => {});
+    return {};
+  });
   workspaceHandler('workspace:repair', async (p, id, options) => {
     const w = owned(p, id);
     await repairWorkspace(db, p, w, { action: String(options?.action), typed: options?.typed }, copyBusy(p, w));

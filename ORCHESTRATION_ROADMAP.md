@@ -86,7 +86,18 @@ A merge, a discard and a new copy were cut off before every Git command, and in 
 - Found and fixed: replies from Claude Code sessions in terminals never reached the orchestrator, because Claude Code never calls them done. Earlier tests used filled-in data and missed it.
 - An AI that ran out of quota or stopped with an error is shown as that, with its reason, and the orchestrator is told. An AI that closed or crashed inside its terminal gets **Continue**.
 
-Next: bigger projects, then what the owner finds in daily use. Open questions: handing an agent's copy to a different AI when one runs out of quota, and Mac checks. Files now saves by itself, so a crash loses about the last second of typing at most.
+### Part 2, bigger projects • 2026-12-21
+
+Measured on one PC with a throwaway project of 10,000 files, up to 8 agents' copies with overlapping changes, and 95 made-up sessions in 12 projects.
+
+- The clash check ran about 130 Git commands one after another and repeated them all every time. Now a few run at once and answers about fixed commits are kept. With 6 copies: from 8.0 s to 3.8 s the first time and 1.8 s when nothing changed.
+- 19,000 new files that Git isn't told to ignore made every check take 27 s, close to the limit where the copy was silently skipped. They are left out now (3.8 s), shown on the row, told to the orchestrator, and **Review** asks about them first.
+- Found and fixed: once an agent committed a file of more than about 32 MB, **Review** failed, so its copy could be neither merged nor discarded.
+- Sessions without a conversation file made the background process search every Claude folder every two seconds. With 95 of them that took about 30% of a core, now 3 to 5%.
+- Fine as they were: the galaxy and sidebar (60 frames a second with 40 agents), Files with 19,000 changed files, and reading long conversations (8 working agents, 20 MB each, under 10 ms at a time).
+- Not changed: reviewing thousands of new files in full still takes about half a minute, and merging them longer. Not measured: projects far over 10,000 files, a slow disk, a Mac.
+
+Next: what the owner finds in daily use. Open questions: handing an agent's copy to a different AI when one runs out of quota, and Mac checks. Files now saves by itself, so a crash loses about the last second of typing at most.
 
 ## Phase 8 • Bounded continuous improvement
 
@@ -206,6 +217,6 @@ After trying the terminals, the owner asked for every agent to branch off by def
 
 `src/main/clash.js` compares the copies when someone finishes a turn, a copy comes or goes, every minute during work and every three minutes otherwise. `buildspace changes` gives the orchestrator the overview, and each agent's actual changes. SQLite version 10 lets an agent exist without an orchestrator. The Workspaces list is gone: each agent's row has its state and **Review**.
 
-Limits. A clean test-merge says nothing about whether the code works together. That depends on the orchestrator reading the changes, or on an agent testing them together. Not yet tried with real AIs or on a large project.
+Limits. A clean test-merge says nothing about whether the code works together. That depends on the orchestrator reading the changes, or on an agent testing them together. Not yet tried with real AIs or on a large project. (Large projects: see Phase 7, part 2.)
 
 A closed orchestrator now stays in the list and, dimmed, in the centre of the galaxy, with one click to continue. Before, it vanished after a restart and the owner thought it was gone.

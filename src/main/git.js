@@ -1,7 +1,7 @@
 // Git operations for project setup and for finishing agent worktrees.
 // Every call is `git` with an argument list (no shell), and nothing destructive happens
 // unless the caller asked for it after you confirmed in the app.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promises as fs, existsSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -32,6 +32,24 @@ export async function gitOk(cwd, args, what, options) {
   const r = await git(cwd, args, options);
   if (r.code !== 0) throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
   return r.stdout;
+}
+
+// For output that can be larger than fits in memory comfortably. `each` gets the pieces as they come
+// and can return false to stop there.
+export function gitStream(cwd, args, what, each, { timeout = 600_000, env = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + NO_HOOKS, ...args],
+      { cwd, windowsHide: true, timeout, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: '0' } });
+    let enough = false, err = '';
+    child.stdout.on('data', (piece) => {
+      if (enough || each(piece) !== false) return;
+      enough = true;
+      child.kill();
+    });
+    child.stderr.on('data', (piece) => { err = (err + piece).slice(-2000); });
+    child.on('error', reject);
+    child.on('close', (code) => (enough || code === 0 ? resolve() : reject(new Error(`${what} failed: ${err.trim().split('\n').slice(-3).join(' ') || 'it took too long'}`))));
+  });
 }
 
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();

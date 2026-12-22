@@ -134,6 +134,8 @@ Git combines changes to different parts of a file by itself. For the rest:
 3. The other agent's row now shows **Solve**. It puts a request in that agent's terminal: bring your branch into its copy, solve the clash there, run the tests. You press Enter to send it.
 4. Review it again and merge.
 
+If an agent installs packages in a project that has no `.gitignore` for them, its row says how many files aren't ignored. **Review** then offers to ignore the packages first, so they don't end up in your project.
+
 Changes can fit together line by line and still break each other, such as when one agent renames something another still uses. Watching for that is the orchestrator's job. It can read every agent's changes and suggest an agent to test them together. It can still miss things, so try your project before you ship it.
 
 ## Finding a session

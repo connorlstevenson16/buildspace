@@ -1,5 +1,7 @@
 import { showModal } from './modal.js';
 
+const SHOWN = 300; // files in a list; a longer one says how many are left out
+
 // Reviewing one copy of the project: what changed, then merge or discard.
 export function createWorkspaceView({ h, askToSolve }) {
   const api = window.buddy;
@@ -49,16 +51,36 @@ export function createWorkspaceView({ h, askToSolve }) {
       actions: [{ label: 'Keep for now', initialFocus: true }, ...say.actions.filter(Boolean)] });
   }
 
-  async function review(p, w, button) {
+  // Thousands of new files: say so before reading them, and before they end up in the project.
+  async function askAboutBulk(p, w, button, { total, folders, ignore }) {
+    const names = ignore.join(', ');
+    const choice = await showModal({
+      icon: '!', color: '#ffb86b', title: '“' + w.name + '” has ' + total.toLocaleString() + ' new files',
+      body: [
+        'Git isn’t told to ignore these, so merging would add every one of them to ' + p.name + ':',
+        h('ul', { class: 'files' }, folders.map(f => h('li', {}, (f.path || 'Other folders') + ' · ' + f.count.toLocaleString() + ' files'))),
+        names ? 'Installed packages don’t belong in a project, because anyone can install them again. Ignoring adds ' + names + ' to this copy’s .gitignore file.' :
+          'If they don’t belong in the project, ask its agent to add them to .gitignore. Then review it again.',
+        'Reviewing everything can take a minute.',
+      ],
+      actions: [{ label: 'Keep for now', initialFocus: true }, { label: 'Review everything', value: 'all' },
+        ignore.length > 0 && { label: 'Ignore ' + (ignore.length === 1 ? names : 'these packages'), kind: 'primary-sm', busyLabel: 'Ignoring…', run: () => api.ignoreInWorkspace(p.id, w.id) }].filter(Boolean),
+    });
+    if (choice === 'all') return review(p, w, button, { everything: true });
+    if (choice?.ok) return review(p, w, button);
+  }
+
+  async function review(p, w, button, options) {
     button.disabled = true;
     const original = button.textContent;
     button.textContent = 'Reading…';
-    const report = await api.reviewWorkspace(p.id, w.id);
+    const report = await api.reviewWorkspace(p.id, w.id, options);
     button.disabled = false;
     button.textContent = original;
     if (!document.getElementById('modal').hidden) return;
     if (!report.ok) return note('Could not review “' + w.name + '”', report.error);
     if (report.wrong) return mend(p, w, report.wrong);
+    if (report.bulk) return askAboutBulk(p, w, button, report.bulk);
     const { files, preview, blocked, ignored, uncommitted, tests, clash, alsoIn, agent, closes, base } = report;
     const busy = closes ? null : agent && !agent.quiet ? agent.name + ' is still working or waiting for an answer. Review again when it’s done.' : report.busy;
     const tested = tests && (tests.stale ? 'Edited since it was last tested.' :
@@ -81,11 +103,11 @@ export function createWorkspaceView({ h, askToSolve }) {
         clash && h('p', { class: 'clash-note' }, 'This clashes with ' + base + ' in ' + list(clash) + '. ' + base + ' is unchanged. ' +
           (agent ? agent.name + ' can bring ' + base + ' into its copy and solve it there. Then review it again.' : 'Open its agent from the sidebar and ask it to bring in ' + base + ' and solve it. Then review it again.')),
         alsoIn.map(o => h('p', {}, (o.name ?? 'Another copy') + ' changed the same lines in ' + list(o.files) + '. Whichever is merged second has to solve that.')),
-        files.length ? files.length + (files.length === 1 ? ' changed file' : ' changed files') : 'Nothing changed in this copy.',
+        files.length ? files.length.toLocaleString() + (files.length === 1 ? ' changed file' : ' changed files') : 'Nothing changed in this copy.',
         w.team && files.length && (tested || 'Not tested.'),
         tests?.output && h('details', {}, h('summary', {}, 'Test output'), h('pre', { class: 'workspace-diff' }, tests.output)),
-        files.length && h('ul', { class: 'files' }, files.map(f =>
-          h('li', {}, h('span', { class: 'tag' }, f.kind), f.path))),
+        files.length && h('ul', { class: 'files' }, files.slice(0, SHOWN).map(f =>
+          h('li', {}, h('span', { class: 'tag' }, f.kind), f.path)), files.length > SHOWN && h('li', {}, 'and ' + (files.length - SHOWN).toLocaleString() + ' more')),
         preview && h('pre', { class: 'workspace-diff' }, preview.split('\n').map(line =>
           h('span', { class: line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : '' }, line + '\n'))),
         preview.length >= 64000 && 'Preview shortened. Check the full changes in Files before merging.',

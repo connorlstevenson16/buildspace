@@ -830,10 +830,13 @@ function copyLine(p, id) {
     e.stopPropagation();
     fn(e.currentTarget);
   };
+  const bulk = c?.aside ?? [], more = bulk.reduce((n, a) => n + a.count, 0).toLocaleString();
   return h('span', { class: 'copy-line' + (clash || broken ? ' clash' : '') },
-    h('span', { class: 'copy-text', title: clash ? 'The same lines were changed in ' + clash.files.join(', ') : w.branch + ' · ' + w.root },
+    h('span', { class: 'copy-text', title: clash ? 'The same lines were changed in ' + clash.files.join(', ')
+      : bulk.length ? 'New files that Git isn’t told to ignore: ' + bulk.map((a) => (a.path || 'other folders') + ' (' + a.count.toLocaleString() + ')').join(', ') : w.branch + ' · ' + w.root },
       broken ? broken
         : clash ? 'Clashes with ' + other
+        : bulk.length ? (c.files ? c.files + (c.files === 1 ? ' file, ' : ' files, ') : '') + more + ' more not ignored'
         : c?.files ? 'Own branch · ' + c.files + (c.files === 1 ? ' file' : ' files') : c?.files === 0 ? 'Own branch · no changes' : 'Own branch'),
     clash?.with === null && crewOf(p.id).some((m) => m.workspace === id) &&
       h('button', { class: 'copy-btn', title: 'Puts a request in its terminal for you to send', onclick: stop(() => askToSolve(p.id, id)) }, 'Solve'),

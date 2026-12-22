@@ -14,6 +14,7 @@ const $ = (id) => document.getElementById(id);
 const POLL_MS = 2500; // open file changed on disk?
 const SLOW_POLL_MS = 5000; // file list, changed files, agent list
 const MAX_TABS = 12;
+const MAX_CHANGED = 300; // rows under Changed; the files themselves are all in the list below it
 const KIND_LETTER = { changed: 'M', added: 'A', new: 'U', deleted: 'D', renamed: 'R', copied: 'C' };
 const KIND_LABEL = { changed: 'Changed', added: 'Added', new: 'New file', deleted: 'Deleted', renamed: 'Renamed', copied: 'Copied' };
 
@@ -654,12 +655,13 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
         h('span', { class: 'ft-caret' }, changesOpen ? '▾' : '▸'),
         viewingAgent ? `Changed in this copy (${changedList.length})` : `Changed (${changedList.length})`));
       if (changesOpen) {
-        for (const [p, kind] of changedList) {
+        for (const [p, kind] of changedList.slice(0, MAX_CHANGED)) {
           const deleted = kind === 'deleted';
           rows.push(row({ depth: 1, label: p, rel: p, kind, dimmed: deleted,
             title: deleted ? `${p} (deleted)` : p,
             onclick: deleted ? undefined : () => openFile(p) }));
         }
+        if (changedList.length > MAX_CHANGED) rows.push(h('div', { class: 'ft-note' }, `And ${(changedList.length - MAX_CHANGED).toLocaleString()} more. They’re marked in the list below.`));
       }
       rows.push(h('div', { class: 'ft-section static' }, 'All files'));
     }

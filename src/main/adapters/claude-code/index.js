@@ -66,11 +66,13 @@ export function taskArg(task) {
   return (t.startsWith('-') ? ` ${t}` : t).slice(0, MAX_TASK_CHARS);
 }
 
+const SEARCH_AGAIN_MS = 20_000;
 const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024; // read only the tail of very long transcripts
 
-export function createClaudeCodeAdapter({ claudeHome = path.join(os.homedir(), '.claude'), platform = process.platform } = {}) {
+export function createClaudeCodeAdapter({ claudeHome = path.join(os.homedir(), '.claude'), platform = process.platform, now = Date.now } = {}) {
   let exePromise = null;
   const transcriptPaths = new Map(); // session key -> path
+  const searched = new Map(); // session key -> when looking in every folder last found nothing
   const transcriptCache = new Map(); // path -> { mtimeMs, size, parsed }
 
   function resolveExe() {
@@ -92,6 +94,17 @@ export function createClaudeCodeAdapter({ claudeHome = path.join(os.homedir(), '
   async function findTranscript(session) {
     if (transcriptPaths.has(session.key)) return transcriptPaths.get(session.key);
     const projectsDir = path.join(claudeHome, 'projects');
+    const found = (p) => {
+      transcriptPaths.set(session.key, p);
+      searched.delete(session.key);
+      return p;
+    };
+    // Claude Code names the folder after the one it runs in. There is no file until the first message,
+    // so the slow way, looking in every folder, is for sessions that moved and only now and then.
+    const usual = path.join(projectsDir, String(session.cwd ?? '').replace(/[^a-zA-Z0-9]/g, '-'), `${session.key}.jsonl`);
+    if (session.cwd && (await exists(usual))) return found(usual);
+    if (now() - searched.get(session.key) < SEARCH_AGAIN_MS) return null;
+    searched.set(session.key, now());
     let dirs = [];
     try {
       dirs = await fs.readdir(projectsDir);
@@ -100,10 +113,7 @@ export function createClaudeCodeAdapter({ claudeHome = path.join(os.homedir(), '
     }
     for (const d of dirs) {
       const p = path.join(projectsDir, d, `${session.key}.jsonl`);
-      if (await exists(p)) {
-        transcriptPaths.set(session.key, p);
-        return p;
-      }
+      if (await exists(p)) return found(p);
     }
     return null;
   }

@@ -3,7 +3,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, lstatSync, statSync, readFileSync, createReadStream } from 'node:fs';
 import path from 'node:path';
-import { git, gitOk, looksSecret, reviewTree, commitReviewed } from './git.js';
+import { StringDecoder } from 'node:string_decoder';
+import { addToGitignore, git, gitOk, gitStream, looksSecret, reviewTree, commitReviewed, untrackedFiles } from './git.js';
+import { ignoreLines, setAside } from './bulk.js';
 import { readFile } from './files.js';
 import { otherAgentIn } from './finish.js';
 import { workspaceFor } from './state.js';
@@ -121,6 +123,20 @@ export async function workspaceChanges(project, w) {
   return { files: [...files.values()], uncommitted };
 }
 
+// Folders full of new files that Git isn't told to ignore. Merging would add all of them.
+export async function bulkIn(project, w) {
+  await verifyWorkspace(project, w);
+  const files = await untrackedFiles(w.root), { aside } = setAside(files);
+  return { total: files.length, folders: aside, ignore: ignoreLines(aside) };
+}
+export async function ignoreBulk(project, w) {
+  const { ignore } = await bulkIn(project, w);
+  if (!ignore.length) throw new Error('There is nothing to ignore anymore. Review it again.');
+  const file = await fs.lstat(path.join(w.root, '.gitignore')).catch(() => null);
+  if (file && !file.isFile()) throw new Error('This copy’s .gitignore isn’t an ordinary file, so BuildSpace won’t change it.');
+  return addToGitignore(w.root, ignore);
+}
+
 export async function reviewWorkspace(project, w) {
   if (w.step) throw new Error('This copy isn’t whole. Review it from the sidebar first.');
   await verifyWorkspace(project, w);
@@ -132,9 +148,15 @@ export async function reviewWorkspace(project, w) {
   const fork = (await run(w.root, ['merge-base', 'refs/heads/' + w.base, 'HEAD'])).trim();
   const hash = createHash('sha256').update(JSON.stringify([base, baseHash, tip, files, ignored]));
   const sensitive = files.some(f => looksSecret(f.path));
-  const patch = await run(w.root, [...diffArgs, '--full-index', fork, '--']);
-  hash.update(patch).update(await run(w.root, [...diffArgs, '--full-index', '--cached', 'HEAD', '--']));
-  let preview = sensitive ? '' : patch.slice(0, 64000);
+  // Every byte counts for the version, but only the start is shown: an agent may have committed a huge file.
+  let preview = '';
+  const start = new StringDecoder('utf8');
+  await gitStream(w.root, [...diffArgs, '--full-index', fork, '--'], 'Reading the changes', piece => {
+    hash.update(piece);
+    if (!sensitive && preview.length < 64000) preview += start.write(piece);
+  });
+  preview = preview.slice(0, 64000);
+  await gitStream(w.root, [...diffArgs, '--full-index', '--cached', 'HEAD', '--'], 'Reading the changes', piece => { hash.update(piece); });
   for (const f of uncommitted.filter(f => f.kind === 'new')) {
     const file = path.join(w.root, f.path);
     const stat = await fs.lstat(file);

@@ -149,3 +149,10 @@ Checked with stand-ins, and offline with the real Claude Code and Codex programs
 - [ ] Quit an AI inside its terminal. After about 10 seconds the row offers **Continue**, and it returns to the same conversation.
 - [ ] Turn the PC off while agents work. Everything is listed afterwards and nothing is lost.
 - [ ] The same on a real Mac.
+
+### Bigger projects (2026-12-21)
+
+- [x] 10,000 files, 8 copies and 95 made-up sessions on Windows. Numbers are in ORCHESTRATION_ROADMAP.md, Phase 7.
+- [ ] A real agent installs packages in a project without a `.gitignore`. The row says so, **Review** offers **Ignore**, and the orchestrator brings it up.
+- [ ] A real project the size the owner works with, for a day. Typing in terminals stays smooth.
+- [ ] The same on a real Mac.

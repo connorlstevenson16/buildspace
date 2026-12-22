@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changesIn, createCopyWatch, survey } from '../src/main/clash.js';
+import { changesIn, createCopyWatch, limiter, survey } from '../src/main/clash.js';
 import { createWorkspace, finishWorkspace, reviewWorkspace } from '../src/main/workspaces.js';
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -59,6 +59,30 @@ describe('comparing copies', { concurrency: 3 }, () => {
     assert.deepEqual([(await now()).clashes, (await now()).behind], [[], false]);
   });
 
+  test('a second look only compares what is new, and says the same as a first one', async t => {
+    const { cwd, project, copy, put, text } = setup(t);
+    const [a, b, c] = [await copy('a'), await copy('b'), await copy('c')];
+    for (const w of [a, b, c]) put(w.root, 'lineup.js', text(5, 'from ' + w.name));
+    let kept = [];
+    const known = new class extends Map { set(k, v) { kept.push(k); return super.set(k, v); } }();
+    const first = await survey(project, known);
+    assert.deepEqual(first.copies[b.id].clashes.map(x => x.with), [a.id, c.id]);
+    assert.equal(new Set(kept).size, kept.length); // nothing asked twice
+    kept = [];
+    assert.deepEqual(await survey(project, known), first);
+    assert.deepEqual(kept, []);
+    put(c.root, 'lineup.js', text(15, 'moved')); // the same file is still changed, but not the same line
+    const next = await survey(project, known);
+    assert.deepEqual(next, await survey(project));
+    assert.deepEqual(next.copies[c.id].clashes, []);
+    assert.equal(kept.filter(k => k.startsWith('merge')).length, 2); // c with a, c with b
+    put(cwd, 'lineup.js', text(15, 'mine')); // and an edit in the project folder itself
+    assert.deepEqual((await survey(project, known)).copies[c.id].clashes, [{ with: null, files: ['lineup.js'] }]);
+    const size = known.size;
+    for (let i = 0; i < 3; i++) { put(c.root, 'lineup.js', text(15, 'again ' + i)); await survey(project, known); }
+    assert.ok(known.size <= size, 'old answers are let go');
+  });
+
   test('unsaved edits in the project folder count, and deleting what another changed is a clash', async t => {
     const { cwd, project, copy, put, text } = setup(t);
     const a = await copy('a');
@@ -90,6 +114,15 @@ describe('comparing copies', { concurrency: 3 }, () => {
     put(a.root, 'lineup.js', text(0));
     assert.equal((await changesIn(project, a)).patch, '');
   });
+});
+
+test('only a few comparisons run at once, and one that fails lets the next in', async () => {
+  const turn = limiter(2);
+  let now = 0, most = 0;
+  const job = i => turn(async () => { most = Math.max(most, ++now); await new Promise(r => setTimeout(r, 5)); now--; if (i % 3 === 0) throw new Error('no'); return i; });
+  const all = await Promise.allSettled(Array.from({ length: 9 }, (_, i) => job(i)));
+  assert.equal(most, 2);
+  assert.deepEqual(all.map(r => r.value), [undefined, 1, 2, undefined, 4, 5, undefined, 7, 8]);
 });
 
 test('copies are compared when something happened, not on every look', async () => {
