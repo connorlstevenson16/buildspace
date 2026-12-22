@@ -13,10 +13,14 @@ export function sessionCapabilities(s, workspace = null) {
   const { appState } = deriveState(s);
   return {
     attach,
+    reopen: managed && s.state === 'stopped', // attaching starts it again, so only when asked for
     resume,
     background: claude && s.kind === 'interactive' && s.pid != null,
     reply: attach && !permission && (appState === 'idle' || appState === 'needs-you'),
     stop: attach && s.pid != null,
+    // Taking it off the list. Codex and Antigravity don't say whether they still run somewhere
+    // else, so one that is in the middle of something stays.
+    close: managed || (resume && appState !== 'working'),
     inspectChanges: !workspace && managed && (s.state === 'done' || s.state === 'stopped'),
     review: s.state === 'done',
     detectPermissions: claude || (resume && s.hookEvents === true),

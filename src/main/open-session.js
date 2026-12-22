@@ -4,21 +4,22 @@ export async function openSession(key, { monitor, terminals, adapter, folderExis
   const found = monitor.findSession(key);
   if (!found) return { ok: false, error: 'This session is no longer listed.' };
   const { session, capabilities } = found;
-  const mode = capabilities.resume ? 'resume' : capabilities.attach ? 'attach' : null;
+  const how = (c) => c?.resume ? 'resume' : c?.attach || c?.reopen ? 'attach' : null;
+  const mode = how(capabilities);
   if (!mode) return { ok: false, error: 'Use the original terminal for this session.' };
   const existing = () => mode === 'resume' ? terminals.findByKey(key) : terminals.findBySession(session.shortId);
   let tab = existing();
   if (!tab) {
     const spec = await adapter.attachSpec(session);
     const current = monitor.findSession(key);
-    if (!spec || spec.cwd !== session.cwd || !current?.capabilities[mode] || current.project.id !== found.project.id ||
+    if (!spec || spec.cwd !== session.cwd || how(current?.capabilities) !== mode || current.project.id !== found.project.id ||
         current.session.cwd !== session.cwd || current.session.shortId !== session.shortId ||
         current.session.tool !== session.tool) {
       return { ok: false, error: 'This session changed. Open it again from the sidebar.' };
     }
     tab = existing();
     if (!tab) {
-      if (!folderExists(spec.cwd)) return { ok: false, error: 'The session folder is no longer available.' };
+      if (!folderExists(spec.cwd)) return { ok: false, gone: true, error: 'The folder this chat worked in no longer exists.' };
       const resumeLabel = session.tool === 'antigravity' ? 'agy --resume ' + session.resumeId : 'codex resume ' + session.resumeId;
       const info = mode === 'resume'
         ? { kind: mode, key, label: resumeLabel }

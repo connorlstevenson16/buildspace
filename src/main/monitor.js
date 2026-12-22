@@ -6,7 +6,7 @@ import { workspaceFor, matchProject, deriveState, summarizeCounts, worktreeName 
 // changedFiles(session, project, rememberedWorktree) → Promise<number|null>: how many files a
 // finished agent changed. Only called when an agent becomes done/stopped, then cached until its
 // state changes, so git isn't run on every poll.
-export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2000, onSnapshot, onSessions = null, ignore = null, log = () => {} }) {
+export function createMonitor({ adapter, db, changedFiles = null, chats = null, intervalMs = 2000, onSnapshot, onSessions = null, ignore = null, log = () => {} }) {
   const mem = new Map(); // session key -> per-session memory (last raw state, worktree, file count)
   let lastJson = '';
   let timer = null;
@@ -77,8 +77,11 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         m.filesFor = null;
       }
       m.completion = completion;
-      const { appState, reason: usual } = deriveState(problem ? { ...s, state: 'failed' } : s, { reviewed: db.isReviewed(s.key) });
-      const reason = problem?.text ?? usual;
+      const activeAt = Math.max(s.activeAt || 0, Date.parse(transcript?.lastActivityAt ?? transcript?.lastTextAt) || 0, s.startedAt || 0);
+      const closed = chats?.has(s.key, { running: s.pid != null, activeAt }) === true; // by the user, who doesn't want to see it now
+      const { appState, reason: usual } = closed ? { appState: 'stopped', reason: 'Closed' }
+        : deriveState(problem ? { ...s, state: 'failed' } : s, { reviewed: db.isReviewed(s.key) });
+      const reason = (!closed && problem?.text) || usual;
 
       if (capabilities.helpers) {
         try {
@@ -101,8 +104,9 @@ export function createMonitor({ adapter, db, changedFiles = null, intervalMs = 2
         workspaceId: workspace?.id ?? null,
         worktree: workspace?.name ?? worktreeName(s.cwd) ?? worktreeName(m.worktree),
         startedAt: s.startedAt,
-        activeAt: Math.max(s.activeAt || 0, Date.parse(transcript?.lastActivityAt ?? transcript?.lastTextAt) || 0, s.startedAt || 0),
+        activeAt,
         appState,
+        closed,
         rawState: problem ? 'failed' : s.state,
         completion,
         problem: problem && { ...problem, id: String(s.turnId ?? transcript.lastActivityAt ?? '') }, // it stopped before finishing

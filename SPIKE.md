@@ -257,3 +257,5 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
   - `claude agents --json --all` can list a stopped background chat that goes on in a terminal twice, under one session id.
   - `codex resume <id> … "<text>"` and `agy --resume <id> … --prompt-interactive "<text>"` go on in the same conversation. Two Ctrl+C close both programs when idle.
   - A background chat is refused when the API address is only in the shell's environment. It has to be in the settings' `env`.
+  - `claude attach <id>` on a stopped background chat starts it again with everything it knew. When its program was killed, attaching restarts it too.
+  - A background chat whose worktree was deleted stays in `claude agents --json --all` as `blocked` without a pid. `claude stop` is only for running ones, `claude rm` also takes exited ones off Claude Code's list, and deletes the worktree when it finds that safe.

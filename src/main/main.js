@@ -13,6 +13,7 @@ import { bulkIn, createWorkspace, ignoreBulk, reviewWorkspace, finishWorkspace, 
 import { mendWorkspace, repairWorkspace } from './mend.js';
 import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
+import { createClosedChats, endChat } from './closed-chats.js';
 import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
 import { transitions, sessionStates, describe, shouldAlert, teamWants } from './notify.js';
@@ -101,6 +102,7 @@ const ICON = path.join(here, '..', '..', 'assets', 'icon.png');
 let win = null;
 let monitor = null;
 let db = null;
+let chats = null; // which ones the user closed
 let terminals = null;
 let finisher = null;
 let teams = null;
@@ -886,8 +888,10 @@ function registerIpc() {
       }
       const w = workspaceFor(found.session.cwd, found.project);
       if (w) await verifyWorkspace(found.project, w);
-      return await openSession(key, { monitor: lookup, terminals, adapter,
+      const opened = await openSession(key, { monitor: lookup, terminals, adapter,
         folderExists: dir => !locks.busy(found.project.id) && existsSync(dir) });
+      if (opened.ok) chats.reopen(key);
+      return opened;
     } catch (err) {
       return { ok: false, error: errText(err) };
     }
@@ -943,6 +947,29 @@ function registerIpc() {
       await adapter.stop(found.session);
       terminals.closeForSession(found.session.shortId);
       monitor.poll().catch(() => {});
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
+  });
+
+  // Close a chat for good: end it if it runs in the background, close its view and take it off the
+  // list. The conversation and its folder stay.
+  ipcMain.handle('session:close', async (_e, key) => {
+    key = String(key);
+    const found = monitor.findSession(key);
+    if (!found) return { ok: false, error: 'That chat is no longer listed.' };
+    if (!found.capabilities.close) return { ok: false, error: 'This chat can’t be closed from here. Close it in its own terminal.' };
+    const { session } = found;
+    try {
+      if (!await endChat(session, adapter)) return { ok: false, error: 'It didn’t stop. Try again in a moment.' };
+      if (session.shortId) terminals.closeForSession(session.shortId);
+      const view = terminals.findByKey(key);
+      if (view) terminals.close(view.id);
+      // A program writes its last lines while it closes. Those don't mean that it came back.
+      if (found.capabilities.resume) await new Promise((r) => setTimeout(r, 1500));
+      chats.close(key);
+      await monitor.poll();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: errText(err) };
@@ -1028,6 +1055,7 @@ function cleanStrayShortcutSoon() {
 
 app.whenReady().then(() => {
   db = openDb(path.join(app.getPath('userData'), DB_FILE));
+  chats = createClosedChats(db);
   adapter.bindManaged(db, { data: app.getPath('userData') });
   cleanStrayShortcuts();
   log(`data folder: ${app.getPath('userData')}${app.isPackaged ? ' (installed app)' : ''}`);
@@ -1035,6 +1063,7 @@ app.whenReady().then(() => {
   monitor = createMonitor({
     adapter,
     db,
+    chats,
     log,
     // "+N files" badges: what a finished agent changed (committed + uncommitted), via git.
     changedFiles: async (session, project, remembered) => {

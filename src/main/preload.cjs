@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld('buddy', {
 
   reply: (sessionKey, text) => ipcRenderer.invoke('session:reply', sessionKey, text),
   stop: (sessionKey) => ipcRenderer.invoke('session:stop', sessionKey),
+  closeChat: (sessionKey) => ipcRenderer.invoke('session:close', sessionKey),
   onFocusSession: (cb) => subscribe('focus-session', cb),
   finishInspect: (sessionKey, value) => ipcRenderer.invoke('finish:inspect', sessionKey, value),
   finishMerge: (sessionKey, value) => ipcRenderer.invoke('finish:merge', sessionKey, value),

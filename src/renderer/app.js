@@ -1,7 +1,7 @@
 import { closedLead, crewGalaxy, crewKind, crewOrder, askText, memberLine, modeLabel, taskOf } from '../shared/crew-view.js';
 import { showChats, showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
-import { closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
+import { closeChatLines, closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
 import { providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
 import { createTeamMenu } from './team-menu.js';
 import { createGraph } from './graph.js';
@@ -401,6 +401,9 @@ function hideSheet() {
 async function closeTab(id) {
   const t = tabs.find((x) => x.id === id);
   if (!t) return;
+  const shown = tabSession(t), member = memberOf(t);
+  // A chat in the background goes on without its tab, so say which of the two is meant.
+  if (t.kind === 'session' && !t.ended && shown?.capabilities.close) return closeChat(shown, t);
   if ((t.kind === 'shell' || isResumedTab(t)) && !t.ended) {
     const hosted = inShell[t.id];
     const ok = await showModal({
@@ -425,6 +428,25 @@ async function closeTab(id) {
   }
   removeTab(id);
   await window.buddy.closeTerminal(id);
+  // Codex and Antigravity would stay in the list for hours. A team's agent keeps its own row.
+  if (shown && !shown.shortId && !member && (isResumedTab(t) || shown.tool !== 'claude-code')) await window.buddy.closeChat(shown.key);
+}
+// Close a chat: end it if it still runs, and take it off the list. `tab`: its ✕ was clicked.
+async function closeChat(s, tab = openSessionTab(s)) {
+  const done = await showModal({
+    icon: '✕', color: '#f87171', title: `Close “${s.name}”?`, body: closeChatLines(s),
+    actions: [
+      { label: 'Cancel', kind: 'btn', value: null },
+      tab && s.alive && { label: 'Only close the tab', kind: 'btn', value: 'tab' },
+      { label: 'Close chat', kind: 'danger', busyLabel: 'Closing…', run: () => window.buddy.closeChat(s.key) },
+    ].filter(Boolean),
+  });
+  if (!done) return;
+  if (tab && tabs.some((t) => t.id === tab.id)) {
+    removeTab(tab.id);
+    await window.buddy.closeTerminal(tab.id);
+  }
+  if (done !== 'tab' && selectedKey === s.key) select(null);
 }
 function removeTab(id) {
   termView.close(id);
@@ -475,7 +497,7 @@ function renderTabs() {
         class: 'tt-close',
         title: t.kind === 'trust' ? 'Cancel' : t.kind === 'shell' ? 'Close this terminal (asks first)'
           : t.kind === 'antigravity' ? 'Close this Antigravity view'
-          : t.kind === 'codex' ? 'Close this Codex view' : 'Close this tab (the agent keeps running)',
+          : t.kind === 'codex' ? 'Close this Codex view' : 'Close this chat or only its tab (asks first)',
         'aria-label': `Close tab ${s?.name ?? t.name}`,
         onclick: (e) => {
           e.stopPropagation();
@@ -576,7 +598,11 @@ async function openSessionView(key, history) {
   if (!found) return;
   const res = history ? await window.buddy.resumeHistory(key, history.projectId) : await window.buddy.openTerminal(key);
   if (!res.ok) {
-    showModal({ icon: '!', color: '#fbbf24', title: 'Couldn’t open its terminal', body: res.error, actions: [{ label: 'OK', kind: 'btn' }] });
+    const stuck = res.gone && found.s.capabilities.close;
+    await showModal({
+      icon: '!', color: '#fbbf24', title: 'Couldn’t open its terminal', body: stuck ? [res.error, 'You can take the chat off the list. The conversation is kept in Session history.'] : res.error,
+      actions: [stuck && { label: 'Take it off the list', kind: 'btn', busyLabel: 'Closing…', run: () => window.buddy.closeChat(key) }, { label: 'OK', kind: 'btn', value: null }].filter(Boolean),
+    });
     return;
   }
   if (tabs.some((t) => t.id === res.termId)) {
@@ -670,12 +696,13 @@ function sessionMenu(e, s) {
     item('Show details', current => { hideSheet(); select(current.key); }),
     open?.kind === 'shell' && s.capabilities.background && !memberOf(open) &&
       item('Keep running after I close', current => moveToBackground(open, current.key)),
-    stopMode(s, open || reopens(s)) && item(s.capabilities.stop ? 'Stop…' : 'Stop in terminal…', requestStop),
+    !s.capabilities.stop && stopMode(s, open || reopens(s)) && item('Stop in terminal…', requestStop),
     !s.workspaceId && !memberOf(open ?? {}) && item('Make orchestrator…', current => makeLead(findSession(current.key).p.id, current.key)),
     ...teamItems(open, item),
     item('Rename session', current => { renaming = current.key; render(); }),
     s.capabilities.review && item(s.reviewed ? 'Mark unreviewed' : 'Mark reviewed',
-      current => window.buddy.setReviewed(current.key, !s.reviewed)));
+      current => window.buddy.setReviewed(current.key, !s.reviewed)),
+    open?.kind === 'shell' ? item('Close terminal…', () => closeTab(open.id)) : s.capabilities.close && item('Close chat…', current => closeChat(current)));
   document.body.append(menu);
   menu.addEventListener('toggle', () => { if (!menu.matches(':popover-open')) menu.remove(); });
   menu.showPopover();
@@ -758,7 +785,15 @@ function agentRow(s, host = null) {
           select(s.key);
         },
       }, 'ⓘ'),
-      host && closeShellButton(host, s.name)),
+      host ? closeShellButton(host, s.name) : s.capabilities.close && h('button', {
+        class: 'agent-tool',
+        title: 'Close this chat (asks first)',
+        'aria-label': 'Close ' + s.name,
+        onclick: (e) => {
+          e.stopPropagation();
+          closeChat(s);
+        },
+      }, '✕')),
     h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], (host && memberLine(teamOf(host.projectId), memberOf(host))?.text) || sessionLine(s)].filter(Boolean).join(' · ')),
     host && askLine(host),
     host && whereLine(host));
@@ -1508,9 +1543,9 @@ function visitHistory(row, kind) {
     hideSheet();
     filesView.hide();
     if (kind === 'project') return select(null);
-    if (isTuckedAway(found.s)) showFinished = true;
+    if (isTuckedAway(found.s) && !found.s.closed) showFinished = true;
     select(row.key);
-  } else if (found) openAgent(found.s);
+  } else if (found) return found.s.capabilities.reopen && !openSessionTab(found.s) ? openTerminalFor(row.key) : openAgent(found.s);
   else if (historyTab(row)) {
     activateTab(historyTab(row).id);
     showSheet();
@@ -1520,7 +1555,7 @@ $('nav-history').addEventListener('click', async () => {
   const choice = await showHistory(h, snapshot.projects, row => {
     const s = findSession(row.key)?.s;
     if (historyTab(row)) return 'Go to terminal';
-    if (s && reopens(s)) return terminalAction(s, false);
+    if (s && (reopens(s) || s.capabilities.reopen)) return terminalAction(s, false);
     return row.resumable ? 'Resume session' : null;
   });
   if (choice) visitHistory(choice.row, choice.kind);
