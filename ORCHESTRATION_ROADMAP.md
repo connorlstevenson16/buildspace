@@ -86,7 +86,7 @@ A merge, a discard and a new copy were cut off before every Git command, and in 
 - Found and fixed: replies from Claude Code sessions in terminals never reached the orchestrator, because Claude Code never calls them done. Earlier tests used filled-in data and missed it.
 - An AI that ran out of quota or stopped with an error is shown as that, with its reason, and the orchestrator is told. An AI that closed or crashed inside its terminal gets **Continue**.
 
-Next: bigger projects, then what the owner finds in daily use. Open questions: handing an agent's copy to a different AI when one runs out of quota, unsaved edits in Files after a crash, and Mac checks.
+Next: bigger projects, then what the owner finds in daily use. Open questions: handing an agent's copy to a different AI when one runs out of quota, and Mac checks. Files now saves by itself, so a crash loses about the last second of typing at most.
 
 ## Phase 8 • Bounded continuous improvement
 

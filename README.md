@@ -10,7 +10,7 @@ Your projects show up as galaxies on one screen, so you can see all of them at a
 
 - **All your projects in one window.** Add a folder and it becomes a project with its own terminals and files. `Ctrl+1` to `Ctrl+9` switch between them.
 - **Terminals inside the app.** `Ctrl+N` opens a PowerShell in the project folder. Open as many as you need, in tabs, and run anything there.
-- **Browse and edit files** (`Ctrl+Shift+E`) in VS Code's editor. `Ctrl+S` saves. It's for quick edits: you get syntax colours but no autocomplete or error checking. If something else changes a file while you're editing it, you're asked before anything is overwritten.
+- **Browse and edit files** (`Ctrl+Shift+E`) in VS Code's editor. Changes save by themselves a second after you stop typing. It's for quick edits: you get syntax colours but no autocomplete or error checking. If something else changes a file while you're editing it, saving waits and you choose which version to keep.
 - **See what's changed.** Files you've changed since your last commit are marked and listed at the top of the file browser.
 - **Git setup for new folders.** If a folder isn't a git repo yet, the app offers to set one up, asking at each step.
 - **Works offline and stays private.** BuildSpace makes no internet connections of its own. Your terminals have normal internet access.

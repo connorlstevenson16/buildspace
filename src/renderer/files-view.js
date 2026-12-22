@@ -1,11 +1,13 @@
 // The Files sheet: a file browser and editor for the open project, using VS Code's own editor
 // (Monaco). "Viewing" switches between the project folder and an agent's own copy (its worktree).
 // Files that changed are marked, and open files refresh when they change on disk.
-// Editing: Ctrl+S saves the open file. Unsaved edits are never dropped without asking: closing a
-// tab, switching copy or project, and closing the app all ask first, and a file that changed on
-// disk while you were editing it is never overwritten or reloaded without your say.
+// Editing: files save by themselves shortly after you stop typing, and when you leave the editor.
+// A file that changed on disk while you were editing it is never overwritten or reloaded without
+// your say: saving waits until you choose. Edits that couldn't be saved are never dropped without
+// asking, whether you close the tab, switch copy or project, or close the app.
 // The main process decides which folder each source is; this file only ever sends relative paths.
 import { showModal } from './modal.js';
+import { createAutosave } from './autosave.js';
 import { keyText } from './shortcuts.js';
 
 const $ = (id) => document.getElementById(id);
@@ -137,6 +139,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
   }
   function hide() {
     if (!open) return;
+    saveAll();
     open = false;
     sheet.classList.remove('open');
     stopPolling();
@@ -234,6 +237,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
 
   async function activate(t) {
     if (active && editor && active.model && editor.getModel() === active.model) active.viewState = editor.saveViewState();
+    if (active && active !== t) autosave(active);
     active = t;
     renderTabs();
     renderTree();
@@ -247,8 +251,10 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
 
   async function load(t) {
     const g = generation;
+    const typed = t.model?.getAlternativeVersionId();
     const res = await api.readFile(projectId, sourceId, t.path);
     if (g !== generation) return;
+    if (t.model && t.model.getAlternativeVersionId() !== typed) return void (t.diskChanged = true); // you typed while it was read: keep that
     if (!res?.ok) {
       t.kind = 'error';
       t.error = res?.error ?? 'Couldn’t read this file.';
@@ -280,6 +286,8 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
           t.dirty = dirty;
           dirtyChanged();
         }
+        if (dirty) timing.touch(t);
+        else timing.cancel(t);
       });
     }
     // What's in the editor now is what's on disk.
@@ -294,6 +302,10 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
 
   // ---------- editing and saving ----------
   const unsavedTabs = () => tabs.filter((t) => t.dirty);
+  // By itself, a save never asks anything and never replaces someone else's change.
+  const autosave = (t) => (t?.dirty && !t.diskChanged ? save(t, { ask: false }) : null);
+  const timing = createAutosave(autosave);
+  const saveAll = () => Promise.all(unsavedTabs().map(autosave));
   function reportUnsaved() {
     api.setUnsavedCount?.(unsavedTabs().length); // so closing the window can ask first
   }
@@ -305,11 +317,17 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
 
   // ask: false = called from inside a confirm card, which can't open a second card for a conflict.
   async function save(t, { force = false, ask = true } = {}) {
-    if (!t?.model || !t.editable || t.saving) return { ok: false, error: 'Not saved.' };
+    while (t?.saving) {
+      await t.saving; // one at a time, then see whether anything is left to save
+      if (!tabs.includes(t)) return { ok: false, error: 'Not saved.' };
+    }
+    if (!t?.model || !t.editable) return { ok: false, error: 'Not saved.' };
     if (!t.dirty && !force) return { ok: true };
+    timing.cancel(t);
     const g = generation;
     const version = t.model.getAlternativeVersionId();
-    t.saving = true;
+    let done;
+    t.saving = new Promise((resolve) => (done = resolve));
     t.saveError = null;
     renderPath();
     let res;
@@ -318,11 +336,13 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     } catch (err) {
       res = { ok: false, error: String(err?.message ?? err) };
     }
-    t.saving = false;
+    t.saving = null;
+    done();
     if (g !== generation) return { ok: false, error: 'Not saved.' };
     if (res?.ok) {
       Object.assign(t, { size: res.size, mtimeMs: res.mtimeMs, savedVersion: version, diskChanged: false, gone: false });
       t.dirty = t.model.getAlternativeVersionId() !== version; // you kept typing while it saved
+      if (t.dirty) timing.touch(t);
       dirtyChanged();
       refreshChanges();
       return { ok: true };
@@ -362,6 +382,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
 
   // Before anything that would drop open files (switching copy or project): true = go ahead.
   async function confirmLeave() {
+    await saveAll();
     const dirty = unsavedTabs();
     if (!dirty.length) return true;
     const names = dirty.map((t) => basename(t.path)).join(', ');
@@ -369,7 +390,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       icon: '✎',
       color: '#fbbf24',
       title: dirty.length === 1 ? 'Save your changes first?' : `Save your changes to ${dirty.length} files first?`,
-      body: `You have unsaved changes in ${names}.`,
+      body: `Your changes in ${names} couldn’t be saved by themselves, usually because something else changed the file too.`,
       actions: [
         { label: 'Cancel', kind: 'btn', value: null },
         { label: 'Discard changes', kind: 'danger', value: 'discard' },
@@ -410,6 +431,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       contextmenu: true,
       links: false, // a link in a file never opens anything
     });
+    editor.onDidBlurEditorText(() => autosave(active));
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save(active));
   }
 
@@ -430,7 +452,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     placeholder.replaceChildren(
       h('div', { class: 'files-ph-card' },
         !t ? [h('b', {}, 'Pick a file on the left to view or edit it.'),
-          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to browse a different working copy.' : keyText('Changed files are marked, and open files update by themselves. Ctrl+S saves your edits.'))]
+          h('span', {}, sources.length > 1 ? 'Switch “Viewing” at the top to browse a different working copy.' : 'Changed files are marked, open files update by themselves, and your edits save as you go.')]
           : t.kind === 'binary' ? [h('b', {}, 'This isn’t a text file.'), h('span', {}, 'Images and other binary files can’t be shown here.')]
           : t.kind === 'too-big' ? [h('b', {}, 'This file is too large to preview.'), h('span', {}, `It’s ${sizeText(t.size)}; the limit is 2 MB.`)]
           : t.kind === 'error' ? [h('b', {}, 'Can’t show this file.'), h('span', {}, t.error)]
@@ -440,12 +462,13 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
 
   // Closing a tab from the UI: one with unsaved edits asks first.
   async function requestClose(t) {
+    await autosave(t);
     if (t.dirty) {
       const choice = await showModal({
         icon: '✎',
         color: '#fbbf24',
         title: `Save your changes to ${basename(t.path)}?`,
-        body: 'This file has unsaved changes.',
+        body: t.saveError ?? 'It wasn’t saved by itself because something else changed the file too.',
         actions: [
           { label: 'Cancel', kind: 'btn', value: null },
           { label: 'Discard changes', kind: 'danger', value: 'discard' },
@@ -461,6 +484,7 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     if (!t) return;
     const i = tabs.indexOf(t);
     if (i < 0) return;
+    timing.cancel(t);
     tabs.splice(i, 1);
     if (editor?.getModel() === t.model) editor.setModel(null);
     t.model?.dispose();
@@ -503,9 +527,10 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     const t = active;
     if (!open || !t || checking || t.kind === 'error') return;
     checking = true;
+    const { mtimeMs, saving } = t;
     try {
       const st = await api.statFile(projectId, sourceId, t.path);
-      if (t !== active) return;
+      if (t !== active || saving || t.saving || t.mtimeMs !== mtimeMs) return; // a save of ours came in between
       if (!st) {
         if (!t.gone) {
           t.gone = true;
@@ -513,9 +538,9 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
           renderPath();
         }
       } else if (t.gone || st.mtimeMs !== t.mtimeMs || st.size !== t.size) {
-        if (t.dirty || t.saving) {
+        if (t.dirty) {
           // You have unsaved edits: keep them, and say the file changed instead of reloading it.
-          if (!t.diskChanged && !t.saving) {
+          if (!t.diskChanged) {
             t.diskChanged = true;
             renderPath();
           }
@@ -697,9 +722,9 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
       out.push(h('span', { class: 'fp-kind' }, 'Changed on disk'),
         h('button', { class: 'fp-btn', title: 'Show the file as it is on disk now. Your unsaved edits are dropped.', onclick: () => reload(t) }, 'Reload'));
     }
-    if (t.saving) out.push(h('span', { class: 'fp-ro' }, 'Saving…'));
+    if (t.saving || (t.dirty && !t.diskChanged && !t.saveError)) out.push(h('span', { class: 'fp-ro' }, 'Saving…'));
     else if (t.dirty) out.push(h('button', { class: 'fp-btn fp-save', title: keyText('Save (Ctrl+S)'), onclick: () => save(t) }, 'Save'));
-    else if (!t.diskChanged) out.push(h('span', { class: 'fp-ro', title: keyText('Type to edit. Ctrl+S saves.') }, 'Saved'));
+    else if (!t.diskChanged) out.push(h('span', { class: 'fp-ro', title: 'Type to edit. Changes save by themselves.' }, 'Saved'));
     out[0].classList.add('fp-first'); // pushes the group to the right
     return out;
   }
@@ -731,6 +756,11 @@ export function createFilesView(api, { onOpen = () => {} } = {}) {
     isOpen: () => open,
     setProject,
     hasUnsaved: () => unsavedTabs().length > 0,
+    // Save what can be saved without asking. → how many files are left with unsaved edits
+    saveAll: async () => {
+      await saveAll();
+      return unsavedTabs().length;
+    },
     confirmLeave, // ask about unsaved edits before leaving the project; true = go ahead
     // Esc inside the editor first closes Monaco's own find box; only then the sheet.
     editorWantsEscape: () => Boolean(editorEl.querySelector('.find-widget.visible')),

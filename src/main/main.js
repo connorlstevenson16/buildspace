@@ -261,7 +261,7 @@ function createWindow() {
       const resumedCodex = terminals?.list().filter((t) => t.kind === 'resume' && String(t.key ?? '').startsWith('codex-')).length ?? 0;
       const resumedAgy = terminals?.list().filter((t) => t.kind === 'resume' && String(t.key ?? '').startsWith('antigravity-')).length ?? 0;
       send('app:close-requested', {
-        shells, managed,
+        shells, managed, resumed,
         claudes: shellClaudeNow.size,
         codexes: shellCodexNow.size + resumedCodex,
         antigravities: shellAgyNow.size + resumedAgy,

@@ -1452,8 +1452,10 @@ $('new-agent').addEventListener('click', () => currentProject() && newAgentFor(c
 $('term-shared-agent').addEventListener('click', () => activeTabInfo() && newAgentFor(activeTabInfo().projectId));
 $('new-term').addEventListener('click', () => currentProject() && newTerminalFor(currentProject().id));
 // Closing the window ends plain terminals, so ask first (agents started earlier keep running).
-window.buddy.onCloseRequested(async ({ managed = 0, shells = 0, claudes = 0, codexes = 0, antigravities = 0, unsaved = 0 }) => {
-  const lost = unsaved > 0 ? `Your unsaved changes in ${unsaved === 1 ? 'one file' : `${unsaved} files`} will be lost. To keep them, cancel and save first (${keyText('Ctrl+S')}).` : '';
+window.buddy.onCloseRequested(async ({ managed = 0, shells = 0, resumed = 0, claudes = 0, codexes = 0, antigravities = 0, unsaved = 0 }) => {
+  if (unsaved > 0) unsaved = await filesView.saveAll();
+  if (!unsaved && !managed && !shells && !resumed) return window.buddy.confirmClose(); // only edits were in the way
+  const lost = unsaved > 0 ? `Your unsaved changes in ${unsaved === 1 ? 'one file' : `${unsaved} files`} couldn’t be saved and will be lost. To keep them, cancel and look at the file in Files.` : '';
   const independent = codexes > 0 || antigravities > 0;
   const ok = await showModal({
     icon: '✕',
