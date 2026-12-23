@@ -313,3 +313,10 @@ Owner: every new step on the same feature opened another terminal. Now the agent
 - The orchestrator sees the agents it already has, closed ones too, with what each did. A new agent whose name or task looks like a known part is refused until it gives a reason (`--new`), which the plan card shows.
 - A busy agent finishes first, and the new task waits. Before it starts, the agent's copy gets the latest main branch. A clash there is its first job.
 - Limits: the match is a guess from the names. An agent merged with **Review** has no copy left, so it can't be continued. Not yet tried with real AIs.
+
+## New agents are shared out over the AIs • 2026-12-22
+
+Owner: a Claude orchestrator opened only Claude agents (13 of 13 tasks in one project). It had to name an AI each time, didn't know which were installed and never saw how uneven its choices were.
+- It leaves out `--with`, and BuildSpace picks: installed, allowed, not out of quota, fewest of the latest six agents, and in a tie not the orchestrator's own kind.
+- Its own kind, while another got fewer, is refused without `--why`. The plan card shows that reason.
+- Limits: BuildSpace knows which AIs are installed, not which are signed in. An agent that goes on keeps its AI, so existing parts stay where they are. Not yet tried with real AIs.

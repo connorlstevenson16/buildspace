@@ -333,6 +333,7 @@ function registerIpc() {
       if (w) await verifyWorkspace(p, w);
       return createWorkspace(db, p, name, { ai: true, start: w ? await workspaceTip(w) : null });
     }),
+    installed: async () => await adapter.managed?.installed?.() ?? null,
     git: copyWork, checks: runChecks, resources, locked: (id, fn) => locks.run(id, fn),
     watching: (termId) => termId === viewing && windowFocused(),
     // The user told the orchestrator to merge an agent's work. crew-rules.js decides whether they really did.

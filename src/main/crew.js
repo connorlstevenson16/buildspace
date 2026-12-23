@@ -47,7 +47,7 @@ const need = (ok, message) => { if (!ok) throw new Error(message); };
 // sessionIn(termId) is the key of the AI session running in that terminal right now, or null.
 // watching(termId): is the user looking at that terminal right now? land puts an agent's work into their branch.
 // git, checks, resources and wake are what tasks need: see crew-copies.js, checks.js, resources.js and crew-mail.js.
-export function createCrew({ store, projects, terminals, links, env, agySettings = () => 'antigravity.json', copy, copies, sessionIn, folderOf = () => null, git, checks, resources, wake = {}, alive, locked, land, watching = () => false, alert = () => {}, passed = () => {},
+export function createCrew({ store, projects, terminals, links, env, agySettings = () => 'antigravity.json', copy, copies, sessionIn, folderOf = () => null, git, checks, resources, wake = {}, alive, locked, land, installed, watching = () => false, alert = () => {}, passed = () => {},
   now = Date.now, opened, named = () => {}, changed = () => {}, log = () => {} }) {
   const open = new Map(); // id -> member with a live terminal
   const opening = new Map(); // project -> the last start, so two never race for one name
@@ -61,7 +61,7 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
   const sessionOf = m => (rows.get(m.project) ?? []).find(s => s.key === m.session) ?? null;
   const mail = createMail({ store, rules: store.rules, held: (id, address) => work.held(id, address), team, sessionOf: m => sessionIn(m.term) === m.session ? sessionOf(m) : null, wake, alive, passed, changed, now, log,
     stop: (id, why) => { store.setRules(id, { hold: 'paused', reason: why }); store.log(id, 'paused', { who: 'app', detail: why }); alert(id, { kind: 'needs-you', title: 'Your team is paused', body: 'Because ' + why + '.' }); changed(id); } });
-  const work = createWork({ store, mail, projects, copy, git, checks, resources, locked, land, alert, now, log, crew: { team, lead, sessionOf, changed: id => changed(id),
+  const work = createWork({ store, mail, projects, copy, git, checks, resources, locked, land, installed, alert, now, log, crew: { team, lead, sessionOf, changed: id => changed(id),
     openLead: id => api.openLead(id, null), closeTerm: m => { terminals.close(m.term); gone(m, true); },
     // The same conversation in its copy when there is one to go back to, else a new one that reads its brief. → was it continued?
     continueIn(project, w, { task, parent }) {
@@ -262,11 +262,11 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
       approval: 'You can propose ' + whom + ' and tasks. BuildSpace asks the user, who agrees with a click. Don’t ask for the same thing twice.',
       autonomous: 'You may open ' + whom + ' and hand out work without asking first.' }[mode];
     return ['# What you may do here', 'This project is set to ' + modeName[mode] + '. ' + how + (hold ? ' Right now the user has it ' + hold + ', so nothing new starts.' : ''),
-      mode !== 'manual' && ['Claude Code, Codex and Antigravity are equals. Choose any, or mix them for different points of view. Each gets its own terminal and its own copy of the project, which starts from ' + (leads ? 'the last commit' : 'your last commit') + '.',
-        leads && ['For something with several parts, make a plan first:', 'buildspace plan "<the objective>"', 'buildspace task <name> --with <claude|codex|antigravity> --task "<everything it needs to know, on one line>" [--after "<task>, <task>"] [--agent <name of an agent that already has a task>]', 'buildspace go',
+      mode !== 'manual' && [work.choiceText(m) + ' Each agent gets its own terminal and its own copy of the project, which starts from ' + (leads ? 'the last commit' : 'your last commit') + '.',
+        leads && ['For something with several parts, make a plan first:', 'buildspace plan "<the objective>"', 'buildspace task <name> --task "<everything it needs to know, on one line>" [--after "<task>, <task>"] [--agent <name of an agent that already has a task>]', 'buildspace go',
           'Tasks without --after run at the same time. A task with --after starts once those are accepted, with their work already in its copy. Unless one agent does everything, end with a task that waits for all others, checks that it works together and fixes what doesn’t. The user then merges that one copy.'].join('\n'),
         '**One agent for each part of the project.** Name it after that part, like TimeBot, and not after the task or a version. Before you hand out anything, look at the agents you already have: "buildspace team" lists them, closed ones too. When one of them knows that part, it goes on there, in the same terminal and conversation: buildspace start <task> --agent <name> --task "...", without --with, and --agent in a plan too. BuildSpace gives it the latest main branch first. If it is busy, the new task waits its turn, and that is what the user wants. Open someone new for a part only when the user asks for it at the same time, or when a fresh look is the point: --new "<why>". They see the reason.',
-        (leads ? 'For a single piece of work in a part nobody knows yet: ' : '') + 'buildspace start <name> --with <claude|codex|antigravity> --task "<everything it needs to know, on one line>"',
+        (leads ? 'For a single piece of work in a part nobody knows yet: ' : '') + 'buildspace start <name> --task "<everything it needs to know, on one line>"',
         'Write each task so it can be skimmed, because the user reads it before they agree: one short sentence with the goal, then parts with a label in capitals and numbered points, one thing per point. For example: "Import the old orders. WHAT TO DO: (1) Read the CSV files. (2) Skip empty rows. CHECK: (1) Run the tests. REPORT: (1) How many rows were skipped." BuildSpace shows that as a list.',
         'When someone reports, BuildSpace tells you. Never wait in a loop: end your turn. Read the work with "buildspace changes <name>", then:',
         'buildspace accept <task>   |   buildspace revise <task> --task "<what to change>"', 'buildspace answer <agent> --task "..."   |   buildspace tell <agent> --task "..."   |   buildspace retry <task> [--with <other AI>] [--task "<what helps it>"] [--after "<other tasks>"]   |   buildspace cancel <task>',
@@ -460,7 +460,7 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
       if (command !== 'hook-wait') { mail.seen(m); if (m.tool !== 'antigravity') m.asking = command === 'hook-ask'; }
       const hint = text => !['brief', 'task', 'plan', 'team', 'changes', 'wait'].includes(command) && awaits(m) ? [text, 'Before you end your turn, ' + LISTEN].filter(Boolean).join('\n\n') : text;
       switch (command) {
-        case 'brief': return brief(m, m.kind === 'orchestrator' ? await git.standing?.(projects().find(p => p.id === m.project), sessionOf(m)?.worktree ?? m.worktree).catch(() => null) : null);
+        case 'brief': await work.look(); return brief(m, m.kind === 'orchestrator' ? await git.standing?.(projects().find(p => p.id === m.project), sessionOf(m)?.worktree ?? m.worktree).catch(() => null) : null);
         case 'updates': return hint(updates(m, req));
         case 'team': return (m.kind === 'orchestrator' && work.overview(m.project) ? '# Tasks\n' + work.overview(m.project) + '\n\n# Open now\n' : '') + roster(m) + (below[m.kind] && work.agentsText(m) ? '\n\n# Agents you already have\n' + work.agentsText(m) : '');
         case 'changes': return changes(m, args.name);

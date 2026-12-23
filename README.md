@@ -207,6 +207,8 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 
 **One agent for each part.** When you build further on something, the agent that already knows it goes on in the same terminal, with the latest version of your project. If it's busy, the new task waits its turn. The plan shows for each task who continues and who is new.
 
+**All your AIs get used.** New agents are shared out over the AIs you have installed, whichever one is the orchestrator. Want a certain one? Just say so.
+
 **You hear about news.** When an agent reports and the orchestrator has looked at it, you get an alert with what it says, or a note at the top of the window if you're in BuildSpace. The orchestrator stays amber until you open it.
 
 The orchestrator sees your other chats in the project, what each said last, and what they finish later. It can't give them work: only you talk to those. For work it should hand out, let it open agents.

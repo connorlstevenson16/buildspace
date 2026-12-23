@@ -4,12 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/main/db.js';
 import { createCrew } from '../src/main/crew.js';
-import { checkPlan, commands, refusal, sameArea, states } from '../src/main/crew-rules.js';
+import { checkPlan, commands, refusal, sameArea, shareOut, states } from '../src/main/crew-rules.js';
 import { createResources, NEEDS, PACE } from '../src/main/resources.js';
 import { parseRequest } from '../src/main/link.js';
 
 const ALL = ['claude-code', 'codex', 'antigravity'];
-function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), first = true, resources = null } = {}) {
+function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), first = true, resources = null, installed } = {}) {
   if (first) t.after(() => db.close());
   const project = first ? db.addProject('Demo', 'C:\\demo') : db.listProjects()[0], store = db.crew();
   if (first) store.setRules(project.id, { mode, tools });
@@ -27,7 +27,7 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
     },
     git: { tip: async w => s.commits.get(w.id) ?? 'base', save: async (_p, w) => { if (s.saveError) throw new Error(s.saveError); return s.commits.get(w.id) ?? 'base'; }, between: async (_w, a, b) => a === b ? [] : [{ kind: 'changed', path: 'a.js' }],
       bring: async (_p, w, commit) => { s.brought.push([w.name, commit]); return s.clash; }, contains: async (_w, a, b) => b.includes('+' + a), mainTip: async () => s.main, notable: async () => ({ rules: s.rules ?? [], tests: [] }), notableIn: async () => ({ rules: s.rules ?? [], tests: [] }) },
-    watching: term => s.watched === term,
+    watching: term => s.watched === term, installed,
     land: async (_id, copy, commit) => { if (s.landError) throw new Error(s.landError); if (s.landClash) return { base: 'main', clash: s.landClash.splice(0) }; s.landed.push([copy, commit]); s.main += '+' + commit; return { base: 'main', commit: 'merge-' + s.landed.length }; },
     checks: async (cmds, cwd, _minutes, signal) => { s.testing.push([cmds, cwd]); s.onCheck?.(signal); return s.tests.shift() ?? { status: 'passed', output: 'ok' }; },
     resources: resources ?? { full: async () => s.full, tooFast: times => times.length >= 6 },
@@ -1118,6 +1118,47 @@ test('trouble with the latest main branch is told to the agent, not hidden', asy
   await x.ask(m, 'start', { name: 'Replies', agent: 'TimeBot', task: 'Replies' });
   assert.equal(x.task('Replies').detail, 'Solving a clash with main');
   assert.match(await x.ask(x.find('TimeBot'), 'updates'), /brought in the latest main\. It clashes[\s\S]*a\.js/);
+});
+
+test('new agents are shared out over the AIs, whoever is asking', async t => {
+  assert.deepEqual(shareOut({ usable: ALL, recent: ['claude-code', 'claude-code'], own: 'claude-code' }).map(a => a.tool), ['codex', 'antigravity', 'claude-code']);
+  assert.deepEqual(shareOut({ usable: ALL, recent: ['codex', 'antigravity'], own: 'claude-code' })[0], { tool: 'claude-code', count: 0 });
+  assert.deepEqual(shareOut({ usable: ALL, recent: ['codex', 'claude-code', 'antigravity'], own: 'codex' }).map(a => a.tool), ['antigravity', 'claude-code', 'codex']);
+  for (const own of ALL) {
+    const x = setup(t, { mode: 'approval', installed: async () => ALL }), m = x.lead(own), short = own.split('-')[0];
+    assert.match(await x.ask(m, 'brief'), /leave out --with: BuildSpace picks[\s\S]*0 [\s\S]*Work is best checked by another AI/);
+    await x.ask(m, 'plan', { name: 'Build' });
+    for (const name of ['Shop', 'Login', 'Mail', 'Search', 'Stock', 'Report']) await x.ask(m, 'task', { name, task: 'Do ' + name });
+    const used = x.store.tasks(x.project.id).map(o => o.tool);
+    assert.deepEqual(ALL.map(tool => used.filter(u => u === tool).length), [2, 2, 2], own);
+    assert.notEqual(used[0], own);
+    // Its own kind on top of an even share is fine once. After that it takes a reason, which the user sees.
+    await x.ask(m, 'task', { name: 'Seven', with: short, task: 'Do 7' });
+    await assert.rejects(x.ask(m, 'task', { name: 'Eight', with: short, task: 'Do 8' }), /your own kind of AI again[\s\S]*Leave out --with[\s\S]*--why/);
+    await x.ask(m, 'task', { name: 'Eight', with: short, task: 'Do 8', why: 'You asked for it' });
+    await x.ask(m, 'go');
+    assert.match(x.view().asks[0].tasks.find(o => o.name === 'Eight').why, /because: You asked for it$/);
+  }
+});
+
+test('only AIs that are installed, allowed and not out of quota are picked', async t => {
+  const pick = async (o, before) => { const x = setup(t, o), m = x.lead('claude-code'); await before?.(x, m); await x.ask(m, 'start', { name: 'Fresh', task: 'Do it' }); await x.settle(); return x.task('Fresh').tool; };
+  assert.equal(await pick({ installed: async () => ['claude-code'] }), 'claude-code'); // the only one: no questions
+  assert.equal(await pick({ installed: async () => ALL, tools: ['claude-code', 'antigravity'] }), 'antigravity');
+  assert.equal(await pick({ installed: async () => ALL }, async (x, m) => {
+    await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'Data' });
+    x.see({ name: 'Orchestrator' }, { name: 'Data', problem: { id: 'p', limit: true, text: 'limit' } });
+  }), 'antigravity');
+  const x = setup(t, { installed: async () => ['claude-code'] }), m = x.lead('claude-code');
+  await assert.rejects(x.ask(m, 'start', { name: 'A', with: 'codex', task: 'x' }), /Codex isn’t installed here/);
+  await assert.rejects(x.ask(m, 'start', { name: 'A', with: 'gemini', task: 'x' }), /no AI called that/);
+  for (const name of ['A', 'B', 'C']) await x.ask(m, 'start', { name, with: 'claude', task: 'Do ' + name });
+  // Going on with an agent never changes its AI.
+  await x.ask(m, 'start', { name: 'More', agent: 'A', task: 'More' });
+  assert.equal(x.task('More').tool, 'claude-code');
+  // When BuildSpace can't tell what is installed, the AI has to be named.
+  const y = setup(t, { installed: async () => { throw new Error('no'); } });
+  await assert.rejects(y.ask(y.lead(), 'start', { name: 'A', task: 'x' }), /Say which AI/);
 });
 
 test('large teams stay quick', async t => {

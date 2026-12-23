@@ -82,6 +82,15 @@ export const flat = s => String(s ?? '').replace(/[\s\x00-\x1f\x7f-\x9f\u2028\u2
 
 const fold = s => s.trim().toLowerCase();
 
+// Which AI should a new agent run on? The one that got the fewest of the latest agents, and when that
+// is a tie, not the one that is asking: an AI left to itself keeps picking its own kind.
+// recent: the AI of each of the latest agents, newest first. → [{ tool, count }], fairest first
+export function shareOut({ usable, recent = [], own }) {
+  const last = tool => { const i = recent.indexOf(tool); return i < 0 ? Infinity : i; };
+  return usable.map(tool => ({ tool, count: recent.filter(t => t === tool).length }))
+    .sort((a, b) => a.count - b.count || (a.tool === own) - (b.tool === own) || (last(a.tool) === last(b.tool) ? 0 : last(b.tool) - last(a.tool)));
+}
+
 // Do two names look like the same part of the project? "TimeBot V3" and "timebot-replies" do. Only a
 // guess from the words, so it leads to a question for the AI, never to a decision.
 const COMMON = new Set(('add adds fix fixes build make update updates improve change changes test tests testing check checks review join final new next more last first part round step version ' +

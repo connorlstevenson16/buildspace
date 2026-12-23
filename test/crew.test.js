@@ -71,7 +71,7 @@ test('unclear, duplicate and simultaneous starts leave nothing behind', async t 
   const { lead, start, ask, terms, links, copies, hooks, crew, project } = setup(t);
   const m = lead();
   await assert.rejects(start(m, 'a;b'), /name/);
-  await assert.rejects(start(m, 'Data', 'gpt'), /which AI/);
+  await assert.rejects(start(m, 'Data', 'gpt'), /no AI called that/);
   await assert.rejects(ask(m, 'start', { name: 'Data', with: 'codex' }), /what it should do/);
   const twice = await Promise.allSettled([start(m, 'Data'), start(m, 'data')]);
   assert.deepEqual(twice.map(r => r.status), ['fulfilled', 'rejected']);
