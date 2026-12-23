@@ -264,6 +264,9 @@ const migrations = [`
 `, `
   -- The user told the orchestrator to merge this once it is accepted.
   ALTER TABLE crew_tasks ADD COLUMN merge INTEGER NOT NULL DEFAULT 0;
+`, `
+  -- Why someone new does this, although an agent already knows that part of the project.
+  ALTER TABLE crew_tasks ADD COLUMN fresh TEXT;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

@@ -42,6 +42,17 @@ describe('work moving between copies', { concurrency: 4 }, () => {
     assert.equal(await copies.mainTip(project, join), before[0]);
   });
 
+  test('an agent whose work was merged goes on from the latest version', async t => {
+    const { cwd, project, copy, put, read } = await setup(t), w = await copy('one');
+    put(w, 'b.js', 'b\n'); const first = await copies.save(project, w, 'One');
+    git(cwd, 'merge', '-q', '--no-ff', '--no-edit', first); writeFileSync(path.join(cwd, 'c.js'), 'c\n'); git(cwd, 'add', '-A'); git(cwd, 'commit', '-qm', 'later');
+    put(w, 'open.txt', 'unfinished\n');
+    const main = await copies.mainTip(project, w);
+    assert.equal(await copies.contains(w, main, await copies.tip(w)), false);
+    assert.deepEqual(await copies.bring(project, w, main, 'main'), []);
+    assert.deepEqual([await copies.contains(w, main, await copies.tip(w)), read(w, 'c.js'), read(w, 'open.txt')], [true, 'c\n', 'unfinished\n']);
+  });
+
   test('a clash stays in that copy with both sides, and can’t be reported as finished', async t => {
     const { project, main, copy, put, read } = await setup(t), before = main();
     const [one, two] = [await copy('one'), await copy('two')];

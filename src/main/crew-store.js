@@ -65,6 +65,9 @@ export function crewStore(db) {
     tasksOf: goal => all('SELECT * FROM crew_tasks WHERE goal=? ORDER BY id', goal).map(task),
     lastTaskIn: (project, workspace) => task(one('SELECT * FROM crew_tasks WHERE project=? AND workspace=? ORDER BY id DESC LIMIT 1', project, workspace)),
 
+    // The last things done in a copy, newest first.
+    tasksIn: (project, workspace, n = 5) => all("SELECT * FROM crew_tasks WHERE project=? AND workspace=? AND state NOT IN ('proposed','approval') ORDER BY id DESC LIMIT ?", project, workspace, n).map(task),
+
     // ---- Messages ----
     post: m => Number(exec('INSERT INTO crew_mail(project,task,sender,recipient,kind,body,wake,created) VALUES(?,?,?,?,?,?,?,?)', m.project, m.task ?? null, m.from, m.to, m.kind, m.body, m.wake ? 1 : 0, m.created ?? Date.now()).lastInsertRowid),
     mail: (project, to, state = 'waiting') => all('SELECT * FROM crew_mail WHERE project=? AND recipient=? AND state=? ORDER BY id', project, to, state),

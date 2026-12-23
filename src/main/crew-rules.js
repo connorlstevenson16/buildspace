@@ -81,6 +81,20 @@ export const quote = s => String(s ?? '').split(/\r\n|[\r\n\u2028\u2029]/).map(l
 export const flat = s => String(s ?? '').replace(/[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ').trim();
 
 const fold = s => s.trim().toLowerCase();
+
+// Do two names look like the same part of the project? "TimeBot V3" and "timebot-replies" do. Only a
+// guess from the words, so it leads to a question for the AI, never to a decision.
+const COMMON = new Set(('add adds fix fixes build make update updates improve change changes test tests testing check checks review join final new next more last first part round step version ' +
+  'agent subagent task work job follow followup continue again the and for with from into page pages file files code data main user users app small big').split(' '));
+export function sameArea(a, b) {
+  const words = s => fold(s).split(/[\s_-]+/).map(w => w.replace(/v?\d+$/, '')).filter(Boolean), x = words(a), y = words(b);
+  if (!x.length || !y.length) return false;
+  if (x.join('') === y.join('')) return x.join('').length > 2 && !x.every(w => ['agent', 'subagent', 'task'].includes(w));
+  const own = l => l.filter(w => !COMMON.has(w)), p = own(x), q = own(y);
+  if (p.some(w => w.length > 3 && q.includes(w))) return true;
+  const [short, long] = [p.join(''), q.join('')].sort((s, t) => s.length - t.length);
+  return short.length > 4 && long.startsWith(short);
+}
 // `fresh`: [{ name, agent, after: [names] }]. `known`: tasks that already exist, [{ id, name, state }].
 // → each fresh task's prerequisites as { known: [ids], fresh: [names] }. Throws with a sentence for the AI.
 export function checkPlan(fresh, known = []) {

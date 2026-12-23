@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../src/main/db.js';
 import { createCrew } from '../src/main/crew.js';
-import { checkPlan, commands, refusal, states } from '../src/main/crew-rules.js';
+import { checkPlan, commands, refusal, sameArea, states } from '../src/main/crew-rules.js';
 import { createResources, NEEDS, PACE } from '../src/main/resources.js';
 import { parseRequest } from '../src/main/link.js';
 
@@ -1054,6 +1054,8 @@ test('the user reaches every agent through the orchestrator, but only by saying 
   await assert.rejects(x.ask(m, 'merge', { name: 'Mine' }), /in the middle of something/);
   assert.match(await x.ask(m, 'tell', { name: 'mine', task: 'Rename it' }), /Mine gets this as a task called “Mine”/);
   await x.settle();
+  assert.deepEqual([x.task('Mine').state, x.task('Mine').detail], ['ready', 'Waiting for Mine to finish its turn']);
+  x.see({ name: 'Mine' }); await x.later(6_000);
   assert.deepEqual([x.view().asks.length, x.list().length, x.task('Mine').state], [0, 2, 'assigned']); // nobody new, so no click
   const mine = x.find('Mine');
   assert.match(await x.ask(mine, 'updates'), /# Your task\nRename it[\s\S]*buildspace brief/);
@@ -1066,6 +1068,56 @@ test('the user reaches every agent through the orchestrator, but only by saying 
   await assert.rejects(x.ask(m, 'tell', { name: 'Mine', task: 'More' }), /took control/);
   // A subagent's work belongs to its agent.
   await assert.rejects(x.ask(m, 'merge', { name: 'Nobody' }), /no agent called Nobody/);
+});
+
+test('names that look like the same part of the project', () => {
+  for (const [a, b] of [['TimeBot', 'TimeBot V3'], ['timebot-replies', 'timebot-decisions'], ['TimeBot', 'Time Bot v2'], ['TimeBotV2', 'TimeBot'], ['Fix timebot', 'TimeBot'], ['Data', 'Data 2'], ['Page', 'page']]) assert.ok(sameArea(a, b) && sameArea(b, a), a + ' / ' + b);
+  for (const [a, b] of [['Import page', 'Export page'], ['Agent 1', 'Agent 2'], ['A', 'B'], ['Backend', 'Frontend'], ['Data', 'Database'], ['Tests', 'Fix tests for login'], ['V2', 'V3'], ['', 'x']]) assert.equal(sameArea(a, b), false, a + ' / ' + b);
+});
+
+test('more work on the same part goes to the agent that knows it', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead(), yes = async () => { x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle(); };
+  await x.ask(m, 'start', { name: 'TimeBot', with: 'codex', task: 'Build it' });
+  assert.deepEqual([x.view().asks[0].tasks[0].join, x.s.alerts.at(-1)], ['new', 'Orchestrator wants to open TimeBot']);
+  await yes(); x.see({ name: 'Orchestrator' }, { name: 'TimeBot' });
+  // Someone new for it is questioned, by agent, by task and inside a plan. Nothing is left behind.
+  for (const name of ['TimeBot V3', 'timebot-replies']) await assert.rejects(x.ask(m, 'start', { name, with: 'claude', task: 'Replies' }), /TimeBot \(Codex\) already knows this part[\s\S]*--agent "TimeBot"[\s\S]*on “TimeBot” now, and this waits its turn/);
+  await x.ask(m, 'plan', { name: 'More' });
+  await assert.rejects(x.ask(m, 'task', { name: 'Replies', agent: 'TimeBot replies', with: 'claude', task: 'Replies' }), /already knows/);
+  assert.equal(x.store.tasks(x.project.id).length, 1);
+  // Busy: it waits its turn, and then goes on in the same terminal with the latest main branch.
+  assert.match(await x.ask(m, 'start', { name: 'timebot', task: 'Replies' }), /TimeBot goes on with it in the same terminal/);
+  const [ask] = x.view().asks;
+  assert.deepEqual([ask.tasks[0].name, ask.tasks[0].join, ask.tasks[0].busy, x.s.alerts.at(-1)], ['TimeBot 2', 'known', 'TimeBot', 'Orchestrator has more work for TimeBot']);
+  await yes();
+  assert.deepEqual([x.task('TimeBot 2').state, x.task('TimeBot 2').detail], ['ready', 'Waiting for TimeBot to finish its other task']);
+  const term = x.find('TimeBot').term;
+  await x.finish('TimeBot'); await x.ask(m, 'accept', { name: 'TimeBot' }); await x.settle();
+  assert.deepEqual([x.task('TimeBot 2').state, x.find('TimeBot').term, x.list().length, x.s.copies.length, x.s.brought], ['assigned', term, 2, 1, [['TimeBot', 'main']]]);
+  assert.match(await x.ask(x.find('TimeBot'), 'updates'), /# Your task\nReplies/);
+  assert.match(await x.ask(m, 'team'), /# Agents you already have\n- TimeBot \(Codex\), busy with TimeBot 2\. Did: TimeBot 2, TimeBot/);
+  // A closed one opens again with its conversation.
+  await x.finish('TimeBot'); await x.ask(m, 'accept', { name: 'TimeBot 2' });
+  const was = x.find('TimeBot').id;
+  x.s.running.delete(term); x.crew.closed(term); x.s.rows.delete('TimeBot');
+  x.store.setSession(was, 'codex-0193c1a2-7f00'); // a real conversation has a longer name than these stand-ins
+  assert.match(await x.ask(m, 'brief'), /- TimeBot \(Codex\), closed, and opens again with the same conversation/);
+  await x.ask(m, 'start', { name: 'Reminders', agent: 'TimeBot', task: 'Reminders' }); await yes();
+  assert.deepEqual([x.task('Reminders').detail, x.task('Reminders').state, x.list().length, x.s.copies.length], [null, 'assigned', 2, 1]);
+  assert.match(JSON.stringify(x.s.terms.get(x.find('TimeBot').term).spec), /resume[^a-z]+0193c1a2-7f00/);
+  // With a reason someone new is fine, and the user sees that reason.
+  await x.ask(m, 'start', { name: 'TimeBot review', with: 'claude', task: 'Look at it', new: 'A fresh look' });
+  assert.deepEqual([x.view().asks[0].tasks[0].join, x.view().asks[0].tasks[0].why], ['new', 'A fresh look']);
+});
+
+test('trouble with the latest main branch is told to the agent, not hidden', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'TimeBot', with: 'codex', task: 'Build it' }); x.see({ name: 'Orchestrator' }, { name: 'TimeBot' });
+  await x.finish('TimeBot'); await x.ask(m, 'accept', { name: 'TimeBot' });
+  x.s.clash.push('a.js');
+  await x.ask(m, 'start', { name: 'Replies', agent: 'TimeBot', task: 'Replies' });
+  assert.equal(x.task('Replies').detail, 'Solving a clash with main');
+  assert.match(await x.ask(x.find('TimeBot'), 'updates'), /brought in the latest main\. It clashes[\s\S]*a\.js/);
 });
 
 test('large teams stay quick', async t => {

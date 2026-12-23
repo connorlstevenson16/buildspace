@@ -12,7 +12,7 @@ import { openDb } from '../src/main/db.js';
 import { createLinks } from '../src/main/link.js';
 import { teamWants } from '../src/main/notify.js';
 import { aiCommandSpec, availableMemory } from '../src/main/platform.js';
-import { askText, crewGalaxy, holdText, memberLine, modeLabel, taskOf } from '../src/shared/crew-view.js';
+import { askText, crewGalaxy, holdText, joinText, memberLine, modeLabel, taskOf } from '../src/shared/crew-view.js';
 
 test('a terminal answering by itself doesn’t count as someone typing', () => {
   for (const s of ['a', '\r', '\x1b[A', '\x03', 'hello', '\x1b[200~pasted\x1b[201~', ' ']) assert.equal(typedByHand(s), true, JSON.stringify(s));
@@ -87,7 +87,7 @@ test('an older database keeps everything and gains the team’s tables once', t 
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   let db = openDb(file); const p = db.addProject('Demo', 'C:\\demo'); db.crew().noteUpdate?.({}); db.close();
   const raw = new DatabaseSync(file), now = raw.prepare('PRAGMA user_version').get().user_version;
-  assert.equal(now, 13);
+  assert.equal(now, 14);
   const tables = raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crew_%' AND name <> 'crew_updates'").all().map(r => r.name);
   for (const name of tables) raw.exec('DROP TABLE ' + name);
   raw.exec('ALTER TABLE crew_updates DROP COLUMN quiet; PRAGMA user_version=11'); raw.close();
@@ -103,6 +103,10 @@ test('what the window says about a team', () => {
   assert.deepEqual([modeLabel(null), modeLabel(team()), modeLabel(team({ hold: 'paused' })), holdText(team({ hold: 'paused', reason: 'x' }))], ['', 'Approval-based', 'Paused', 'Paused: x']);
   const plan = { kind: 'plan', from: 'the orchestrator', tasks: [t({ state: 'approval' }), t({ id: 2, agent: 'Page' })] };
   assert.equal(askText(plan).line, 'Has a plan: 2 tasks, 2 agents');
+  const goesOn = { kind: 'plan', from: 'the orchestrator', tasks: [t({ join: 'known', busy: 'Import' })] };
+  assert.equal(askText(goesOn).title, 'Let Data go on with this?');
+  assert.match(askText({ ...goesOn, tasks: [...goesOn.tasks, t({ agent: 'Page', join: 'new' })] }).body, /wants 1 new agent and Data to go on for these 2 tasks/);
+  assert.deepEqual([joinText(goesOn.tasks[0]).text, joinText({ join: 'new', why: 'Fresh look' }).text, joinText({})], ['Continues in Data, after Import', 'New agent: Fresh look', null]);
   assert.match(askText({ kind: 'switch', tool: 'claude-code', task: t() }).title, /Claude Code take over/);
   assert.deepEqual(memberLine(team({ news: true, goal: { state: 'running' }, tasks: [t()] }), lead), { text: 'Has news for you', you: true });
   assert.deepEqual(memberLine(team({ asks: [plan] }), lead), { text: 'Has a plan: 2 tasks, 2 agents', you: true });

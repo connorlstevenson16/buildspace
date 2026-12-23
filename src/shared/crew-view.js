@@ -15,10 +15,15 @@ export const modeLabel = t => !t ? '' : t.hold === 'stopped' ? 'Stopped' : t.hol
 export function askText(ask) {
   if (ask.kind === 'checks') return { line: 'Wants to change the test commands', yes: 'Use these', title: 'Change the test commands?', body: upper(ask.from) + ' suggests these commands to test everyone’s work. They run with your account’s access to this computer.' };
   if (ask.kind === 'switch') return { line: 'Wants ' + providerName(ask.tool) + ' to take over ' + ask.task.agent, yes: 'Let it take over', title: 'Let ' + providerName(ask.tool) + ' take over?', body: ask.task.agent + ' can’t go on in ' + providerName(ask.task.tool) + '. ' + providerName(ask.tool) + ' would see this work and continue in the same copy.' };
-  const agents = new Set(ask.tasks.map(t => t.agent)).size;
-  return { line: 'Has a plan: ' + many(ask.tasks.length, 'task') + ', ' + many(agents, 'agent'), yes: 'Approve', title: ask.tasks.length === 1 ? 'Open ' + ask.tasks[0].agent + '?' : 'Approve this plan?',
-    body: upper(ask.from) + ' wants ' + many(agents, 'agent') + ' for ' + (ask.tasks.length === 1 ? 'this' : 'these ' + ask.tasks.length + ' tasks') + '. Each works in its own copy, and nothing is merged without you. Click a task to read it.' };
+  const agents = new Set(ask.tasks.map(t => t.agent)).size, old = [...new Set(ask.tasks.filter(t => t.join === 'known').map(t => t.agent))], fresh = agents - old.length;
+  const wants = [fresh > 0 && many(fresh, old.length ? 'new agent' : 'agent'), old.length > 0 && old.join(', ') + ' to go on'].filter(Boolean).join(' and ');
+  return { line: 'Has a plan: ' + many(ask.tasks.length, 'task') + ', ' + many(agents, 'agent'), yes: 'Approve', title: ask.tasks.length === 1 ? (old.length ? 'Let ' + old[0] + ' go on with this?' : 'Open ' + ask.tasks[0].agent + '?') : 'Approve this plan?',
+    body: upper(ask.from) + ' wants ' + wants + ' for ' + (ask.tasks.length === 1 ? 'this' : 'these ' + ask.tasks.length + ' tasks') + '. Each works in its own copy, and nothing is merged without you. Click a task to read it.' };
 }
+
+// Does a planned task go to someone who is already there?
+export const joinText = t => t.join === 'known' ? { text: 'Continues in ' + t.agent + (t.busy ? ', after ' + t.busy : ''), known: true } : t.join === 'same' ? { text: 'Then ' + t.agent + ' again', known: true } :
+  t.join === 'new' ? { text: 'New agent' + (t.why ? ': ' + t.why : '') } : null;
 
 // The task an agent is on now, and the line that says how it is going when its session doesn't.
 export const taskOf = (team, m) => m?.workspace ? team?.tasks.find(t => t.workspace === m.workspace && !['proposed', 'approval', 'dependency', 'ready', 'completed', 'cancelled'].includes(t.state)) ?? null : null;

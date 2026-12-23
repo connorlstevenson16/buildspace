@@ -1,7 +1,7 @@
 // How much the orchestrator may do, and what the user decides about their team: the small menu next
 // to the project's name, and the cards it opens. Everything here only asks the main process.
 import { showModal } from './modal.js';
-import { askText, holdText, modeText, providerName } from '../shared/crew-view.js';
+import { askText, holdText, joinText, modeText, providerName } from '../shared/crew-view.js';
 import { outline } from '../shared/outline.js';
 
 const TOOLS = ['claude-code', 'codex', 'antigravity'];
@@ -28,7 +28,8 @@ export function createTeamMenu({ h, teamOf }) {
     h('details', {},
       h('summary', {},
         h('span', { class: 'plan-name' }, t.name),
-        h('span', { class: 'plan-sub' }, [t.agent !== t.name && t.agent, providerName(t.tool), states && t.label, states && t.detail, t.after.length > 0 && 'after ' + t.after.join(', ')].filter(Boolean).join(' · '))),
+        joinText(t) && h('span', { class: 'plan-join' + (joinText(t).known ? ' known' : '') }, joinText(t).text),
+        h('span', { class: 'plan-sub' }, [t.agent !== t.name && !joinText(t)?.known && t.agent, providerName(t.tool), states && t.label, states && t.detail, t.after.length > 0 && 'after ' + t.after.join(', ')].filter(Boolean).join(' · '))),
       written(t.body)));
   const planList = (tasks, states = false) => h('ol', { class: 'plan-list' }, tasks.map(t => taskItem(t, states)));
 
