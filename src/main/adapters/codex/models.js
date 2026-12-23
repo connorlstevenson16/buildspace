@@ -5,24 +5,24 @@ import os from 'node:os';
 import path from 'node:path';
 
 const version = id => (/(\d+(?:\.\d+)*)/.exec(id)?.[1] ?? '0').split('.').map(Number);
-const newer = (a, b) => { const x = version(a.id), y = version(b.id); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0); return 0; };
+const newer = (a, b) => { const x = version(a), y = version(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0); return false; };
 
-// → [{ id, name }], strongest first as Codex ranks them. [] when it says nothing usable.
+// → [{ id, name, note }], in Codex's own order, strongest first. `note` is what Codex says about it.
 export function parseCodexModels(raw) {
   let list;
   try { list = JSON.parse(raw)?.models; } catch { return []; }
   if (!Array.isArray(list)) return [];
+  const text = s => typeof s === 'string' ? s.replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 120) : '';
   return list.filter(m => typeof m?.slug === 'string' && m.visibility === 'list')
     .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
-    .map(m => ({ id: m.slug, name: typeof m.display_name === 'string' && m.display_name ? m.display_name : m.slug }));
+    .map(m => ({ id: m.slug, name: text(m.display_name) || m.slug, note: text(m.description) }));
 }
 
-// Sol is its everyday model, and the one Codex ranks first is its strongest. Luna is smaller still, but
-// a wrong answer from a model that is too small costs more than it saves. An unknown line-up gets the strongest.
-export function codexLevels(models) {
-  if (!models.length) return {};
-  const light = models.filter(m => /(^|[-_ ])sol$/i.test(m.id)).sort(newer)[0] ?? models[0];
-  return { light, normal: models[0], hard: models[0] };
+// Only the newest of each kind (Astra, Sol, Luna, …). The older ones can still be asked for by name.
+export function codexChoices(models) {
+  const kind = id => id.replace(/\d+(\.\d+)*/, ''), best = new Map();
+  for (const m of models) if (!best.has(kind(m.id)) || newer(m.id, best.get(kind(m.id)))) best.set(kind(m.id), m.id);
+  return models.filter(m => best.get(kind(m.id)) === m.id).map(m => ({ ids: [m.id], note: m.note }));
 }
 
 export const codexModels = async (home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')) =>

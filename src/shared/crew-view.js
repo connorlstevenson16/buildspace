@@ -12,8 +12,7 @@ export const holdText = t => (t.hold === 'stopped' ? 'Stopped by you' : 'Paused'
 export const modeLabel = t => !t ? '' : t.hold === 'stopped' ? 'Stopped' : t.hold ? 'Paused' : modeText[t.mode].name;
 
 // Which AI and which model does it. No model: the one that AI normally starts with here.
-export const aiText = t => providerName(t.tool) + (t.model ? ' · ' + t.model : t.level ? ' · its usual model' : '');
-export const levelText = t => ({ light: 'light work', normal: 'normal work', hard: 'hard work' })[t.level] ?? null;
+export const aiText = t => providerName(t.tool) + (t.model ? ' · ' + t.model : '');
 
 // What the orchestrator (or an agent) asks for, in words. An agent asks only for its own subagents.
 export function askText(ask) {

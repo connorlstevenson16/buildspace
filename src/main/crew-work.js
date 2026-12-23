@@ -2,7 +2,6 @@
 // commands, and this decides. A task moves only along the steps in crew-rules.js.
 import { active, checkPlan, digest, flat, modeName, modes, NAME, needsClick, over, quote, sameArea, shareOut, stateName, states } from './crew-rules.js';
 import { LEAD } from './crew-mail.js';
-import { higher, levels } from './models.js';
 import { STARTING_MS } from './resources.js';
 import { providerName } from '../shared/providers.js';
 
@@ -111,6 +110,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   }
   function choiceText(m) {
     const all = fair(m);
+    if (models && all.length > 1) return list(all.map(a => providerName(a.tool))) + ' can be used here, and the user wants all of them used, not mostly your own kind. When models of several AIs fit a task equally well, take the AI that got fewer. The latest agents: ' +
+      all.map(a => a.count + ' ' + providerName(a.tool)).join(', ') + '. That you know your own kind best is no reason. Work is best checked by another AI than the one that built it.';
     if (!here) return 'Claude Code, Codex and Antigravity are equals. Name one with --with, and mix them.';
     if (all.length < 2) return all.length ? 'New agents run on ' + providerName(all[0].tool) + ', the only AI that can be used here right now.' : 'No AI that you may open is installed here.';
     return list(all.map(a => providerName(a.tool))) + ' can be used here. They are equals, and the user wants all of them used, not mostly your own kind. So leave out --with: BuildSpace picks for each new agent and shares the work out. The latest agents: ' +
@@ -119,23 +120,16 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
 
   // ---- Which model ----
   const aiName = t => providerName(t.tool) + (t.model && models ? ', ' + models.name(t.tool, t.model) : '');
-  const LEVELS = ['light: only reading, finding, listing or summarising, where a mistake is easy to notice.', 'normal: ordinary building, fixing and testing.',
-    'hard: design, bugs nobody understands yet, security, money, data that could get lost, changes across many parts, or checking other agents’ work.'];
-  const levelText = () => models && '**The right model for each task.** Say with --level how hard each task is, and BuildSpace picks the model of whichever AI gets it. The user sees it before they agree. Think about what the task really takes, not how long it is:\n' +
-    LEVELS.map((l, i) => '- ' + l + ' (' + [...new Set((here ?? []).map(tool => models.pick(tool, levels[i])?.name).filter(Boolean))].join(', ') + ')').join('\n').replaceAll(' ()', '') +
-    '\nThe strongest models use up the user’s limits fastest, so don’t spend them on reading a document. But when in doubt, take the higher level: work that has to be done twice costs more. An agent that goes on never gets a weaker model than it had. Use --model <name> only when the user asked for that model.';
-  // `before`: what that agent did last, when it goes on. → { level, model }
-  function modelFor(tool, level, named, before) {
-    if (!models) return { level: null, model: null };
-    // One the user opened themselves, or from before levels, stays on the model it has.
-    if (before && !before.level) return { level: null, model: named ?? before.model ?? null };
-    const top = before ? higher(before.level, level) : level;
-    if (named) return { level: top, model: named };
-    return { level: top, model: before && top === before.level ? before.model : models.pick(tool, top)?.id ?? null };
-  }
+  const choicesOf = tools => tools.map(tool => [tool, models.choices(tool)]).filter(([, c]) => c.length)
+    .map(([tool, c]) => '- ' + providerName(tool) + ': ' + c.map(x => x.ids.join(', ') + (x.note ? ' (' + x.note.replace(/\.$/, '') + ')' : '')).join('; ')).join('\n');
+  const modelText = m => models && '**You choose the model for each new agent**, with --model. It also decides which AI it is. Think about what the task really takes, not how long it is:\n' + choicesOf(fair(m).map(a => a.tool)) +
+    '\n- Only reading, finding or summarising, where a mistake is easy to notice: a small, fast model. Never the strongest one.\n- Ordinary building and fixing: a strong everyday model.\n' +
+    '- Design, bugs nobody understands yet, security, money, data that could get lost, changes across many parts, or checking other agents’ work: the strongest models of any AI, not merely the strongest of the AI whose turn it is.\n' +
+    'When in doubt, take the better model: work that has to be done twice costs more. Say why in a few words with --why. The user sees the model and the reason before they agree. ' +
+    'An agent that goes on keeps its model. If the new task needs a better one, add --model with one of the same AI. If its AI has none that is good enough, open someone new with --new and say so.';
 
   // ---- Making a plan ----
-  function addTask(m, { name = '', with: tool, task: body = '', after = '', agent, new: why = '', why: reason = '', level = '', model = '' }, toolOf) {
+  function addTask(m, { name = '', with: tool, task: body = '', after = '', agent, new: why = '', why: reason = '', model = '' }, toolOf) {
     const id = m.project, project = projectOf(id), all = store.tasks(id);
     let chosen = toolOf(tool);
     need(!tool || chosen, 'There is no AI called that. Choose claude, codex or antigravity, or leave out --with.');
@@ -143,13 +137,10 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     need(NAME.test(name), 'Give it a name of up to 40 letters, numbers, spaces or dashes.');
     need(NAME.test(who), 'An agent’s name can have up to 40 letters, numbers, spaces or dashes.');
     need(body, 'Say what it should do: --task "..."');
-    level = fold(level);
-    if (models) need(levels.includes(level) || (!level && model), 'Say how hard it is with --level, so that the right model does it:\n- ' + LEVELS.join('\n- ') + '\nWhen in doubt, take the higher one.');
-    level ||= 'normal';
     let named = null;
     if (model && models) {
       named = models.find(model, chosen);
-      need(named, 'There is no model called ' + clip(plain(model), 60) + (chosen ? ' in ' + providerName(chosen) : '') + '. Leave out --model, and BuildSpace picks one. There are: ' + list((chosen ? [chosen] : here ?? []).flatMap(models.all)) + '.');
+      need(named, 'There is no model called ' + clip(plain(model), 60) + (chosen ? ' in ' + providerName(chosen) : '') + '. Choose one of these:\n' + choicesOf(chosen ? [chosen] : here ?? []));
       chosen ??= named.tool;
     }
     need(!['orchestrator', 'lead', 'user', 'app'].includes(fold(who)), 'Pick another name for that agent.');
@@ -174,18 +165,20 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const sum = digest(body), ended = store.ended(id, sum);
     let picked = false;
     if (!kept) {
-      const order = fair(m, { skip: who, not: ended.filter(e => e.how === 'refused' && (!models || e.level === level)).map(e => e.tool) }), [first] = order, mine = order.find(a => a.tool === chosen);
+      const order = fair(m, { skip: who, not: ended.filter(e => e.how === 'refused' && e.model === (named?.id ?? null)).map(e => e.tool) }), [first] = order, mine = order.find(a => a.tool === chosen);
+      // An AI that didn't list its models starts with the user's usual one there.
+      need(!models || named || (chosen && !models.choices(chosen).length) || !choicesOf(chosen ? [chosen] : here ?? []), 'Say which model does this: --model <model>. Think about what the task really takes. When in doubt, the better one:\n' + (models ? choicesOf(chosen ? [chosen] : order.map(a => a.tool)) : ''));
       if (!chosen && first) { chosen = first.tool; picked = order.length > 1; }
       need(!here || !chosen || here.includes(chosen), providerName(chosen) + ' isn’t installed here. Leave out --with, and BuildSpace picks one that is.');
       need(chosen !== m.tool || reason || !mine || mine.count <= first.count, mine && 'You picked your own kind of AI again. Of the latest agents, ' + order.map(a => a.count + ' ran on ' + providerName(a.tool)).join(', ') +
-        '. The user wants all of them used. Leave out --with, and BuildSpace picks. If the user asked for ' + providerName(chosen) + ' or the task really needs it, say so: --why "<reason>". They see it.');
+        '. The user wants all of them used. ' + (models ? 'Choose a model of another AI that is as good for this.' : 'Leave out --with, and BuildSpace picks.') + ' If the user asked for ' + providerName(chosen) + ' or the task really needs it, say so: --why "<reason>". They see it.');
     }
-    const on = chosen ?? kept, how = modelFor(on, level, named?.id, kept ? before ?? (w && store.lastTaskIn(id, w.id)) ?? {} : null);
+    const on = chosen ?? kept, use = named?.id ?? (kept ? (before ?? (w && store.lastTaskIn(id, w.id)))?.model : null) ?? null;
     need(chosen || kept, 'Say which AI: --with claude, codex or antigravity.');
     need(!chosen || !kept || chosen === kept, who + ' already runs on ' + providerName(kept) + '. Leave out --with, or pick another agent.');
     // What the user ended stays ended, under any name and with any agent.
     need(!ended.some(e => e.how === 'user'), 'The user cancelled exactly this task. Ask them what they want instead.');
-    need(!ended.some(e => e.how === 'refused' && e.tool === on && e.level === how.level), 'The user already said no to exactly this task. Ask them what they want instead.');
+    need(!ended.some(e => e.how === 'refused' && e.tool === on && e.model === use), 'The user already said no to exactly this task. Ask them what they want instead.');
     need(!all.some(t => t.digest === sum && fold(t.agent) === fold(who) && !over(t.state) && fold(t.name) !== fold(name)), 'Exactly this task already exists.');
     need(all.filter(t => !over(t.state)).length < OPEN, 'There are already ' + OPEN + ' unfinished tasks. Finish or cancel some first.');
     const old = all.find(t => fold(t.name) === fold(name) && t.state === 'proposed' && t.owner === m.address);
@@ -193,8 +186,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const goal = m.address === LEAD ? store.goal(id)?.id ?? null : current(id, m.address)?.goal ?? null;
     // Until the plan is complete it waits for names, because those tasks may not exist yet.
     const waits = after.split(',').map(s => s.trim()).filter(Boolean);
-    return { made: store.addTask({ project: id, goal, owner: m.address, name, agent: who, tool: on, body, digest: sum, after: waits, ...how }), waits, name, picked, on: aiName({ tool: on, ...how }),
-      fresh: !before && !w && [why, reason && tool && providerName(chosen) + ' because: ' + reason].filter(Boolean).join('. ') };
+    return { made: store.addTask({ project: id, goal, owner: m.address, name, agent: who, tool: on, body, digest: sum, after: waits, model: use }), waits, name, picked, on: aiName({ tool: on, model: use }),
+      fresh: !before && !w && [why, reason && (tool || named) && (named?.name ?? providerName(chosen)) + ' because: ' + reason].filter(Boolean).join('. ') };
   }
 
   // Puts the waits in place, then asks the user or starts, whichever the mode says.
@@ -315,7 +308,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     if (w && isHeld(id, w.id)) return later(t, 'You have control of ' + t.agent);
     if (w && store.tasks(id).some(o => o.id !== t.id && o.workspace === w.id && active(o.state))) return later(t, 'Waiting for ' + t.agent + ' to finish its other task');
     const there = w && memberAt(id, w.id);
-    // This needs a better model than the one it runs on, so its conversation goes on in a new terminal.
+    // The orchestrator chose another model for this, so its conversation goes on in a new terminal.
     const better = there && !there.ended && there.tool === t.tool && !!t.model && t.model !== there.model;
     const free = there && !there.ended && there.tool === t.tool && !better;
     // It is still answering someone, and its files are about to change.
@@ -571,7 +564,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const taken = new Set(store.tasks(id).map(t => fold(t.name)));
     let name = w.name;
     for (let n = 2; taken.has(fold(name)); n++) name = w.name.slice(0, 35) + ' ' + n;
-    const t = store.task(store.addTask({ project: id, goal: null, owner: LEAD, name, agent: w.name, tool, body, digest: digest(body), after: [], ...modelFor(tool, 'normal', null, last ?? {}) }));
+    const t = store.task(store.addTask({ project: id, goal: null, owner: LEAD, name, agent: w.name, tool, body, digest: digest(body), after: [], model: last?.model }));
     // One the user opened themselves never heard how a task is reported.
     move(t, 'ready', { approved: 'user', workspace: w.id, ...(!last && { review: 'Run "buildspace brief" once. It says how to report this.' }), ...more });
     pump(id);
@@ -685,7 +678,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     ids.forEach(walk);
     store.setTask(t.id, { after: ids });
   }
-  function retry(m, name, tool, text = '', after) {
+  function retry(m, name, tool, text = '', after, model = '') {
     let t = mine(m, name);
     const id = m.project;
     need(['failed', 'blocked'].includes(t.state), t.name + ' is ' + stateName[t.state].toLowerCase() + ', so there is nothing to try again.');
@@ -700,18 +693,23 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const gone = t.after.map(store.task).filter(b => !b || b.state === 'cancelled');
     need(!gone.length, t.name + ' waits for ' + list(gone.map(b => b?.name ?? 'a task that is gone')) + ', which was cancelled. Say what it should wait for instead: buildspace retry ' + t.name + ' --after "...", or --after "" for nothing.');
     forgive(t);
+    const named = model && models ? models.find(model, tool) : null;
+    need(!model || !models || named, 'There is no model called ' + clip(plain(model), 60) + '. Choose one of these:\n' + (models ? choicesOf(tool ? [tool] : here ?? []) : ''));
+    tool ??= named?.tool;
+    need(!named || tool !== t.tool || named.id === t.model, 'It stays on its model when it is tried again on the same AI. For another model, cancel this and give ' + t.agent + ' a new task with --model.');
     if (tool && tool !== t.tool) {
+      need(!models || named || !models.choices(tool).length, 'Say which model takes over: --model <model>\n' + (models ? choicesOf([tool]) : ''));
       const { mode, tools } = rules(id);
       if (needsClick({ mode, tools, wanted: [tool] })) {
-        const sum = digest('switch', String(t.id), tool);
+        const sum = digest('switch', String(t.id), tool, named?.id ?? '');
         need(!store.lastDenied(id, sum), 'The user already said no to that.');
         need(!store.asks(id).some(a => a.digest === sum), 'The user hasn’t answered that yet.');
-        store.addAsk({ project: id, kind: 'switch', sender: m.address, body: { task: t.id, tool }, digest: sum });
+        store.addAsk({ project: id, kind: 'switch', sender: m.address, body: { task: t.id, tool, model: named?.id ?? null }, digest: sum });
         crew.changed(id);
         alert(id, { kind: 'needs-you', title: 'Switch ' + t.agent + ' to ' + providerName(tool) + '?', body: t.name + ': ' + (t.detail ?? ''), still: () => store.asks(id).some(a => a.digest === sum) });
         return 'The user has to agree before another AI sees this work. You will hear what they say.';
       }
-      switchTool(t, tool, 'mode');
+      switchTool(t, tool, named?.id ?? null, 'mode');
       return t.agent + ' continues on ' + providerName(tool) + ', in the same copy.';
     }
     move(t, t.after.some(x => store.task(x)?.state !== 'completed') ? 'dependency' : 'ready', { detail: null });
@@ -719,10 +717,9 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     pump(id);
     return t.name + ' is tried again.';
   }
-  const modelOn = (t, tool) => t.level && models ? models.pick(tool, t.level)?.id ?? null : null;
-  function switchTool(t, tool, approved) {
+  function switchTool(t, tool, model, approved) {
     const why = 'Another AI (' + providerName(t.tool) + ') started this and couldn’t go on. What it did is in this copy. Look at that first, then continue.';
-    move(t, t.after.some(x => store.task(x)?.state !== 'completed') ? 'dependency' : 'ready', { tool, model: modelOn(t, tool), approved, detail: null, review: [why, t.review].filter(Boolean).join('\n\n') });
+    move(t, t.after.some(x => store.task(x)?.state !== 'completed') ? 'dependency' : 'ready', { tool, model, approved, detail: null, review: [why, t.review].filter(Boolean).join('\n\n') });
     store.log(t.project, 'switched', { task: t.id, who: t.agent, detail: t.tool + ' to ' + tool });
     pump(t.project);
   }
@@ -944,7 +941,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         const t = store.task(a.body.task);
         if (!['failed', 'blocked'].includes(t.state)) { store.decide(askId, 'expired'); crew.changed(id); throw new Error('That is out of date. ' + t.agent + ' is ' + stateName[t.state].toLowerCase() + ' now.'); }
         store.decide(askId, yes ? 'approved' : 'denied');
-        if (yes) switchTool(t, a.body.tool, 'user');
+        if (yes) switchTool(t, a.body.tool, a.body.model ?? null, 'user');
         else mail.post(id, { from: 'user', to: a.sender, kind: 'decision', wake: true, body: '## The user said no to ' + providerName(a.body.tool) + ' for “' + t.name + '”' });
       } else {
         store.decide(askId, yes ? 'approved' : 'denied');
@@ -1034,7 +1031,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
 
   return {
     user, observe, left, reopened, copyFinished, turnEnded, current, overview, mergeOrder, pump,
-    held: isHeld, agentsText, choiceText, levelText, look,
+    held: isHeld, agentsText, choiceText, modelText, look,
     taskText,
     // → text for the AI. m is who BuildSpace knows it is.
     async handle(m, command, args, toolOf) {
@@ -1046,7 +1043,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           if (goal) { need(goal.state === 'planning', 'The current objective isn’t finished: ' + clip(goal.text, 200) + '. Finish it first, or add tasks to it.'); expireAsks(id, 'plan changed', { plan: true }); store.setGoal(goal.id, { text: words }); }
           else store.addGoal(id, words);
           crew.changed(id);
-          return 'Noted. Now add the tasks, one command each:\nbuildspace task <name> --level <light|normal|hard> --task "everything it needs to know" [--after "<task>, <task>"]\nBuildSpace picks an AI for each new agent, and a model from the --level you give. Then run "buildspace go".';
+          return 'Noted. Now add the tasks, one command each:\nbuildspace task <name> --model <model> --why "<a few words>" --task "everything it needs to know" [--after "<task>, <task>"]\n' + (models ? 'Choose the model that fits each task. ' : 'BuildSpace picks an AI for each new agent. ') + 'Then run "buildspace go".';
         }
         case 'task': {
           need(goal, 'Say what the objective is first: buildspace plan "..."');
@@ -1099,7 +1096,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         case 'merge': return merge(m, args.name || args.task);
         case 'keep': return keep(m, args.name || args.task);
         case 'cancel': return cancel(m, args.name);
-        case 'retry': return retry(m, args.name, args.with ? toolOf(args.with) ?? need(false, 'Say which AI: claude, codex or antigravity.') : null, text, args.after);
+        case 'retry': return retry(m, args.name, args.with ? toolOf(args.with) ?? need(false, 'Say which AI: claude, codex or antigravity.') : null, text, args.after, args.model);
         case 'done': return done(m, args.report || args.task || args.name);
         case 'ask': {
           const words = args.task || args.report || args.name;
@@ -1174,12 +1171,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     // For the window.
     view(id) {
       const r = rules(id), goal = store.goal(id), last = goal ?? store.lastGoal(id), tasks = goal ? store.tasks(id) : [...(last ? store.tasksOf(last.id) : []), ...store.tasks(id).filter(t => !t.goal)];
-      const small = t => ({ id: t.id, name: t.name, agent: t.agent, tool: t.tool, level: t.level, model: models ? models.name(t.tool, t.model) : t.model, owner: t.owner, workspace: t.workspace, state: t.state, label: stateName[t.state], detail: t.detail, after: t.after.map(x => typeof x === 'string' ? x : store.task(x)?.name).filter(Boolean),
+      const small = t => ({ id: t.id, name: t.name, agent: t.agent, tool: t.tool, model: models ? models.name(t.tool, t.model) : t.model, owner: t.owner, workspace: t.workspace, state: t.state, label: stateName[t.state], detail: t.detail, after: t.after.map(x => typeof x === 'string' ? x : store.task(x)?.name).filter(Boolean),
         tests: t.checked?.status ?? null, body: t.body });
       return { mode: r.mode, hold: r.hold, reason: r.reason, tools: r.tools, checks: r.checks, minutes: r.minutes, most: r.most,
         goal: last && { id: last.id, text: last.text, state: last.state, question: last.question, report: last.report },
         tasks: tasks.map(small), held: store.held(id).map(h => h.workspace),
-        asks: store.asks(id).map(a => ({ id: a.id, kind: a.kind, from: nameAt(id, a.sender), ...(a.kind === 'plan' ? { tasks: joins(id, a.body.tasks.map(store.task)).map((j, i) => ({ ...small(store.task(a.body.tasks[i])), ...j })) } : a.kind === 'switch' ? { task: small(store.task(a.body.task)), tool: a.body.tool, model: models?.name(a.body.tool, modelOn(store.task(a.body.task), a.body.tool)) ?? null } : { commands: a.body.commands }) })) };
+        asks: store.asks(id).map(a => ({ id: a.id, kind: a.kind, from: nameAt(id, a.sender), ...(a.kind === 'plan' ? { tasks: joins(id, a.body.tasks.map(store.task)).map((j, i) => ({ ...small(store.task(a.body.tasks[i])), ...j })) } : a.kind === 'switch' ? { task: small(store.task(a.body.task)), tool: a.body.tool, model: models?.name(a.body.tool, a.body.model) ?? null } : { commands: a.body.commands }) })) };
     },
   };
 }

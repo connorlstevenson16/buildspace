@@ -7,13 +7,13 @@ export function parseAntigravityModels(text) {
   return String(text ?? '').split(/\r?\n/).map(l => /^\s*([a-z0-9][a-z0-9._-]*)\s*\t\s*(\S.*?)\s*$/i.exec(l)).filter(Boolean).map(([, id, name]) => ({ id, name }));
 }
 
-// Its models come in a family with a thinking effort at the end. It lists its newest family first
-// (Helium before Hydrogen). An unknown line-up gets whatever Antigravity uses by itself.
-export function antigravityLevels(models) {
-  const effort = m => /-(low|medium|high|xhigh)$/.exec(m.id)?.[1], first = models.find(effort);
-  if (!first) return {};
-  const family = first.id.slice(0, -effort(first).length - 1), pick = (...wanted) => wanted.map(e => models.find(m => m.id === family + '-' + e)).find(Boolean) ?? first;
-  return { light: pick('medium', 'high'), normal: pick('high', 'xhigh'), hard: pick('xhigh', 'high') };
+// Its models come in families with a thinking effort at the end. Antigravity says nothing about what they
+// are good at, so this does, for the ones known on 2026-12-22. New ones are listed without a word.
+const NOTES = [[/neon/i, 'Google’s strongest, for hard work'], [/helium/i, 'fast, for everyday work. Weaker than Fable, Astra or Neon, also at its highest effort'], [/hydrogen/i, 'older and weaker than Helium']];
+export function antigravityChoices(models) {
+  const families = new Map();
+  for (const { id } of models) { const f = id.replace(/-(low|medium|high|xhigh)$/, ''); families.set(f, [...(families.get(f) ?? []), id]); }
+  return [...families].map(([f, ids]) => ({ ids, note: NOTES.find(([like]) => like.test(f))?.[1] ?? '' }));
 }
 
 export function antigravityModels({ env, run = execFile, platform = process.platform } = {}) {

@@ -324,15 +324,9 @@ Owner: a Claude orchestrator opened only Claude agents (13 of 13 tasks in one pr
 ## A model that fits each task, and alerts for every question • 2026-12-22
 
 Owner: show which model a new agent will use, and choose it with more thought. Reading a document shouldn't take Fable. When in doubt, the better model.
-- The orchestrator says how hard each task is (`--level`, required). BuildSpace picks the model, because the orchestrator doesn't know which AI will get the task or what that AI offers.
-
-| | Claude Code | Codex | Antigravity |
-|---|---|---|---|
-| light | Haiku | newest Sol | newest family, medium effort |
-| normal | Opus | its strongest (Astra) | high effort |
-| hard | Fable | its strongest (Astra) | extra high effort |
-
+- The orchestrator chooses the model for each new agent (`--model`), which also decides the AI. BuildSpace gives it the list each AI offers this account, with a note on what each model is good at. A first version had BuildSpace turn a difficulty level into a model, but then a hard task could land on Gemini Helium just because it was Antigravity's turn.
+- It still sees how the latest agents were spread over the AIs, and is asked to even that out when models fit equally well. That is advice now, not a rule.
 - Codex's list comes from its own `models_cache.json`, Antigravity's from `agy models`. Without a list, that AI starts with its usual model.
 - Database version 15.
 - Alerts: permission questions in Codex and Antigravity turned the row amber but never raised an alert. Fixed. Anything that needs the user while they are in the app now alerts once after they leave.
-- Limits: the level is the orchestrator's judgement. A model the user picks by hand in an agent's terminal is lost when BuildSpace opens that agent again. The whole path hasn't been tried with real agents yet.
+- Limits: the choice is the orchestrator's judgement, and the notes on Gemini and Claude models are BuildSpace's own, so they need an update when new ones come out. A model the user picks by hand in an agent's terminal is lost when BuildSpace opens that agent again. The whole path hasn't been tried with real agents yet.

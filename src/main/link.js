@@ -15,7 +15,7 @@ export function parseRequest(raw) {
   try { body = JSON.parse(raw); } catch { return null; }
   if (!body || !commands.includes(body.command)) return null;
   const args = {};
-  for (const key of ['name', 'with', 'task', 'after', 'agent', 'report', 'new', 'why', 'level', 'model', 'pid']) {
+  for (const key of ['name', 'with', 'task', 'after', 'agent', 'report', 'new', 'why', 'model', 'pid']) {
     const value = body.args?.[key];
     if (value === undefined) continue;
     if (typeof value !== 'string' || value.includes('\0')) return null;

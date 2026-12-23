@@ -22,20 +22,20 @@ buildspace sync                       bring the main branch and the finished wor
 buildspace wait                       ends when there is news for you. For Antigravity, which runs it in the background
 
 Handing out work
-buildspace start <name> --level <light|normal|hard> --task "..."     one agent with one task. BuildSpace picks the AI and the model
-buildspace start <task> --agent <name> --level <...> --task "..."     more work for an agent you already have. It waits its turn
+buildspace start <name> --model <model> --task "..."     one agent with one task. "buildspace brief" lists the models
+buildspace start <task> --agent <name> --task "..."     more work for an agent you already have. It waits its turn
 buildspace plan "..."                 set the objective for a plan with several tasks
-buildspace task <name> --level <light|normal|hard> --task "..." [--after "a, b"] [--agent <name>]     add a task to it
+buildspace task <name> --model <model> --task "..." [--after "a, b"] [--agent <name>]     add a task to it
 buildspace go                         start the plan
 buildspace accept <task>              the reported work is good
 buildspace revise <task> --task "..."     ask for changes
 buildspace answer|tell <agent> --task "..."     answer a question, or send a message
   --new "why"                         with start or task: a new agent, although one already knows that part
-  --level <light|normal|hard>         with start or task: how hard it is, which decides the model. In doubt, the higher one
-  --model <name>                      with start or task: exactly this model, when the user asked for it
-  --with <claude|codex|antigravity>   with start or task: this AI, when there is a reason for it
-  --why "..."                         that reason. Needed for your own AI when the others got fewer agents
-buildspace retry <task> [--with <ai>] [--task "..."] [--after "a, b"]     try a stopped task again
+  --model <model>                     with start or task: the model that fits it. It also says which AI. An agent
+                                      that goes on keeps its model without this, and changes to it with this
+  --with <claude|codex|antigravity>   with start or task: the AI, when it has no list of models
+  --why "..."                         why this model. The user sees it. Needed for your own AI when the others got fewer agents
+buildspace retry <task> [--with <ai> --model <model>] [--task "..."] [--after "a, b"]     try a stopped task again
 buildspace cancel <task>
 buildspace merge <agent>              put its finished work into the main branch, when the user just told you to
 buildspace keep <agent>               don't merge it after all
@@ -59,7 +59,7 @@ if (!hook && !known.includes(command)) fail('Unknown command.\n\n' + HELP);
 
 const args = {}, words = [];
 for (let i = 0; i < rest.length; i++) {
-  const option = /^--(with|task|after|agent|report|new|why|level|model)$/.exec(rest[i])?.[1];
+  const option = /^--(with|task|after|agent|report|new|why|model)$/.exec(rest[i])?.[1];
   if (option) args[option] = rest[++i] ?? '';
   else words.push(rest[i]);
 }

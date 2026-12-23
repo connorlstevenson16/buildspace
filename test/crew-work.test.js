@@ -1166,48 +1166,60 @@ const someModels = async () => { const m = createModels({
   codex: async () => [{ id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' }, { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }],
   antigravity: async () => ['high', 'xhigh', 'medium', 'low'].map(e => ({ id: 'gemini-helium-' + e, name: 'Gemini Helium (' + e + ')' })) }); await m.look(); return m; };
 
-test('each task says how hard it is, and the user sees which model that means', async t => {
+test('the orchestrator chooses the model of each new agent, and the user sees it with the reason', async t => {
   const x = setup(t, { mode: 'approval', installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
-  assert.match(await x.ask(m, 'brief'), /light: only reading[^\n]*\(Haiku, GPT-6\.2-Sol, Gemini Helium \(medium\)\)[\s\S]*hard: [^\n]*\(Fable, GPT-6\.3-Astra[\s\S]*when in doubt, take the higher level/);
+  const brief = await x.ask(m, 'brief');
+  for (const part of [/You choose the model/, /Claude Code: fable \(the most capable/, /Codex: gpt-6\.3-astra/, /Antigravity: gemini-helium-high, /, /When in doubt, take the better model/]) assert.match(brief, part);
   await x.ask(m, 'plan', { name: 'Build' });
-  for (const level of [undefined, 'easy']) await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read', level }), /how hard it is with --level[\s\S]*When in doubt, take the higher one/);
-  await x.ask(m, 'task', { name: 'Docs', task: 'Read the docs', with: 'claude', level: 'light' });
-  await x.ask(m, 'task', { name: 'Core', task: 'Design it', with: 'claude', level: 'Hard' });
-  await x.ask(m, 'task', { name: 'Page', task: 'Build it', with: 'codex', level: 'normal', why: 'x' });
-  // One the user named. That also says which AI.
-  await x.ask(m, 'task', { name: 'Named', task: 'Do it', model: 'sonnet' });
-  await assert.rejects(x.ask(m, 'task', { name: 'Odd', task: 'Do it', level: 'light', model: 'gpt-99' }), /no model called gpt-99[\s\S]*Haiku/);
+  await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read' }), /Say which model[\s\S]*When in doubt, the better one[\s\S]*haiku/);
+  await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read', with: 'claude' }), /Say which model/);
+  await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read', model: 'gpt-99' }), /no model called gpt-99[\s\S]*haiku/);
+  await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read', with: 'codex', model: 'haiku' }), /no model called haiku in Codex/);
+  await x.ask(m, 'task', { name: 'Docs', task: 'Read the docs', model: 'haiku', why: 'only reads' });
+  await x.ask(m, 'task', { name: 'Core', task: 'Design it', model: 'Fable' });
+  await x.ask(m, 'task', { name: 'Page', task: 'Build it', model: 'gemini-helium-xhigh' });
+  await x.ask(m, 'task', { name: 'Page checks', agent: 'Page', task: 'Check it' }); // the same agent again, on the same model
   await x.ask(m, 'go');
-  assert.deepEqual(x.view().asks[0].tasks.map(o => [o.name, o.tool, o.model, o.level]), [['Docs', 'claude-code', 'Haiku', 'light'], ['Core', 'claude-code', 'Fable', 'hard'], ['Page', 'codex', 'GPT-6.3-Astra', 'normal'], ['Named', 'claude-code', 'Sonnet', 'normal']]);
+  assert.deepEqual(x.view().asks[0].tasks.map(o => [o.name, o.tool, o.model]), [['Docs', 'claude-code', 'Haiku'], ['Core', 'claude-code', 'Fable'], ['Page', 'antigravity', 'Gemini Helium (xhigh)'], ['Page checks', 'antigravity', 'Gemini Helium (xhigh)']]);
+  assert.equal(x.view().asks[0].tasks[0].why, 'Haiku because: only reads');
   assert.match(x.s.notes.at(-1).body, /Docs \(Claude Code, Haiku\)/);
   assert.equal(x.s.notes.at(-1).still(), true);
   x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle();
   assert.equal(x.s.notes.at(-1).still(), false);
   const line = name => x.s.terms.get(x.find(name).term).spec.args.at(-1);
   assert.match(line('Docs'), / --model haiku /);
-  assert.match(line('Page'), / --model gpt-6\.3-astra /);
+  assert.match(line('Page'), / --model gemini-helium-xhigh /);
   assert.doesNotMatch(x.s.terms.get(m.term).spec.args.at(-1), /--model/); // the user's own choice
 });
 
 test('no to one model isn’t no to another, and the same one isn’t asked again', async t => {
-  const x = setup(t, { mode: 'approval', installed: async () => ['claude-code'], models: await someModels() }), m = x.lead('claude-code'), docs = level => x.ask(m, 'start', { name: 'Docs', with: 'claude', task: 'Read', level });
-  await docs('hard'); x.crew.user.decide(x.project.id, x.view().asks[0].id, false);
-  await assert.rejects(docs('hard'), /already said no/);
-  await docs('light');
+  const x = setup(t, { mode: 'approval', installed: async () => ['claude-code'], models: await someModels() }), m = x.lead('claude-code'), docs = model => x.ask(m, 'start', { name: 'Docs', task: 'Read', model });
+  await docs('fable'); x.crew.user.decide(x.project.id, x.view().asks[0].id, false);
+  await assert.rejects(docs('fable'), /already said no/);
+  await docs('haiku');
   assert.equal(x.view().asks[0].tasks[0].model, 'Haiku');
 });
 
-test('an agent that goes on gets a better model when it needs one, never a weaker one', async t => {
+test('an AI that doesn’t list its models starts with the user’s usual one', async t => {
+  const models = createModels({ codex: async () => [], antigravity: async () => [] });
+  const x = setup(t, { installed: async () => ALL, models }), m = x.lead('claude-code');
+  await x.ask(m, 'start', { name: 'Docs', with: 'codex', task: 'Read' }); await x.settle();
+  assert.deepEqual([x.task('Docs').tool, x.task('Docs').model], ['codex', null]);
+  assert.doesNotMatch(x.s.terms.get(x.find('Docs').term).spec.args.at(-1), /--model/);
+});
+
+test('an agent that goes on keeps its model, or changes to another one between its turns', async t => {
   const x = setup(t, { installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
-  const next = async (name, level) => { x.s.commits.set('w1', name); await x.ask(x.find('Docs-reader'), 'done', { report: 'ok' }); await x.ask(m, 'accept', { name: x.store.tasks(x.project.id).at(-1).name }); await x.ask(m, 'start', { name, agent: 'Docs-reader', task: 'Do ' + name, level }); await x.settle(); };
-  await x.ask(m, 'start', { name: 'Docs-reader', with: 'claude', task: 'Read', level: 'light' }); await x.settle();
+  const next = async (name, model) => { x.s.commits.set('w1', name); await x.ask(x.find('Docs-reader'), 'done', { report: 'ok' }); await x.ask(m, 'accept', { name: x.store.tasks(x.project.id).at(-1).name }); await x.ask(m, 'start', { name, agent: 'Docs-reader', task: 'Do ' + name, model }); await x.settle(); };
+  await x.ask(m, 'start', { name: 'Docs-reader', task: 'Read', model: 'haiku' }); await x.settle();
   x.see({ name: 'Orchestrator' }, { name: 'Docs-reader' });
   const first = x.find('Docs-reader').term;
-  await next('More', 'light');
-  assert.equal(x.find('Docs-reader').term, first); // nothing changed, so it goes on where it is
+  await next('More');
+  assert.deepEqual([x.find('Docs-reader').term, x.task('More').model], [first, 'haiku']); // it goes on where it is
+  await assert.rejects(x.ask(m, 'start', { name: 'Odd', agent: 'Docs-reader', task: 'Odd', model: 'gpt-6.3-astra' }), /already runs on Claude Code/);
   // Not while it is in the middle of something or the user types there.
   x.see({ name: 'Docs-reader', appState: 'working' });
-  await next('Core', 'hard');
+  await next('Core', 'fable');
   assert.deepEqual([x.find('Docs-reader').term, x.task('Core').detail], [first, 'Waiting for Docs-reader to finish its turn']);
   x.see({ name: 'Docs-reader', appState: 'idle' }); x.crew.typed(first); await x.later(6_000);
   assert.equal(x.find('Docs-reader').term, first);
@@ -1216,18 +1228,26 @@ test('an agent that goes on gets a better model when it needs one, never a weake
   assert.notEqual(now.term, first);
   assert.equal(x.s.terms.has(first), false); // one conversation, never open twice
   assert.match(x.s.terms.get(now.term).spec.args.at(-1), /^claude --resume Docs-reader .*--model fable/);
-  x.s.running.delete(first); x.s.running.set(now.term, 'Docs-reader');
-  await x.ask(now, 'done', { report: 'ok' }); await x.ask(m, 'accept', { name: 'Core' });
-  await x.ask(m, 'start', { name: 'Small', agent: 'Docs-reader', task: 'Small', level: 'light' }); await x.settle();
-  assert.deepEqual([x.task('Small').model, x.find('Docs-reader').term], ['fable', now.term]);
 });
 
 test('an agent the user opened keeps the model it has', async t => {
   const x = setup(t, { installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
   await x.crew.openAgent(x.project.id, { name: 'Mine', tool: 'claude-code' });
   x.see({ name: 'Orchestrator' }, { name: 'Mine' }); await x.says(m);
-  await x.ask(m, 'start', { name: 'Next', agent: 'Mine', task: 'Go on', level: 'hard' }); await x.settle();
+  await x.ask(m, 'start', { name: 'Next', agent: 'Mine', task: 'Go on' }); await x.settle();
   assert.deepEqual([x.task('Next').model, x.task('Next').state, x.find('Mine').term], [null, 'assigned', 2]);
+});
+
+test('another AI that takes over gets a model of its own', async t => {
+  const x = setup(t, { mode: 'approval', installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
+  await x.ask(m, 'start', { name: 'Core', task: 'Build', model: 'haiku' }); x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle();
+  x.see({ name: 'Orchestrator' }, { name: 'Core', problem: { id: 'p', limit: true, text: 'limit' } }); await x.settle();
+  await assert.rejects(x.ask(m, 'retry', { name: 'Core', with: 'codex' }), /which model takes over[\s\S]*astra/);
+  await assert.rejects(x.ask(m, 'retry', { name: 'Core', model: 'opus' }), /stays on its model/);
+  await x.ask(m, 'retry', { name: 'Core', model: 'astra' });
+  assert.deepEqual([x.view().asks[0].tool, x.view().asks[0].model], ['codex', 'GPT-6.3-Astra']);
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle();
+  assert.match(x.s.terms.get(x.find('Core').term).spec.args.at(-1), /^codex .* --model gpt-6\.3-astra/);
 });
 
 test('a permission question in Codex or Antigravity alerts the user once', async t => {
