@@ -15,7 +15,7 @@ import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
 import { createClosedChats, endChat } from './closed-chats.js';
 import { sessionCapabilities } from './session-capabilities.js';
-import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, session, Menu } from 'electron';
 import { transitions, sessionStates, describe, shouldAlert, teamWants, createMissed } from './notify.js';
 import { createModels } from './models.js';
 import { removeStrayShortcuts } from './stray-shortcut.js';
@@ -25,6 +25,7 @@ import { writeFileSync, existsSync } from 'node:fs';
 import { openDb } from './db.js';
 import { createClaudeCodeAdapter, childEnv, MAX_TASK_CHARS } from './adapters/claude-code/index.js';
 import { createMonitor } from './monitor.js';
+import { quitCleanly } from './quit.js';
 import { createCodexAdapter } from './adapters/codex/index.js';
 import { createAntigravityAdapter } from './adapters/antigravity/index.js';
 import { combineAdapters } from './adapters/combined.js';
@@ -262,6 +263,7 @@ function createWindow() {
     cb({ cancel: !/^(file|devtools|blob|data):/i.test(details.url) });
   });
   if (db.getSetting('window.maximized')) win.maximize();
+  win.on('closed', () => { win = null; }); // work that is still ending must not reach for it
   win.on('close', (e) => {
     // Plain terminals die with the window, and unsaved edits would be lost: ask in the page first
     // (never a native dialog).
@@ -1213,22 +1215,22 @@ async function captureForDev(out, js) {
   app.quit();
 }
 
-// Quitting directly (Cmd+Q with nothing open, or a script) never reports "all windows closed", so
-// both ways end here. A terminal left open would keep the app waiting for it forever.
-let shutDown = false;
-function shutdown() {
-  if (shutDown) return;
-  shutDown = true;
-  adapter.managed?.shutdown();
-  crew?.shutdown(); // before the terminals go, so this doesn't look like every agent crashed
-  terminals?.closeAll();
-  links?.close();
-  teams?.work.stopTests();
-  monitor?.stop();
-  db?.close();
-}
-app.on('will-quit', shutdown);
-app.on('window-all-closed', () => {
-  shutdown();
-  app.quit();
+quitCleanly(app, {
+  async stop() {
+    adapter.managed?.shutdown();
+    crew?.shutdown(); // before the terminals go, so this doesn't look like every agent crashed
+    monitor?.stop();
+    teams?.work.stopTests();
+    const gone = (await terminals?.closeAll()) ?? true;
+    links?.close();
+    db?.close(); // last: until here something may still save
+    return gone;
+  },
+  // Everything is saved by now. The page's own small settings (sidebar width) are written out first.
+  force() {
+    log('a terminal did not end, so the app ends itself');
+    session.defaultSession.flushStorageData();
+    process.kill(process.pid, 'SIGKILL');
+  },
+  log,
 });

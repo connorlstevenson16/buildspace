@@ -90,6 +90,7 @@ A desktop workspace for coding from the terminal across projects: terminals, fil
 - For UI checks without touching real data: `BUDDY_DATA_DIR=<scratch> BUDDY_CAPTURE=<out.png> [BUDDY_CAPTURE_JS=…] electron .`
   - If the capture hangs (another window covers it), add `--disable-features=CalculateNativeWinOcclusion`.
   - When launching from a Claude Code session, unset `CODEX*`, `CLAUDE*` and `TERM_PROGRAM*` first.
+- **Quitting** (`src/main/quit.js`): Electron may end only after every terminal has really ended (`closeAll`), or node-pty's threads can hang or crash it and a process without a window stays behind. Start every pty through `start` in `terminal.js`, and end each only once: a second `kill` crashes the app. The database closes last.
 
 ## Installed app
 - `npm run install-app` / `npm run uninstall-app` (scripts/). Per-user, no admin. Re-run install-app after code changes, with the app closed.

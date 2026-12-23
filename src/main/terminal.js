@@ -7,13 +7,27 @@ import { createTabRegistry } from './tab-registry.js';
 // A quick reply is typed as one line: line breaks and control characters (Esc, Ctrl+C…) become spaces.
 export const oneLine = (text) => String(text).replace(/\p{Cc}+/gu, ' ');
 
+const running = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
+
 const PTY_OPTS = { name: 'xterm-256color', cols: 120, rows: 32, useConpty: true };
 
 export function createTerminalHost({ send, log = () => {} }) {
   const registry = createTabRegistry();
   const procs = new Map(); // tab id -> pty
+  const live = new Set(); // every pty that hasn't ended yet, also one whose tab is already closed
 
+  function start(spec) {
+    const proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
+    live.add(proc);
+    proc.onExit(() => live.delete(proc));
+    return proc;
+  }
+
+  // Once each: ending the same Windows terminal twice crashes the whole app.
+  const killed = new WeakSet();
   function kill(proc) {
+    if (killed.has(proc)) return;
+    killed.add(proc);
     try {
       proc.kill();
     } catch {
@@ -27,7 +41,7 @@ export function createTerminalHost({ send, log = () => {} }) {
   function open(spec, { label, shortId = null, key = null, kind = 'attach', replaceShellId = null, team = false, onExit } = {}) {
     let proc;
     const { tab, evicted, full, replaced } = registry.add({ label, shortId, key, cwd: spec.cwd ?? null, kind, replaceShellId, team }, () => {
-      proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
+      proc = start(spec);
     });
     if (full) throw Object.assign(new Error('All terminal tabs are in use. Close one first.'), { code: 'TOO_MANY' });
     if (replaced != null) close(replaced, { alreadyRemoved: true });
@@ -85,8 +99,16 @@ export function createTerminalHost({ send, log = () => {} }) {
     }
   }
 
-  function closeAll() {
+  // For quitting. → true once every terminal has really ended, false if one is still there after `limit` ms.
+  async function closeAll(limit = 4000) {
+    const pids = [...live].map((proc) => proc.pid), end = Date.now() + limit;
     for (const id of [...procs.keys()]) close(id);
+    for (const proc of live) kill(proc); // a quick reply that was still being typed
+    while (live.size || pids.some(running)) {
+      if (Date.now() > end) return false;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return true;
   }
 
   // Close the tab attached to a given agent, if any (before stop/finish/pop out).
@@ -111,7 +133,7 @@ export function createTerminalHost({ send, log = () => {} }) {
   // Used by the quick-reply box when no tab is open for that agent. Never for permission prompts.
   async function sendOnce(spec, text, stillAllowed) {
     let exited = false;
-    const proc = pty.spawn(spec.file, spec.args, { ...PTY_OPTS, cwd: spec.cwd, env: spec.env });
+    const proc = start(spec);
     proc.onExit(() => (exited = true));
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     try {
