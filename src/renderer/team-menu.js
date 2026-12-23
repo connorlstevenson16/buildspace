@@ -2,6 +2,7 @@
 // to the project's name, and the cards it opens. Everything here only asks the main process.
 import { showModal } from './modal.js';
 import { askText, holdText, modeText, providerName } from '../shared/crew-view.js';
+import { outline } from '../shared/outline.js';
 
 const TOOLS = ['claude-code', 'codex', 'antigravity'];
 
@@ -9,13 +10,26 @@ export function createTeamMenu({ h, teamOf }) {
   const api = window.buddy;
   const oops = (res, title = 'That didn’t work') => res.ok || showModal({ icon: '!', color: '#fbbf24', title, body: res.error, actions: [{ label: 'OK' }] });
 
+  // What an AI wrote, as labels, numbers and bullets instead of one block. No word is left out.
+  function written(text) {
+    const box = h('div', { class: 'plan-body' });
+    let list = null;
+    for (const b of outline(text)) {
+      if (b.kind !== 'point') { list = null; box.append(h(b.kind === 'label' ? 'h4' : 'p', {}, b.text)); continue; }
+      const tag = b.n ? 'OL' : 'UL';
+      if (list?.tagName !== tag) box.append(list = h(tag.toLowerCase(), {}));
+      list.append(h('li', { value: b.n }, b.text, b.more.length > 0 && h('ul', {}, b.more.map(m => h('li', {}, m)))));
+    }
+    return box;
+  }
+
   // A task, folded: its name, who does it and what it waits for. The full text is one click away.
   const taskItem = (t, states) => h('li', { class: 'plan-item' },
     h('details', {},
       h('summary', {},
         h('span', { class: 'plan-name' }, t.name),
         h('span', { class: 'plan-sub' }, [t.agent !== t.name && t.agent, providerName(t.tool), states && t.label, states && t.detail, t.after.length > 0 && 'after ' + t.after.join(', ')].filter(Boolean).join(' · '))),
-      h('p', { class: 'plan-body' }, t.body)));
+      written(t.body)));
   const planList = (tasks, states = false) => h('ol', { class: 'plan-list' }, tasks.map(t => taskItem(t, states)));
 
   // What the orchestrator wants to do. Nothing happens until the user picks an answer.
@@ -39,7 +53,7 @@ export function createTeamMenu({ h, teamOf }) {
     await showModal({
       icon: '✦', color: '#7c9cff', title: goal?.text ?? 'What the team is doing', wide: true,
       body: [goal?.question && h('p', { class: 'clash-note' }, 'It asks: ' + goal.question),
-        goal?.report && h('p', { class: 'plan-body' }, goal.report),
+        goal?.report && written(goal.report),
         tasks.length ? planList(tasks, true) : 'Nothing has been handed out yet.'],
       actions: [{ label: 'Close' }],
     });
