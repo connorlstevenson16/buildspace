@@ -306,3 +306,10 @@ Owner: "pretty much all my instruction should go through orchestrator". This rep
 - `merge` (orchestrator, user's turn only, any mode), `keep`, and `tell` for agents without a task. New agents still need what the mode says.
 - An alert follows the orchestrator's answer to a report, not the report itself, so the user hears one voice.
 - Limit: BuildSpace knows that the user wrote, not what they wrote. A misunderstanding in that turn could merge the wrong agent. The merge is local, announced, and can be undone in Git.
+
+## One agent for each part of the project • 2026-12-22
+
+Owner: every new step on the same feature opened another terminal. Now the agent that knows a part goes on with it, in the same terminal, conversation and copy.
+- The orchestrator sees the agents it already has, closed ones too, with what each did. A new agent whose name or task looks like a known part is refused until it gives a reason (`--new`), which the plan card shows.
+- A busy agent finishes first, and the new task waits. Before it starts, the agent's copy gets the latest main branch. A clash there is its first job.
+- Limits: the match is a guess from the names. An agent merged with **Review** has no copy left, so it can't be continued. Not yet tried with real AIs.
