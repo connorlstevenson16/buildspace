@@ -199,9 +199,13 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 3. When splitting the work would help, it makes a plan with agents. How much it may do without asking is up to you, see below. Each agent opens in its own terminal with its own copy of the project, and starts on its task.
 4. Click any agent, in the sidebar, the tabs or the galaxy, to watch it. Click the project's name at the top to get back to the galaxy.
 5. When an agent reports its work, the orchestrator reads it, asks for changes or accepts it. Tasks that were waiting for it then start.
-6. When everything is accepted, the orchestrator tells you what was done and in which order to merge. Choose **Review** on a row to see the changes and merge them. Your own branch changes only when you merge.
+6. When everything is accepted, the orchestrator tells you what was done and in which order to merge. Tell it to merge, or choose **Review** on a row to see the changes and merge them yourself. Your own branch changes only when you say so.
 
 **Already have a main chat in this project?** Make it the orchestrator. Right-click it and choose **Make orchestrator…**, or choose **Use a chat you already have…** under **Start orchestrator**. BuildSpace closes it where it runs and opens the same conversation again with its new role, so it still knows everything. It must be idle, and a Claude Code chat that is open outside BuildSpace has to be closed there first. If it worked on a branch of its own, you see how many commits aren't in your main branch yet, because new agents start without them.
+
+**You can steer everything from the orchestrator's chat.** "Tell Data to use CSV files" reaches that agent, also when it had finished or you opened it yourself. "Merge Data" merges its work into your branch, or does so as soon as the work is finished and accepted. If it clashes, nothing changes and the agent solves it in its own copy first. After such a merge the copy stays until you remove it with **Review**. Nothing is ever pushed.
+
+**You hear about news.** When an agent reports and the orchestrator has looked at it, you get an alert with what it says, or a note at the top of the window if you're in BuildSpace. The orchestrator stays amber until you open it.
 
 The orchestrator sees your other chats in the project, what each said last, and what they finish later. It can't give them work: only you talk to those. For work it should hand out, let it open agents.
 
@@ -217,7 +221,7 @@ The small menu next to the project's name:
 | **Approval-based** (the default) | It proposes a plan or an agent. You see it next to its name and say yes or no, once for the whole plan. Nothing opens before that. |
 | **Autonomous** | It plans, opens agents, hands out work, checks it and asks for changes without asking you. |
 
-Whatever you choose, only you can merge, throw work away, answer permission questions or change this menu. BuildSpace itself checks this for every request, so an AI can't talk its way around it. You can switch while agents work, and it counts from that moment. Nothing is closed or lost.
+Whatever you choose, nothing is merged unless you say so, and only you can throw work away, answer permission questions or change this menu. The orchestrator can merge only while it answers a message you typed, never because an agent reported something. BuildSpace itself checks this for every request, so an AI can't talk its way around it. You can switch while agents work, and it counts from that moment. Nothing is closed or lost.
 
 The same menu has **Pause the team**, **Stop the team** and **Team settings**: which AIs it may open, the commands that test the work, and an optional limit on how many agents work at once. There's no fixed limit otherwise. When memory, disk space or processor time run short, new agents wait in line.
 

@@ -7,7 +7,7 @@ import { openDb } from '../src/main/db.js';
 import { git, gitOk } from '../src/main/git.js';
 import { matchProject } from '../src/main/state.js';
 import { createMonitor } from '../src/main/monitor.js';
-import { createWorkspace, workspaceBusy, verifyWorkspace, workspacePresent, reviewWorkspace, finishWorkspace } from '../src/main/workspaces.js';
+import { createWorkspace, workspaceBusy, verifyWorkspace, workspacePresent, reviewWorkspace, finishWorkspace, mergeSaved, commitWork } from '../src/main/workspaces.js';
 
 async function setup(t) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'buildspace-wt-'));
@@ -119,6 +119,37 @@ test('an unrelated dirty project, active session or changed base prevents merge'
   await run('switch', '-c', 'another-target');
   assert.match((await review()).blocked, /Switch the project back/);
   assert.equal(await fs.readFile(path.join(w.root, 'app.txt'), 'utf8'), 'workspace\n');
+});
+
+test('a merge through the orchestrator takes one saved commit and removes nothing', async t => {
+  const { db, p, run } = await setup(t), main = () => run('rev-parse', 'HEAD').then(s => s.trim());
+  const w = await createWorkspace(db, p, 'Agent', { ai: true });
+  const put = (dir, name, text) => fs.writeFile(path.join(dir, name), text), land = commit => mergeSaved(db, p, w, commit);
+  const step = () => db.listProjects()[0].workspaces.find(o => o.id === w.id).step ?? null;
+  await put(w.root, 'app.txt', 'agent\n'); await put(w.root, 'ignored.txt', 'local only');
+  const saved = await commitWork(p, w, 'Work');
+  await put(w.root, 'later.txt', 'not saved yet\n');
+  await put(p.path, 'pending.txt', 'mine'); const before = await main();
+  await assert.rejects(land(saved), /aren’t committed/);
+  await fs.rm(path.join(p.path, 'pending.txt'));
+  await run('switch', '-qc', 'other'); await assert.rejects(land(saved), /another branch/); await run('switch', '-q', 'main');
+  await assert.rejects(mergeSaved(db, p, p.workspaces[0], saved), /Only an agent’s own copy/);
+  assert.equal(await main(), before);
+  const done = await land(saved);
+  assert.deepEqual([done.base, done.commit, step()], ['main', await main(), null]);
+  assert.equal((await fs.readFile(path.join(p.path, 'app.txt'), 'utf8')).trim(), 'agent');
+  assert.equal(await fs.stat(path.join(p.path, 'later.txt')).catch(() => null), null);
+  assert.deepEqual(await Promise.all(['ignored.txt', 'later.txt'].map(f => fs.readFile(path.join(w.root, f), 'utf8'))), ['local only', 'not saved yet\n']);
+  assert.ok(workspacePresent(p, w));
+  assert.equal((await land(saved)).already, true);
+  // It can go on in the same copy. A clash is taken back completely.
+  await put(w.root, 'app.txt', 'agent again\n'); const next = await commitWork(p, w, 'More');
+  await put(p.path, 'app.txt', 'mine\n'); await run('commit', '-qam', 'mine'); const mine = await main();
+  await assert.rejects(land(next), /Merge aborted/);
+  assert.deepEqual([await main(), await run('status', '--porcelain'), step()], [mine, '', null]);
+  await put(w.root, 'app.txt', 'x\n'); await put(w.root, '.env', 'x'); await gitOk(w.root, ['add', '-Af'], 'add'); await gitOk(w.root, ['commit', '-qm', 'secret'], 'commit');
+  await assert.rejects(land((await gitOk(w.root, ['rev-parse', 'HEAD'], 'head')).trim()), /secrets/);
+  assert.equal(await main(), mine);
 });
 
 test('merge preserves ignored files and other isolated workspaces', async t => {

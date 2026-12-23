@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('buddy', {
   onCopiesChanged: (cb) => subscribe('copies:changed', cb),
   onCrewOpened: (cb) => subscribe('crew:opened', cb),
   onCrewChanged: (cb) => subscribe('crew:changed', cb),
+  onCrewNews: (cb) => subscribe('crew:news', cb),
+  viewing: (termId) => ipcRenderer.send('term:viewing', termId),
   onCrewSignal: (cb) => subscribe('crew:signal', cb),
   setTeamMode: (projectId, input) => ipcRenderer.invoke('team:mode', projectId, input),
   decideAsk: (projectId, askId, yes) => ipcRenderer.invoke('team:decide', projectId, askId, yes),

@@ -103,7 +103,7 @@ test('in the shell Claude Code uses, a text is only ever a text', { skip: proces
 
 test('only known commands and plain text get through', () => {
   assert.deepEqual(parseRequest('{"command":"team","args":{"who":"x"}}'), { command: 'team', args: {} });
-  for (const bad of ['', '[]', 'null', '{"command":"merge"}', '{"command":"start","args":{"name":5}}', '{"command":"start","args":{"task":"a\\u0000b"}}'])
+  for (const bad of ['', '[]', 'null', '{"command":"discard"}', '{"command":"start","args":{"name":5}}', '{"command":"start","args":{"task":"a\\u0000b"}}'])
     assert.equal(parseRequest(bad), null);
 });
 

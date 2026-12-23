@@ -13,7 +13,7 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
   if (first) t.after(() => db.close());
   const project = first ? db.addProject('Demo', 'C:\\demo') : db.listProjects()[0], store = db.crew();
   if (first) store.setRules(project.id, { mode, tools });
-  const s = { time: Date.now(), terms: new Map(), running: new Map(), rows: new Map(), copies: [], brought: [], alerts: [], woken: [], signals: [], commits: new Map(), dead: new Set(), clash: [], tests: [], testing: [], full: null, saved: 0 };
+  const s = { time: Date.now(), terms: new Map(), running: new Map(), rows: new Map(), copies: [], brought: [], alerts: [], woken: [], signals: [], commits: new Map(), dead: new Set(), clash: [], tests: [], testing: [], full: null, saved: 0, landed: [], main: 'main', notes: [], watched: null };
   let n = 0, l = 0;
   const crew = createCrew({ store, projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }), now: () => s.time,
     copies: { latest: () => ({ base: 'main', copies: {} }), fresh: async () => ({ base: 'main', copies: {} }), text: async () => ({ files: [], hidden: [], patch: '' }) },
@@ -26,10 +26,12 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
       return w;
     },
     git: { tip: async w => s.commits.get(w.id) ?? 'base', save: async (_p, w) => { if (s.saveError) throw new Error(s.saveError); return s.commits.get(w.id) ?? 'base'; }, between: async (_w, a, b) => a === b ? [] : [{ kind: 'changed', path: 'a.js' }],
-      bring: async (_p, w, commit) => { s.brought.push([w.name, commit]); return s.clash; }, contains: async (_w, a, b) => b.includes('+' + a), mainTip: async () => 'main', notable: async () => ({ rules: s.rules ?? [], tests: [] }) },
+      bring: async (_p, w, commit) => { s.brought.push([w.name, commit]); return s.clash; }, contains: async (_w, a, b) => b.includes('+' + a), mainTip: async () => s.main, notable: async () => ({ rules: s.rules ?? [], tests: [] }), notableIn: async () => ({ rules: s.rules ?? [], tests: [] }) },
+    watching: term => s.watched === term,
+    land: async (_id, copy, commit) => { if (s.landError) throw new Error(s.landError); if (s.landClash) return { base: 'main', clash: s.landClash.splice(0) }; s.landed.push([copy, commit]); s.main += '+' + commit; return { base: 'main', commit: 'merge-' + s.landed.length }; },
     checks: async (cmds, cwd, _minutes, signal) => { s.testing.push([cmds, cwd]); s.onCheck?.(signal); return s.tests.shift() ?? { status: 'passed', output: 'ok' }; },
     resources: resources ?? { full: async () => s.full, tooFast: times => times.length >= 6 },
-    alive: pid => !s.dead.has(pid), wake: { codex: async m => { s.woken.push(m.name); return s.wakes ?? true; } }, alert: (_id, a) => s.alerts.push(a.title), passed: (_id, from, to) => s.signals.push(from + '>' + to),
+    alive: pid => !s.dead.has(pid), wake: { codex: async m => { s.woken.push(m.name); return s.wakes ?? true; } }, alert: (_id, a) => { s.alerts.push(a.title); s.notes.push(a); }, passed: (_id, from, to) => s.signals.push(from + '>' + to),
     sessionIn: term => s.running.get(term) ?? null, opened() {} });
   const list = () => crew.list(project.id), find = name => list().find(m => m.name === name), task = name => store.tasks(project.id).find(t => t.name === name) ?? store.tasksOf(store.lastGoal(project.id)?.id ?? 0).find(t => t.name === name);
   const ask = (m, command, args = {}) => crew.handle(m.id, { command, args });
@@ -41,7 +43,9 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
   const lead = (tool = 'codex') => { crew.openLead(project.id, tool); return find('Orchestrator'); };
   const plan = async (m, ...tasks) => { await ask(m, 'plan', { name: 'Build it' }); for (const [name, after = '', more = {}] of tasks) await ask(m, 'task', { name, with: 'codex', task: 'Do ' + name, after, ...more }); const said = await ask(m, 'go'); await settle(); return said; };
   const finish = async name => { const m = find(name), w = m.workspace; s.commits.set(w, (s.commits.get(w) ?? 'c') + '-' + ++s.saved); return ask(m, 'done', { report: name + ' works' }); };
-  return { ...s, s, db, store, crew, project, list, find, task, ask, see, settle, later, lead, plan, finish, view: () => crew.view(project.id), rules: patch => store.setRules(project.id, patch) };
+  // The user writes to it: keys in its terminal, then the message arrives.
+  const says = async m => { crew.typed(m.term); return ask(m, 'hook'); };
+  return { ...s, says, s, db, store, crew, project, list, find, task, ask, see, settle, later, lead, plan, finish, view: () => crew.view(project.id), rules: patch => store.setRules(project.id, patch) };
 }
 
 test('every command is decided by who asks, the mode and what the user has on hold', () => {
@@ -57,8 +61,15 @@ test('every command is decided by who asks, the mode and what the user has on ho
   for (const command of ['plan', 'task', 'go', 'checks', 'finish']) assert.match(no('agent', command), /Only the orchestrator/);
   assert.match(no('agent', 'start', { held: true }), /took control/);
   for (const command of ['done', 'ask', 'blocked', 'note', 'brief', 'updates']) for (const mode of ['manual', 'approval', 'autonomous']) for (const hold of [null, 'paused', 'stopped']) assert.equal(no('subagent', command, { mode, hold }), null);
-  // Nothing an AI can send changes a mode, answers for the user, merges or throws work away.
-  for (const command of ['mode', 'approve', 'merge', 'discard', 'resume', 'pause', 'control', 'orchestrator', 'constructor']) {
+  // A merge needs the user's own message, whatever the mode. Only the orchestrator can pass it on.
+  for (const mode of ['manual', 'approval', 'autonomous']) for (const hold of [null, 'paused', 'stopped']) {
+    assert.match(no('orchestrator', 'merge', { mode, hold }), /Only the user decides what is merged/);
+    assert.equal(no('orchestrator', 'merge', { mode, hold, byUser: true }), null);
+    for (const kind of ['agent', 'subagent']) assert.ok(no(kind, 'merge', { mode, hold, byUser: true }));
+  }
+  assert.deepEqual(parseRequest(JSON.stringify({ command: 'merge', args: { name: 'A', byUser: true } })), { command: 'merge', args: { name: 'A' } });
+  // Nothing an AI can send changes a mode, answers for the user or throws work away.
+  for (const command of ['mode', 'approve', 'discard', 'resume', 'pause', 'control', 'orchestrator', 'constructor']) {
     assert.equal(commands.includes(command), false);
     assert.ok(no('orchestrator', command), command);
     assert.equal(parseRequest(JSON.stringify({ command, args: {} })), null);
@@ -906,6 +917,155 @@ test('amber is only for what needs the user', async t => {
   assert.equal(look()[2], 'needs-you');
   await x.ask(m, 'ask', { name: 'Which one?' });
   assert.equal(look()[0], 'needs-you');
+});
+
+test('the user is told when the orchestrator has heard from an agent', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead('claude-code');
+  const wait = x.ask(m, 'hook-wait');
+  await x.says(m); await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle();
+  const news = () => x.s.notes.filter(a => /^News/.test(a.title)), amber = () => x.crew.settled({ projects: [{ id: x.project.id, sessions: [...x.s.rows.values()] }] }).projects[0].sessions.find(s => s.key === 'Orchestrator').appState;
+  await x.ask(m, 'hook-end');
+  x.see({ name: 'Orchestrator', completion: 't1', lastText: 'Opened Data.' }, { name: 'Data', appState: 'working' });
+  await x.later(20_000);
+  assert.deepEqual([news().length, amber()], [0, 'idle']); // its answer to the user is nobody's news
+  await x.finish('Data'); x.see({ name: 'Data' }); await x.later(5_000);
+  assert.match(await wait, /Data reports/);
+  assert.equal(news().length, 0); // it hasn't said anything about it yet
+  x.see({ name: 'Orchestrator', appState: 'working', completion: null }); assert.equal(news().length, 0);
+  x.see({ name: 'Orchestrator', completion: 't2', lastText: 'Data finished the importer.\nShall I merge it?' });
+  assert.deepEqual(news(), [{ kind: 'finished', news: true, title: 'News about Data', body: 'Data finished the importer. Shall I merge it?' }]);
+  assert.deepEqual([amber(), x.view().news, x.crew.roleOf(x.project.id, 'Orchestrator').told], ['needs-you', true, true]);
+  await x.later(60_000); assert.equal(news().length, 1); // once
+  x.crew.looked(m.term);
+  assert.deepEqual([amber(), x.view().news], ['idle', false]);
+  // Right in front of them: nothing to mark.
+  const again = x.ask(m, 'hook-wait'); x.s.watched = m.term;
+  await x.ask(m, 'revise', { name: 'Data', task: 'more' }); await x.finish('Data'); await x.later(20_000);
+  assert.match(await again, /Data reports/);
+  x.see({ name: 'Orchestrator', completion: 't3', lastText: 'Again.' });
+  assert.deepEqual([news().at(-1).news, x.view().news], [false, false]);
+});
+
+test('news the orchestrator tells the user itself isn’t announced twice', async t => {
+  const x = setup(t), m = x.lead();
+  await x.plan(m, ['A']); x.see({ name: 'Orchestrator', completion: 't1' }, { name: 'A' });
+  await x.finish('A'); await x.later(20_000); assert.deepEqual(x.s.woken, ['Orchestrator']);
+  await x.ask(m, 'hook'); await x.ask(m, 'accept', { name: 'A' }); await x.ask(m, 'finish', { report: 'Built' }); await x.ask(m, 'hook-end');
+  x.see({ name: 'Orchestrator', completion: 't2', lastText: 'Built' });
+  assert.deepEqual(x.s.alerts.filter(a => /News|finished/.test(a)), ['Your team finished']);
+  assert.equal(x.view().news, true); // but it is marked
+});
+
+test('a merge happens on the user’s word to the orchestrator, and never without it', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead();
+  await x.says(m); await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle(); await x.ask(m, 'hook-end');
+  x.see({ name: 'Orchestrator' }, { name: 'Data' });
+  await x.finish('Data'); await x.later(20_000); assert.deepEqual(x.s.woken, ['Orchestrator']);
+  // The report woke it. Whatever that says, this isn't the user speaking, also not when they press a key right then.
+  x.crew.typed(m.term); await x.ask(m, 'hook');
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /Only the user decides what is merged/);
+  await x.ask(m, 'accept', { name: 'Data' });
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /Only the user decides/);
+  await x.ask(m, 'hook-end'); await x.ask(m, 'hook'); // a message nobody typed
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /Only the user decides/);
+  await assert.rejects(x.ask(x.find('Data'), 'merge', { name: 'Data' }), /Only the orchestrator/);
+  assert.deepEqual(x.s.landed, []);
+  await x.says(m); x.s.rules = ['package.json'];
+  assert.match(await x.ask(m, 'merge', { name: 'data' }), /merged into main[\s\S]*Nothing was pushed[\s\S]*package\.json/);
+  assert.deepEqual([x.s.landed, x.s.alerts.at(-1), !!x.find('Data')], [[['w1', 'c-1']], 'Data is merged into main', true]);
+  assert.match(await x.ask(m, 'merge', { name: 'Data' }), /already in main/);
+  assert.equal(x.s.landed.length, 1);
+  await x.ask(m, 'hook-end');
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /Only the user decides/); // that turn is over
+});
+
+test('whose turn it is, for AIs that have no hook for it or are woken by one', async t => {
+  // Antigravity: only the start of a turn right after typing shows that the user wrote.
+  const x = setup(t), m = x.lead('antigravity');
+  await x.crew.openAgent(x.project.id, { name: 'Data', tool: 'codex' }); x.s.commits.set('w1', 'c');
+  x.see({ name: 'Orchestrator' }, { name: 'Data' });
+  x.see({ name: 'Orchestrator', appState: 'working' }); // nobody typed
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /Only the user decides/);
+  x.see({ name: 'Orchestrator' }); x.crew.typed(m.term); x.see({ name: 'Orchestrator', appState: 'working' });
+  assert.match(await x.ask(m, 'merge', { name: 'Data' }), /merged into main/);
+  x.see({ name: 'Orchestrator' });
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /Only the user decides/);
+  // Claude Code: the user's turn was cut off without a word, and then a report wakes it.
+  const y = setup(t), c = y.lead('claude-code'), wait = y.ask(c, 'hook-wait');
+  await y.says(c); await y.ask(c, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  y.see({ name: 'Orchestrator' }, { name: 'Data' });
+  y.s.time += 21_000; y.see(); y.s.time += 21_000; y.see();
+  await y.finish('Data'); await y.later(20_000);
+  assert.match(await wait, /Data reports/);
+  await y.ask(c, 'accept', { name: 'Data' });
+  await assert.rejects(y.ask(c, 'merge', { name: 'Data' }), /Only the user decides/);
+  await y.ask(c, 'hook'); // it can run its own hook, but it can't press keys
+  await assert.rejects(y.ask(c, 'merge', { name: 'Data' }), /Only the user decides/);
+  assert.deepEqual(y.s.landed, []);
+});
+
+test('work that isn’t finished is merged once it is accepted, unless the user changes their mind', async t => {
+  const x = setup(t), m = x.lead();
+  await x.says(m); await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' }); await x.ask(m, 'start', { name: 'Page', with: 'codex', task: 'y' });
+  x.see({ name: 'Orchestrator', appState: 'working' }, { name: 'Data', appState: 'working' }, { name: 'Page', appState: 'working' });
+  for (const name of ['Data', 'Page']) assert.match(await x.ask(m, 'merge', { name }), /as soon as it is reported and you accept it/);
+  assert.match(await x.ask(m, 'team'), /Data: working\. The user wants it merged/);
+  assert.match(await x.ask(m, 'keep', { name: 'Page' }), /isn’t merged/);
+  await assert.rejects(x.ask(m, 'keep', { name: 'Page' }), /Nothing of Page/);
+  await x.ask(m, 'hook-end');
+  await x.finish('Data'); await x.finish('Page');
+  assert.deepEqual(x.s.landed, []); // reported isn't accepted
+  assert.match(await x.ask(m, 'accept', { name: 'Data' }), /accepted[\s\S]*merged into main/);
+  await x.ask(m, 'accept', { name: 'Page' });
+  assert.deepEqual(x.s.landed, [['w1', 'c-1']]);
+});
+
+test('a clash or failing tests stop a merge, and a clash is solved in the agent’s own copy', async t => {
+  const x = setup(t), m = x.lead();
+  await x.says(m); await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  x.see({ name: 'Orchestrator', appState: 'working' }, { name: 'Data' });
+  await x.finish('Data'); await x.ask(m, 'accept', { name: 'Data' });
+  x.s.landError = 'The project folder has changes that aren’t committed.';
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /aren’t committed/);
+  x.s.landError = null; x.s.landClash = ['a.js'];
+  assert.match(await x.ask(m, 'merge', { name: 'Data' }), /clashes with main in a\.js, so nothing was merged[\s\S]*solving that/);
+  x.s.landClash = null; await x.settle();
+  assert.deepEqual([x.task('Data 2').state, x.task('Data 2').merge, x.list().length], ['assigned', 1, 2]);
+  assert.match(await x.ask(x.find('Data'), 'updates'), /buildspace sync/);
+  await x.finish('Data');
+  assert.match(await x.ask(m, 'accept', { name: 'Data 2' }), /merged into main/);
+  assert.equal(x.s.landed.length, 1);
+  // Changed after it was accepted: the tests have to pass on what is really merged.
+  x.rules({ checks: ['npm test'] }); x.s.commits.set('w1', 'later'); x.s.tests = [{ status: 'failed', output: 'boom' }];
+  await assert.rejects(x.ask(m, 'merge', { name: 'Data' }), /tests fail on this version, so nothing was merged:\n> boom/);
+  assert.equal(x.s.landed.length, 1);
+  await x.ask(m, 'merge', { name: 'Data' });
+  assert.deepEqual(x.s.landed.at(-1), ['w1', 'later']);
+});
+
+test('the user reaches every agent through the orchestrator, but only by saying so', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead();
+  await x.crew.openAgent(x.project.id, { name: 'Mine', tool: 'codex' });
+  x.see({ name: 'Orchestrator' }, { name: 'Mine', appState: 'working' });
+  await assert.rejects(x.ask(m, 'tell', { name: 'Mine', task: 'Rename it' }), /no agent called Mine that you handed out/);
+  await x.says(m);
+  await assert.rejects(x.ask(m, 'merge', { name: 'Mine' }), /in the middle of something/);
+  assert.match(await x.ask(m, 'tell', { name: 'mine', task: 'Rename it' }), /Mine gets this as a task called “Mine”/);
+  await x.settle();
+  assert.deepEqual([x.view().asks.length, x.list().length, x.task('Mine').state], [0, 2, 'assigned']); // nobody new, so no click
+  const mine = x.find('Mine');
+  assert.match(await x.ask(mine, 'updates'), /# Your task\nRename it[\s\S]*buildspace brief/);
+  assert.match(await x.ask(mine, 'brief'), /How to report/);
+  await x.finish('Mine'); await x.ask(m, 'accept', { name: 'Mine' });
+  assert.match(await x.ask(m, 'tell', { name: 'Mine', task: 'And test it' }), /“Mine 2”/); // finished before, same agent
+  await x.settle();
+  await x.crew.user.takeControl(x.project.id, mine.workspace);
+  await x.finish('Mine').catch(() => {});
+  await assert.rejects(x.ask(m, 'tell', { name: 'Mine', task: 'More' }), /took control/);
+  // A subagent's work belongs to its agent.
+  await assert.rejects(x.ask(m, 'merge', { name: 'Nobody' }), /no agent called Nobody/);
 });
 
 test('large teams stay quick', async t => {

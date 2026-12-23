@@ -209,6 +209,43 @@ export function workspaceBusy(project, w, tabs, sessions, unsaved) {
   return null;
 }
 
+// Puts one commit of a copy into the project's branch. A clash is taken back completely.
+async function mergeTip(db, project, w, tip, onto, hooks) {
+  db.noteWorkspace(project.path, w.id, { at: 'merging', tip, onto });
+  const merged = await git(project.path, ['merge', '--no-overwrite-ignore', '--no-ff', '--no-edit', '-m', 'Merge ' + w.name + ' (BuildSpace)', tip], { hooks, timeout: LONG })
+    .catch(err => ({ code: -1, stderr: err.message }));
+  if (merged.code === 0) return;
+  let conflicts;
+  try {
+    conflicts = (await run(project.path, ['diff', '--name-only', '--diff-filter=U'])).trim();
+  } finally {
+    if ((await git(project.path, ['rev-parse', '--verify', '-q', 'MERGE_HEAD'])).code === 0) {
+      await run(project.path, ['merge', '--abort']);
+    }
+  }
+  if (!(await status(project.path)).length) db.noteWorkspace(project.path, w.id, null);
+  throw new Error(conflicts ? 'Merge aborted. Resolve conflicts in the workspace first.\n' + conflicts : merged.stderr || merged.stdout);
+}
+
+// The user told their orchestrator to merge an agent's work. Exactly this saved commit goes in, and
+// nothing is removed: the copy, its branch and its terminal stay until the user cleans up with Review.
+export async function mergeSaved(db, project, w, commit) {
+  if (!w.ai || w.team) throw new Error('Only an agent’s own copy can be merged this way.');
+  if (w.step) throw new Error('This copy isn’t whole. The user has to click Review on its row.');
+  await verifyWorkspace(project, w);
+  await ensureIdle(project.path);
+  if (await ref(project.path) !== w.base) throw new Error('The project folder is on another branch. Switch it back to ' + w.base + ' before merging.');
+  if ((await status(project.path)).length) throw new Error('The project folder has changes that aren’t committed. Commit or stash them before merging.');
+  if (!await contains(w.root, commit, 'HEAD')) throw new Error('That work isn’t in this copy anymore.');
+  const onto = await head(project.path);
+  if (await contains(project.path, commit, onto)) return { base: w.base, commit: onto, already: true };
+  const secret = (await changesBetween(w, await forkOf(w), commit)).find(f => f.kind !== 'deleted' && looksSecret(f.path));
+  if (secret) throw new Error(secret.path + ' looks like it holds secrets. The user has to look at it first.');
+  await mergeTip(db, project, w, commit, onto, false);
+  db.noteWorkspace(project.path, w.id, null);
+  return { base: w.base, commit: await head(project.path) };
+}
+
 export async function finishWorkspace(db, project, w, { action, version, typed }, checkBusy) {
   const discard = action === 'discard';
   // Your repository's hooks run for your own work, never for an agent's.
@@ -241,21 +278,7 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
       throw new Error('The target branch changed. Review again.');
     }
     await ensureIdle(project.path);
-    db.noteWorkspace(project.path, w.id, { at: 'merging', tip, onto: report.baseHash });
-    const merged = await git(project.path, ['merge', '--no-overwrite-ignore', '--no-ff', '--no-edit', '-m', 'Merge ' + w.name + ' (BuildSpace)', tip], { hooks, timeout: LONG })
-      .catch(err => ({ code: -1, stderr: err.message }));
-    if (merged.code !== 0) {
-      let conflicts;
-      try {
-        conflicts = (await run(project.path, ['diff', '--name-only', '--diff-filter=U'])).trim();
-      } finally {
-        if ((await git(project.path, ['rev-parse', '--verify', '-q', 'MERGE_HEAD'])).code === 0) {
-          await run(project.path, ['merge', '--abort']);
-        }
-      }
-      if (!(await status(project.path)).length) db.noteWorkspace(project.path, w.id, null);
-      throw new Error(conflicts ? 'Merge aborted. Resolve conflicts in the workspace first.\n' + conflicts : merged.stderr || merged.stdout);
-    }
+    await mergeTip(db, project, w, tip, report.baseHash, hooks);
   }
 
   try {

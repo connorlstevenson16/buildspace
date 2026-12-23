@@ -125,7 +125,18 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
     for (const other of spare) other.done(text && 'What you were waiting for came through your other "buildspace wait". Nothing to do here.');
   }
 
+  // The orchestrator is about to hear something without the user being there. What it says about
+  // it afterwards is news for them. Changes the user made themselves and plain reminders aren't.
+  function expect(m, rows) {
+    const real = rows.filter(r => r.sender !== 'user' && r.kind !== 'message');
+    if (m.address !== LEAD || !real.length) return;
+    m.news ??= { before: sessionOf(m)?.completion ?? null, tasks: new Set(), told: false };
+    for (const r of real) if (r.task) m.news.tasks.add(r.task);
+  }
+
   async function wakeUp(m, rows) {
+    m.byUser = false; // whatever it does next answers its team, not the user
+    expect(m, rows);
     m.lastWake = now();
     m.errors = sessionOf(m)?.problem ? (m.errors ?? 0) + 1 : 0;
     m.wakes = [...(m.wakes ?? []).filter(t => now() - t < WAKES.ms), now()];
@@ -152,7 +163,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
   }
 
   return {
-    post, take, seen, settle, waiting, release, listening,
+    post, take, seen, settle, waiting, release, listening, expect,
     // Its terminal closed. What it never picked up is for whoever works there next.
     lose(m) { for (const req of [...m.flying?.keys() ?? []]) settle(m, req, false); },
     idle,

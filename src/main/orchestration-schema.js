@@ -261,6 +261,9 @@ const migrations = [`
     task INTEGER, who TEXT, type TEXT NOT NULL, detail TEXT, created INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX crew_log_project ON crew_log(project,seq);
+`, `
+  -- The user told the orchestrator to merge this once it is accepted.
+  ALTER TABLE crew_tasks ADD COLUMN merge INTEGER NOT NULL DEFAULT 0;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

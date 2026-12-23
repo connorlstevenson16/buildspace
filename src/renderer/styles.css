@@ -304,6 +304,12 @@ button.crumb:hover { background: rgba(255, 255, 255, 0.07); }
 .notice { padding: 8px 14px; font-size: 12.5px; color: var(--text-2); max-width: 420px; }
 .notice.error { color: #fecaca; background: #2a1418d9; }
 .notice b { color: var(--text); font-weight: 600; }
+/* An orchestrator's news while something else is on screen. Above the terminals, in the free strip over them. */
+.news { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; width: min(520px, calc(100% - 32px)); pointer-events: none; }
+.news-note { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 9px 12px 9px 16px; border-radius: 14px; background: #1b1a14f2; box-shadow: var(--shadow-1), inset 0 0 0 1px #fbbf2455; }
+.news-text { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-2); }
+.news-text b { display: block; color: var(--text); font-weight: 600; }
+.news-text span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* First-run checks: what's missing and how to fix it */
 .setup-card {

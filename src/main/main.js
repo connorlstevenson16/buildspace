@@ -9,7 +9,7 @@ import { queueNews } from './adapters/codex/queue.js';
 import { changesIn, createCopyWatch } from './clash.js';
 import { createLinks } from './link.js';
 import { createLocks } from './locks.js';
-import { bulkIn, createWorkspace, ignoreBulk, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace, workspaceTip } from './workspaces.js';
+import { bulkIn, createWorkspace, ignoreBulk, mergeSaved, reviewWorkspace, finishWorkspace, workspaceBusy, workspacePresent, workspaceChanges, verifyWorkspace, workspaceTip } from './workspaces.js';
 import { mendWorkspace, repairWorkspace } from './mend.js';
 import { pastSessions } from './history.js';
 import { openSession } from './open-session.js';
@@ -110,6 +110,7 @@ let crew = null; // the orchestrator and agents, each in a terminal of its own
 let links = null;
 let copyWatch = null; // which copies would clash if they were merged now
 let closeConfirmed = false; // you confirmed closing while plain terminals or unsaved files were open
+let viewing = null; // the terminal on screen, as the page last said
 let unsavedFiles = 0; // files with unsaved edits in the Files view (reported by the page)
 // Claude Code sessions can be started, stopped and merged; Codex and Antigravity sessions are
 // only watched (and reopened with `codex resume` / `agy --resume` in a visible tab).
@@ -333,11 +334,28 @@ function registerIpc() {
       return createWorkspace(db, p, name, { ai: true, start: w ? await workspaceTip(w) : null });
     }),
     git: copyWork, checks: runChecks, resources, locked: (id, fn) => locks.run(id, fn),
+    watching: (termId) => termId === viewing && windowFocused(),
+    // The user told the orchestrator to merge an agent's work. crew-rules.js decides whether they really did.
+    land: (id, copyId, commit) => locks.run(id, async () => {
+      const p = projectById(id), w = owned(p, copyId);
+      if (unsavedFiles) throw new Error('The user has edits in Files that aren’t saved yet. They have to be saved first.');
+      const clash = (await copyWatch.fresh(id)).copies[w.id]?.clashes.find((c) => c.with === null);
+      if (clash) return { base: w.base, clash: clash.files };
+      const done = await mergeSaved(db, p, w, commit);
+      copyWatch.fresh(id).catch(() => {}); // the others may clash with what was just merged
+      monitor.refresh().catch(() => {});
+      return done;
+    }),
     // Codex has a command of its own for this. Claude Code is woken by its hook, and Antigravity by the end of its `buildspace wait`.
     wake: { codex: (m) => queueNews(m.session?.replace(/^codex-/, ''), { cwd: projectById(m.project)?.path, env: childEnv() }) },
     alert: (id, ev) => {
       const prefs = readSettings(db), p = projectById(id);
-      if (!p || prefs['alerts.team'] === 'quiet' || !shouldAlert(ev, prefs, windowFocused())) return;
+      if (!p || prefs['alerts.team'] === 'quiet') return;
+      if (!shouldAlert(ev, prefs, windowFocused())) {
+        // In the app already, but looking at something else: a note in the window instead of a desktop alert.
+        if (ev.news && windowFocused() && shouldAlert(ev, prefs, false)) send('crew:news', { projectId: id, title: ev.title, body: ev.body ?? '' });
+        return;
+      }
       showAlert({ title: ev.title + ' · ' + p.name, body: ev.body ?? '' }, crew.list(id).find((m) => m.kind === 'orchestrator')?.session ?? null, prefs);
     },
     // A message that was really handed over, for the line between two planets.
@@ -899,6 +917,10 @@ function registerIpc() {
   ipcMain.on('term:input', (_e, id, data) => {
     if (typedByHand(data)) crew.typed(Number(id));
     terminals.write(id, data);
+  });
+  ipcMain.on('term:viewing', (_e, id) => {
+    viewing = Number.isInteger(id) ? id : null;
+    if (viewing !== null && windowFocused()) crew.looked(viewing);
   });
   ipcMain.on('term:resize', (_e, id, cols, rows) => terminals.resize(id, cols, rows));
   ipcMain.handle('term:close', (_e, id) => {

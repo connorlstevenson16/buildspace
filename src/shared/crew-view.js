@@ -4,7 +4,7 @@ export { providerName };
 export const modeText = {
   manual: { name: 'Manual', sub: 'You open agents and hand out the work' },
   approval: { name: 'Approval-based', sub: 'It makes a plan and you approve it' },
-  autonomous: { name: 'Autonomous', sub: 'It runs the team. Only you merge' },
+  autonomous: { name: 'Autonomous', sub: 'It runs the team. It merges only when you say so' },
 };
 const upper = s => s[0].toUpperCase() + s.slice(1);
 const many = (n, one, more = one + 's') => n + ' ' + (n === 1 ? one : more);
@@ -27,6 +27,7 @@ export function memberLine(team, m) {
   if (m.kind === 'orchestrator') {
     if (team.asks.length) return { text: askText(team.asks[0]).line, you: true };
     if (team.stuck?.includes(m.id)) return { text: 'News is waiting. Send it a message', you: true };
+    if (team.news && !(team.goal?.state === 'running' && team.goal.question)) return { text: 'Has news for you', you: true };
     const { goal, tasks } = team, done = tasks.filter(t => t.state === 'completed').length, of = tasks.filter(t => t.state !== 'cancelled').length;
     if (goal?.state === 'running' && goal.question) return { text: 'Has a question for you', you: true };
     if (goal?.state === 'running' && of) return { text: done + ' of ' + of + ' done' + (team.hold ? ' · ' + modeLabel(team) : '') };

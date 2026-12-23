@@ -111,6 +111,32 @@ window.buddy.onCrewSignal(({ projectId, from, to }) => {
   for (let i = signals.length; i--;) if (start - signals[i].start > 1300) signals.splice(i, 1);
   if (projectId === view.projectId && signals.length < 40) signals.push({ from, to, start });
 });
+// News from an orchestrator while you look at something else in the app. One per project, the newest.
+window.buddy.onCrewNews(({ projectId, title, body }) => {
+  const close = () => note.remove();
+  const note = h('div', { class: 'news-note', role: 'status', 'data-project': projectId },
+    h('div', { class: 'news-text' }, h('b', {}, title + ' · ' + (snapshot.projects.find((p) => p.id === projectId)?.name ?? '')), h('span', {}, body)),
+    h('button', { class: 'copy-btn', onclick: () => { close(); openLeadTab(projectId); } }, 'Open'),
+    h('button', { class: 'tt-close', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: close }, '✕'));
+  $('news').querySelector('[data-project="' + projectId + '"]')?.remove();
+  $('news').append(note);
+});
+function openLeadTab(projectId) {
+  const lead = tabs.find((t) => t.projectId === projectId && !t.ended && memberOf(t)?.kind === 'orchestrator');
+  if (!lead) return false;
+  activateTab(lead.id);
+  showSheet();
+  return true;
+}
+let reported = null;
+// Which terminal is on screen, so BuildSpace knows what you have already seen.
+function reportViewing() {
+  const now = sheetOpen ? activeTab : null;
+  if (now === reported) return;
+  window.buddy.viewing(reported = now);
+  const t = now != null && activeTabInfo();
+  if (t && memberOf(t)?.kind === 'orchestrator') $('news').querySelector('[data-project="' + t.projectId + '"]')?.remove();
+}
 const teamMenu = createTeamMenu({ h, teamOf });
 $('team-mode').onclick = (e) => currentProject() && teamMenu.open(e.currentTarget, currentProject().id);
 $('term-ask-open').onclick = () => activeTabInfo() && teamMenu.review(activeTabInfo().projectId);
@@ -539,6 +565,7 @@ function renderTabs() {
   $('term-end').hidden = t?.kind !== 'session' || t.ended || !s?.capabilities.stop;
   $('term-chip').hidden = sheetOpen || !tabs.length;
   $('term-chip-count').textContent = String(tabs.length);
+  reportViewing();
   markCurrentAgent();
 }
 // The claude running in this plain terminal becomes a background agent (same conversation),
@@ -1669,7 +1696,10 @@ addEventListener('keydown', (e) => {
 
 // Clicking a desktop alert brings you straight to that agent.
 window.buddy.onFocusSession((key) => {
-  if (!findSession(key)) return;
+  const found = findSession(key);
+  if (!found) return;
+  // An orchestrator's news is in its chat.
+  if (crewOf(found.p.id).some((m) => m.kind === 'orchestrator' && m.session === key) && openLeadTab(found.p.id)) return;
   hideSheet();
   filesView.hide();
   select(key);

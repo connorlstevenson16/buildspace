@@ -13,22 +13,29 @@ const leading = ['start', 'accept', 'revise', 'answer', 'tell', 'retry', 'cancel
 const planning = ['plan', 'task', 'go', 'finish', 'checks'];
 // About its own work. Always recorded, also while everything is on hold.
 const working = ['done', 'ask', 'blocked', 'note', 'check', 'sync'];
-export const commands = [...reading, ...leading, ...planning, ...working];
+// Only on the user's own word: the orchestrator may pass it on in the turn the user started by writing to it.
+const ordered = ['merge'];
+// Taking such an order back only ever makes less happen.
+const holding = ['keep'];
+export const commands = [...reading, ...leading, ...planning, ...working, ...ordered, ...holding];
 
 const allowed = {
-  orchestrator: new Set([...reading, ...leading, ...planning, 'ask', 'note']),
+  orchestrator: new Set([...reading, ...leading, ...planning, ...ordered, ...holding, 'ask', 'note']),
   agent: new Set([...reading, ...leading, ...working]),
   subagent: new Set([...reading, ...working]),
 };
 const starts = { orchestrator: 'agents', agent: 'subagents' };
 
 // → null when it may go ahead, or a sentence that says why not.
-export function refusal({ kind, command, mode, hold, reason, held = false }) {
+// `byUser`: the user wrote to it, and this is its answer. BuildSpace sees that itself. No AI can claim it.
+export function refusal({ kind, command, mode, hold, reason, held = false, byUser = false }) {
   if (!allowed[kind]?.has(command)) {
     if (kind === 'subagent' && command === 'start') return 'A subagent cannot open more subagents.';
     return kind === 'orchestrator' ? 'That command is for agents.' : 'Only the orchestrator can do that.';
   }
-  if (reading.includes(command) || working.includes(command)) return null;
+  if (reading.includes(command) || working.includes(command) || holding.includes(command)) return null;
+  // As good as their own click, so the mode and a pause change nothing about it.
+  if (ordered.includes(command)) return byUser ? null : 'Only the user decides what is merged, and this turn didn’t start with a message from them. Tell them what is ready, and merge it when they say so. If they just did, ask them to send it once more.';
   if (mode === 'manual') return 'This project is set to Manual, so only the user opens agents and hands out work. Suggest what you would do and let them decide. They can change the mode next to the project’s name.';
   if (hold) return 'The user has ' + (hold === 'stopped' ? 'stopped' : 'paused') + ' the team' + (reason ? ' (' + reason + ')' : '') + '. Nothing new can be handed out until they choose Resume. Only they can do that.';
   if (held) return 'The user took control of you, so you can’t direct anyone right now.';

@@ -24,9 +24,10 @@ const list = names => names.length < 2 ? names.join('') : names.slice(0, -1).joi
 const plain = f => f.replace(/[\x00-\x1f\x7f-\x9f]/g, '?');
 const fileNames = files => files.length ? files.slice(0, 12).map(f => f.kind + ' ' + plain(f.path)).join(', ') + (files.length > 12 ? ' and ' + (files.length - 12) + ' more' : '') : 'no files';
 
+// land(project id, copy id, commit): puts that commit into the user's own branch. → { base, commit } or { base, clash: [files] }
 // crew: { team, lead, sessionOf, launch, continueIn, closeTerm, openLead, changed }. git: see crew-copies.js.
-export function createWork({ store, mail, projects, crew, copy, git, checks, resources, locked = (_id, fn) => fn(), alert = () => {}, now = Date.now, log = () => {} }) {
-  const pumping = new Map(), again = new Set(), reminded = new Map(), testing = new Map(), fails = new Map(), lastPump = new Map(), watch = new Map(), accepting = new Set();
+export function createWork({ store, mail, projects, crew, copy, git, checks, resources, locked = (_id, fn) => fn(), land = async () => { throw new Error('Merging isn’t possible here.'); }, alert = () => {}, now = Date.now, log = () => {} }) {
+  const pumping = new Map(), again = new Set(), reminded = new Map(), testing = new Map(), fails = new Map(), lastPump = new Map(), watch = new Map(), accepting = new Set(), merging = new Set();
   const started = new Map(), oldProblem = new Map(); // task -> when it was handed out, and the error its agent had before that
   const projectOf = id => projects().find(p => p.id === id) ?? null;
   const rules = id => store.rules(id);
@@ -59,11 +60,15 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   function mine(m, name, what = 'task') {
     need(name, 'Say which ' + what + '. "buildspace team" lists them.');
     const all = store.tasks(m.project).filter(t => t.owner === m.address || m.address === LEAD);
-    const found = all.filter(t => fold(t.name) === fold(name)).at(-1) ?? all.filter(t => fold(t.agent) === fold(name) && !over(t.state)).at(-1) ?? all.filter(t => fold(t.agent) === fold(name)).at(-1);
+    // An agent that got more to do is meant with what it does now, not with its first task of the same name.
+    const found = (what === 'agent' ? all.filter(t => fold(t.agent) === fold(name) && !over(t.state)).at(-1) : null) ?? all.filter(t => fold(t.name) === fold(name)).at(-1) ?? all.filter(t => fold(t.agent) === fold(name) && !over(t.state)).at(-1) ?? all.filter(t => fold(t.agent) === fold(name)).at(-1);
     need(found, 'There is no ' + what + ' called ' + clip(plain(name), 60) + ' that you handed out. "buildspace team" lists them.');
     return found;
   }
   const notHeld = t => need(!isHeld(t.project, t.workspace), 'The user took control of ' + t.agent + '. You can’t direct it until they give it back.');
+
+  // The orchestrator tells the user something itself, so its reply isn't announced a second time.
+  const spoke = m => { if (m?.news) m.news.told = true; };
 
   // ---- Making a plan ----
   function addTask(m, { name = '', with: tool, task: body = '', after = '', agent }, toolOf) {
@@ -77,7 +82,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     // The same agent again: it keeps its copy, its conversation and its AI.
     const before = all.filter(t => fold(t.agent) === fold(who) && t.state !== 'cancelled' && fold(t.name) !== fold(name)).at(-1), w = project?.workspaces.find(w => fold(w.name) === fold(who));
     need(!before || before.owner === m.address, who + ' works for someone else. Pick another name.');
-    need(before || !w || store.lastTaskIn(id, w.id)?.owner === m.address || (w.ai && !store.inCopy(id, w.id)), who + ' is already open or has its own work. Pick another name.');
+    need(before || !w || store.lastTaskIn(id, w.id)?.owner === m.address || (w.ai && !store.inCopy(id, w.id)), who + ' is already open or has its own work. Pick another name. If the user wants ' + who + ' to do this, use "buildspace tell".');
     const kept = before?.tool ?? (w && store.inCopy(id, w.id)?.tool);
     need(chosen || kept, 'Say which AI: --with claude, codex or antigravity.');
     need(!chosen || !kept || chosen === kept, who + ' already runs on ' + providerName(kept) + '. Leave out --with, or pick another agent.');
@@ -115,6 +120,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     for (const t of ready) move(t, 'approval');
     store.addAsk({ project: id, kind: 'plan', sender: m.address, body: { tasks: ready.map(t => t.id) }, digest: sum });
     crew.changed(id);
+    if (m.address === LEAD) spoke(m);
     alert(id, { kind: 'needs-you', title: ready.length === 1 ? m.name + ' wants to open ' + ready[0].agent : m.name + ' has a plan for you', body: ready.map(t => t.name + ' (' + providerName(t.tool) + ')').join(', ') });
     return { asked: true, ready };
   }
@@ -350,6 +356,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       need(fresh.state === 'review' && fresh.result === t.result, t.name + ' changed meanwhile. Look at it again.');
       move(fresh, 'completed', { review: clip(report, 1000) || null, detail: null });
     } finally { accepting.delete(t.id); }
+    // The user already asked for it, so it goes in now. Whatever goes wrong there, the work stays accepted.
+    if (store.task(t.id).merge) note += ' ' + await orMail(m, landWork(id, w, t.result).catch(error => 'The user asked to merge it, but that didn’t work: ' + error.message), 'Merging it takes a while. You will hear how it went.', 'Merging ' + w.name);
     const next = store.tasks(id).filter(o => o.state === 'dependency' && o.after.includes(t.id));
     pump(id);
     const open = store.tasks(id).filter(o => o.goal === t.goal && !over(o.state));
@@ -397,8 +405,15 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     return t.agent + ' gets your answer.' + reach(t);
   }
   function tell(m, name, text) {
-    const t = mine(m, name, 'agent');
     need(text, 'Write your message: --task "..."');
+    // The user speaks through the orchestrator, so this reaches every agent, also one without a task.
+    const idle = m.byUser && m.address === LEAD && copyOf(m.project, name);
+    if (idle && !openIn(m.project, idle).length) {
+      fits(text);
+      const made = follow(m.project, idle, text);
+      return idle.name + ' gets this as a task called “' + made.name + '”. You hear when it reports.' + reach(made);
+    }
+    const t = mine(m, name, 'agent');
     // Not opened yet: it reads this together with its task.
     if (['dependency', 'ready'].includes(t.state)) {
       notHeld(t);
@@ -414,6 +429,112 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     tellAgent(t, 'message', '# Message about ' + t.name + '\n' + quote(text));
     return t.agent + ' gets your message.' + reach(t);
   }
+  // ---- What the user told the orchestrator to do ----
+  // An agent's own copy, by the agent's name.
+  const copyOf = (id, name) => projectOf(id)?.workspaces.find(w => fold(w.name) === fold(name) && w.ai && !w.team) ?? null;
+  const openIn = (id, w) => store.tasks(id).filter(t => (t.workspace === w.id || fold(t.agent) === fold(w.name)) && !over(t.state));
+  const forLead = (id, w) => {
+    const last = store.lastTaskIn(id, w.id);
+    need(!last || last.owner === LEAD, w.name + ' works for ' + nameAt(id, last?.owner) + ', and its work ends up in that copy. Name that agent instead.');
+    return last;
+  };
+  // A new task for an agent that has none, in the copy it already has. Nobody new is opened for it.
+  function follow(id, w, body, more = {}) {
+    const last = forLead(id, w), tool = store.inCopy(id, w.id)?.tool;
+    need(tool, 'No AI has worked in the copy of ' + w.name + ' yet.');
+    need(!w.step, 'Its copy isn’t whole. The user has to click Review on its row.');
+    need(!isHeld(id, w.id), 'The user took control of ' + w.name + '. You can’t direct it until they give it back.');
+    const taken = new Set(store.tasks(id).map(t => fold(t.name)));
+    let name = w.name;
+    for (let n = 2; taken.has(fold(name)); n++) name = w.name.slice(0, 35) + ' ' + n;
+    const t = store.task(store.addTask({ project: id, goal: null, owner: LEAD, name, agent: w.name, tool, body, digest: digest(body), after: [] }));
+    // One the user opened themselves never heard how a task is reported.
+    move(t, 'ready', { approved: 'user', workspace: w.id, ...(!last && { review: 'Run "buildspace brief" once. It says how to report this.' }), ...more });
+    pump(id);
+    return t;
+  }
+  async function merge(m, name) {
+    const id = m.project;
+    need(name, 'Say whose work: buildspace merge <agent>');
+    const w = copyOf(id, name), named = store.tasks(id).filter(t => t.owner === LEAD && !over(t.state));
+    if (w) forLead(id, w);
+    const t = (w ? openIn(id, w) : named.filter(t => fold(t.agent) === fold(name) || fold(t.name) === fold(name))).at(-1);
+    if (t) {
+      store.setTask(t.id, { merge: 1 });
+      store.log(id, 'merge asked', { task: t.id, who: t.agent });
+      crew.changed(id);
+      return t.state === 'review' ? t.agent + ' reported “' + t.name + '”, and nobody accepted it yet. Read it with "buildspace changes ' + t.agent + '", then run "buildspace accept ' + t.name + '". BuildSpace merges it right after that.' :
+        'Noted. “' + t.name + '” is ' + stateName[t.state].toLowerCase() + '. BuildSpace merges it by itself as soon as it is reported and you accept it. Tell the user that.';
+    }
+    const done = store.tasks(id).filter(t => t.owner === LEAD && fold(t.name) === fold(name) && t.workspace).at(-1);
+    const from = w ?? projectOf(id)?.workspaces.find(o => o.id === done?.workspace);
+    need(from, 'There is no agent called ' + clip(plain(name), 60) + ' with a copy of its own. "buildspace team" lists them.');
+    // Whatever is in the copy goes in, so nobody may be in the middle of changing it.
+    const there = memberAt(id, from.id), s = there && !there.ended && crew.sessionOf(there);
+    need(!s || !(s.appState === 'working' || s.waitingFor || there.turn || there.asking), from.name + ' is in the middle of something. Try again when it’s done, or tell it what to finish first.');
+    return orMail(m, landWork(id, from), 'The tests run on it first. You will hear how it went. Tell the user, and end your turn.', 'Merging ' + from.name);
+  }
+  function keep(m, name) {
+    need(name, 'Say whose work: buildspace keep <agent>');
+    const waiting = store.tasks(m.project).filter(t => t.owner === LEAD && !over(t.state) && t.merge && [t.agent, t.name].some(n => fold(n) === fold(name)));
+    need(waiting.length, 'Nothing of ' + clip(plain(name), 60) + ' was going to be merged.');
+    for (const t of waiting) { store.setTask(t.id, { merge: 0 }); store.log(m.project, 'merge withdrawn', { task: t.id, who: t.agent }); }
+    crew.changed(m.project);
+    return waiting[0].agent + ' goes on, and its work isn’t merged until the user asks for it again.';
+  }
+  // One saved version of a copy into the user's branch. It has to pass the project's tests like any other work.
+  async function landWork(id, w, commit = null) {
+    const project = projectOf(id);
+    need(!merging.has(w.id), w.name + ' is already being merged.');
+    merging.add(w.id);
+    try {
+      commit ??= await locked(id, () => git.save(project, w, w.name + ' (BuildSpace)'));
+      if (await git.contains(w, commit, await git.mainTip(project, w))) return 'Everything ' + w.name + ' saved is already in ' + w.base + '.';
+      const { checks: commands, minutes } = rules(id), last = store.lastTaskIn(id, w.id);
+      if (commands.length && !(last?.checked?.status === 'passed' && last.checked.commit === commit)) {
+        const key = 'merge ' + w.id, stop = new AbortController();
+        testing.set(key, stop);
+        try {
+          const result = await checks(commands, w.root, minutes, stop.signal);
+          need(result.status === 'passed', 'The project’s tests fail on this version, so nothing was merged:\n' + quote(result.output.slice(-1500)) + '\nTell the user. They can still merge it with Review if they want it anyway.');
+        } finally { testing.delete(key); }
+      }
+      const { base, commit: made, clash } = await land(id, w.id, commit);
+      if (clash) {
+        const where = ' ' + list(clash.slice(0, 8).map(plain)) + (clash.length > 8 ? ' and other files' : '');
+        const text = w.name + ' clashes with ' + base + ' in' + where + ', so nothing was merged.';
+        if (!going(id) || isHeld(id, w.id)) return text + ' It has to bring ' + base + ' into its own copy and solve that first.';
+        follow(id, w, 'The user wants your work merged into ' + base + ', but it clashes there in' + where + '. Run "buildspace sync" to bring ' + base + ' into your copy. Solve the clash so both sides still do what they were meant to, and ask if they made opposite choices. Then check that everything still works and report it.', { merge: 1 });
+        return text + ' ' + w.name + ' is solving that in its own copy now. Once you accept that, BuildSpace merges it.';
+      }
+      const steers = await git.notableIn(w, commit, commands).then(n => n.rules, () => []);
+      store.log(id, 'merged', { who: w.name, detail: made });
+      crew.changed(id);
+      spoke(crew.lead(id));
+      alert(id, { kind: 'finished', news: true, title: w.name + ' is merged into ' + base, body: 'You asked your orchestrator for this. Nothing was pushed.' });
+      return w.name + ' is merged into ' + base + ' (' + made.slice(0, 10) + '). Nothing was pushed. Its copy and terminal stay as they are, and the user can remove them with Review.' +
+        (steers.length ? ' Tell the user that it changed how tests run, what gets installed or what AI tools are told: ' + list(steers.slice(0, 6).map(plain)) + '.' : '') +
+        ' Copies that still have open work need the new ' + base + ' before they are merged. "buildspace changes" shows whether any of them clash now.';
+    } finally { merging.delete(w.id); }
+  }
+  // → its answer, or `wait` when that takes longer than a command may. Then the answer follows as a message.
+  async function orMail(m, job, wait, title) {
+    let late = false, timer;
+    const slow = new Promise(r => { timer = setTimeout(() => { late = true; r(null); }, ANSWER_MS); timer.unref?.(); });
+    try {
+      const text = await Promise.race([job, slow]);
+      if (!late) return text;
+    } finally { clearTimeout(timer); }
+    job.catch(error => {
+      spoke(m);
+      alert(m.project, { kind: 'needs-you', news: true, title: title + ' didn’t work', body: clip(flat(error.message), 250) });
+      return 'That didn’t work: ' + error.message;
+    })
+      .then(text => { mail.post(m.project, { from: 'app', to: m.address, kind: 'merge', wake: true, body: '## ' + title + '\n' + clip(text, 4500) }); return mail.deliver(m.project); })
+      .catch(error => log('merging: ' + error.message));
+    return wait;
+  }
+
   function cancel(m, name, by = null) {
     const t = by ? name : mine(m, name);
     need(!over(t.state), t.name + ' is already ' + stateName[t.state].toLowerCase() + '.');
@@ -490,9 +611,10 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     store.setGoal(goal.id, { state: 'finished', report: clip(report, 6000), question: null, finished: now() });
     store.log(id, 'finished', { detail: clip(goal.text, 200) });
     crew.changed(id);
+    spoke(m);
     alert(id, { kind: 'finished', title: 'Your team finished', body: clip(report, 250) });
     return mergeOrder(id, goal.id).then(order => 'The objective is finished, and the user is told. ' + (order.length ?
-      'Nothing is merged yet. Only the user does that, with Review. Tell them to merge in this order: ' + order.map((o, i) => (i + 1) + '. ' + o.name + (o.holds.length ? ' (already holds ' + list(o.holds) + ')' : '')).join('; ') + '.' : 'No copy has anything to merge.'));
+      'Nothing is merged yet. Ask the user whether to merge it. When they say yes, run "buildspace merge <name>" for each, in this order: ' + order.map((o, i) => (i + 1) + '. ' + o.name + (o.holds.length ? ' (already holds ' + list(o.holds) + ')' : '')).join('; ') + '.' : 'No copy has anything to merge.'));
   }
   // Copies whose work isn't part of another one, each after what it builds on.
   async function mergeOrder(id, goal) {
@@ -537,7 +659,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   // Its turn ended. → text that keeps it going, or '' to let it stop.
   function turnEnded(m, req) {
     if (!m.address || !going(m.project) || isHeld(m.project, m.address)) return '';
-    if (mail.waiting(m).some(r => r.wake)) return mail.take(m, req);
+    const news = mail.waiting(m).filter(r => r.wake);
+    if (news.length) { mail.expect(m, news); return mail.take(m, req); }
     const t = m.address !== LEAD && current(m.project, m.address);
     if (!t || !['assigned', 'working', 'revision'].includes(t.state) || testing.has(t.id) || reminded.get(t.id) || waitsForOthers(t)) return '';
     reminded.set(t.id, 1);
@@ -658,7 +781,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   function overview(id) {
     const tasks = store.tasks(id);
     return tasks.map(t => '- ' + t.name + (t.agent !== t.name ? ' (' + t.agent + ')' : '') + ': ' + stateName[t.state].toLowerCase() + (t.detail ? '. ' + flat(t.detail) : '') +
-      (t.state === 'dependency' ? ' (' + list(t.after.map(x => store.task(x)).filter(b => b && b.state !== 'completed').map(b => b.name)) + ')' : '') + (isHeld(id, t.workspace) ? '. The user has control of it' : '') +
+      (t.state === 'dependency' ? ' (' + list(t.after.map(x => store.task(x)).filter(b => b && b.state !== 'completed').map(b => b.name)) + ')' : '') + (isHeld(id, t.workspace) ? '. The user has control of it' : '') + (t.merge && !over(t.state) ? '. The user wants it merged once you accept it' : '') +
       (t.state === 'completed' && t.result ? '. Its work is saved as ' + t.result.slice(0, 10) : '')).join('\n');
   }
 
@@ -842,6 +965,8 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         case 'revise': return revise(m, args.name, text);
         case 'answer': return answer(m, args.name, text);
         case 'tell': return tell(m, args.name, text);
+        case 'merge': return merge(m, args.name || args.task);
+        case 'keep': return keep(m, args.name || args.task);
         case 'cancel': return cancel(m, args.name);
         case 'retry': return retry(m, args.name, args.with ? toolOf(args.with) ?? need(false, 'Say which AI: claude, codex or antigravity.') : null, text, args.after);
         case 'done': return done(m, args.report || args.task || args.name);
@@ -853,6 +978,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
             m.askedAt = now();
             m.rested = m.newTurn = false;
             crew.changed(id);
+            spoke(m);
             alert(id, { kind: 'needs-you', title: 'Your orchestrator has a question', body: clip(words, 250) });
             return 'The user is told. End your turn with the question, so they can answer it here.';
           }

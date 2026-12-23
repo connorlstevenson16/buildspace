@@ -31,10 +31,12 @@ buildspace revise <task> --task "..."     ask for changes
 buildspace answer|tell <agent> --task "..."     answer a question, or send a message
 buildspace retry <task> [--with <ai>] [--task "..."] [--after "a, b"]     try a stopped task again
 buildspace cancel <task>
+buildspace merge <agent>              put its finished work into the main branch, when the user just told you to
+buildspace keep <agent>               don't merge it after all
 buildspace checks --task "npm test"   propose the test command. The user decides
 buildspace finish --report "..."      everything is accepted: tell the user`;
 
-const known = ['brief', 'updates', 'team', 'changes', 'wait', 'start', 'accept', 'revise', 'answer', 'tell', 'retry', 'cancel', 'plan', 'task', 'go', 'finish', 'checks', 'done', 'ask', 'blocked', 'note', 'check', 'sync'];
+const known = ['brief', 'updates', 'team', 'changes', 'wait', 'start', 'accept', 'revise', 'answer', 'tell', 'retry', 'cancel', 'merge', 'keep', 'plan', 'task', 'go', 'finish', 'checks', 'done', 'ask', 'blocked', 'note', 'check', 'sync'];
 // Run by the AI program itself (see crew-terminals.js). These stay silent when anything is wrong,
 // and never hold the program up.
 const hooks = ['hook', 'hook-end', 'hook-wait', 'hook-ask'];
@@ -74,7 +76,7 @@ try {
 }
 // Making copies, comparing and testing can take a while. The rest answers at once.
 const waits = ['hook-wait', 'wait'].includes(command); // for as long as it takes. The app ends it.
-const slow = ['start', 'changes', 'done', 'check', 'sync', 'accept', 'finish'].includes(command);
+const slow = ['start', 'changes', 'done', 'check', 'sync', 'accept', 'merge', 'finish'].includes(command);
 const until = waits ? Infinity : Date.now() + (slow ? 120_000 : hook ? 5_000 : 15_000);
 const appGone = () => { try { process.kill(+process.env.BUILDSPACE_PID, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
 for (let n = 1; !existsSync(file('answer')); n++) {

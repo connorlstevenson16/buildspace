@@ -33,9 +33,10 @@ export function sessionStates(snapshot) {
 }
 
 // While a team works by itself, most turns that end are nobody's business but the orchestrator's.
-// `role`: { lead, busy } for a team's session. A permission question always counts as important.
+// `role`: { lead, busy, told } for a team's session. A permission question always counts as important.
 export function teamWants(ev, role, settings) {
   const how = settings['alerts.team'];
+  if (role?.told && ev.kind === 'finished') return false; // this very answer was announced as news already
   if (!role?.busy || how === 'all') return true;
   if (how === 'quiet' || ev.kind === 'finished') return false;
   return ev.kind === 'needs-you' || role.lead || how === 'important';

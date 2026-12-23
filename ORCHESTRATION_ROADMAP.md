@@ -298,3 +298,11 @@ Steps 7.5.1 to 7.5.9 are built. The owner allowed the live scenarios (7.5.10) on
 - On Windows, Codex passes `buildspace` text through cmd.exe, so `%NAME%`, inner double quotes and a lone `&` in it can arrive changed.
 - Copies keep work apart. They aren't a security barrier against a program an agent runs.
 - Nothing here has run on a Mac.
+
+## The user steers through the orchestrator • 2026-12-22
+
+Owner: "pretty much all my instruction should go through orchestrator". This replaces the earlier decision that only a click merges.
+- A turn counts as the user's when keys were pressed in that terminal right before the message arrived and BuildSpace didn't start the turn. Each message uses up its keys. The text is never read.
+- `merge` (orchestrator, user's turn only, any mode), `keep`, and `tell` for agents without a task. New agents still need what the mode says.
+- An alert follows the orchestrator's answer to a report, not the report itself, so the user hears one voice.
+- Limit: BuildSpace knows that the user wrote, not what they wrote. A misunderstanding in that turn could merge the wrong agent. The merge is local, announced, and can be undone in Git.
