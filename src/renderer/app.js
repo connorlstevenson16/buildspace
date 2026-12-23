@@ -112,11 +112,11 @@ window.buddy.onCrewSignal(({ projectId, from, to }) => {
   if (projectId === view.projectId && signals.length < 40) signals.push({ from, to, start });
 });
 // News from an orchestrator while you look at something else in the app. One per project, the newest.
-window.buddy.onCrewNews(({ projectId, title, body }) => {
+window.buddy.onCrewNews(({ projectId, title, body, key }) => {
   const close = () => note.remove();
   const note = h('div', { class: 'news-note', role: 'status', 'data-project': projectId },
     h('div', { class: 'news-text' }, h('b', {}, title + ' · ' + (snapshot.projects.find((p) => p.id === projectId)?.name ?? '')), h('span', {}, body)),
-    h('button', { class: 'copy-btn', onclick: () => { close(); openLeadTab(projectId); } }, 'Open'),
+    h('button', { class: 'copy-btn', onclick: () => { close(); if (key) focusSession(key); else openLeadTab(projectId); } }, 'Open'),
     h('button', { class: 'tt-close', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: close }, '✕'));
   $('news').querySelector('[data-project="' + projectId + '"]')?.remove();
   $('news').append(note);
@@ -1695,7 +1695,8 @@ addEventListener('keydown', (e) => {
 });
 
 // Clicking a desktop alert brings you straight to that agent.
-window.buddy.onFocusSession((key) => {
+window.buddy.onFocusSession((key) => focusSession(key));
+function focusSession(key) {
   const found = findSession(key);
   if (!found) return;
   // An orchestrator's news is in its chat.
@@ -1703,7 +1704,7 @@ window.buddy.onFocusSession((key) => {
   hideSheet();
   filesView.hide();
   select(key);
-});
+}
 
 window.buddy.onSnapshot((snap) => {
   snapshot = snap;

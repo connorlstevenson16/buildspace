@@ -25,7 +25,7 @@ const instructions = ['assignment', 'revision', 'answer', 'message', 'tests', 'r
 
 // rules(project), held(project, address), team(project) → open members, sessionOf(member) → its row or null,
 // wake: { codex: async (member) => boolean }, passed(project, from, to) when a message is really handed over.
-const running = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+export const running = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 export function createMail({ store, rules, held, team, sessionOf, wake = {}, alive = running, passed = () => {}, stop = () => {}, changed = () => {}, now = Date.now, log = () => {} }) {
   // to and from: 'lead', the copy an agent works in, 'user' or 'app'.
   function post(project, m) {

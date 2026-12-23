@@ -267,6 +267,10 @@ const migrations = [`
 `, `
   -- Why someone new does this, although an agent already knows that part of the project.
   ALTER TABLE crew_tasks ADD COLUMN fresh TEXT;
+`, `
+  -- How hard the orchestrator says it is, and the model that follows from that. Null: the AI's usual one.
+  ALTER TABLE crew_tasks ADD COLUMN level TEXT;
+  ALTER TABLE crew_tasks ADD COLUMN model TEXT;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

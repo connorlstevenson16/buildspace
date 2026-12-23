@@ -51,6 +51,26 @@ export function shouldAlert(ev, settings, windowFocused) {
   return settings[KIND_SETTING[ev.kind]] !== false;
 }
 
+// Something that needs you came up while you were in the app, so no desktop alert showed. If it still
+// waits a little after you went somewhere else, you get that alert then. Once.
+const AWAY_MS = 20_000;
+export function createMissed({ now = Date.now, away = AWAY_MS } = {}) {
+  let left = null;
+  const list = new Map();
+  return {
+    add: (id, alert, still) => list.set(id, { alert, still }),
+    // After every poll. → the alerts to show now
+    due(focused) {
+      for (const [id, m] of list) if (!m.still()) list.delete(id);
+      if (focused) { left = null; return []; }
+      if (now() - (left ??= now()) < away) return [];
+      const out = [...list.values()].map(m => m.alert);
+      list.clear();
+      return out;
+    },
+  };
+}
+
 export function describe(ev) {
   const where = ev.projectName ? ` · ${ev.projectName}` : '';
   switch (ev.kind) {

@@ -87,7 +87,7 @@ test('an older database keeps everything and gains the team’s tables once', t 
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   let db = openDb(file); const p = db.addProject('Demo', 'C:\\demo'); db.crew().noteUpdate?.({}); db.close();
   const raw = new DatabaseSync(file), now = raw.prepare('PRAGMA user_version').get().user_version;
-  assert.equal(now, 14);
+  assert.equal(now, 15);
   const tables = raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crew_%' AND name <> 'crew_updates'").all().map(r => r.name);
   for (const name of tables) raw.exec('DROP TABLE ' + name);
   raw.exec('ALTER TABLE crew_updates DROP COLUMN quiet; PRAGMA user_version=11'); raw.close();

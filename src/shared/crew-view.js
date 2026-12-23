@@ -11,10 +11,14 @@ const many = (n, one, more = one + 's') => n + ' ' + (n === 1 ? one : more);
 export const holdText = t => (t.hold === 'stopped' ? 'Stopped by you' : 'Paused') + (t.hold === 'paused' && t.reason ? ': ' + t.reason : '');
 export const modeLabel = t => !t ? '' : t.hold === 'stopped' ? 'Stopped' : t.hold ? 'Paused' : modeText[t.mode].name;
 
+// Which AI and which model does it. No model: the one that AI normally starts with here.
+export const aiText = t => providerName(t.tool) + (t.model ? ' · ' + t.model : t.level ? ' · its usual model' : '');
+export const levelText = t => ({ light: 'light work', normal: 'normal work', hard: 'hard work' })[t.level] ?? null;
+
 // What the orchestrator (or an agent) asks for, in words. An agent asks only for its own subagents.
 export function askText(ask) {
   if (ask.kind === 'checks') return { line: 'Wants to change the test commands', yes: 'Use these', title: 'Change the test commands?', body: upper(ask.from) + ' suggests these commands to test everyone’s work. They run with your account’s access to this computer.' };
-  if (ask.kind === 'switch') return { line: 'Wants ' + providerName(ask.tool) + ' to take over ' + ask.task.agent, yes: 'Let it take over', title: 'Let ' + providerName(ask.tool) + ' take over?', body: ask.task.agent + ' can’t go on in ' + providerName(ask.task.tool) + '. ' + providerName(ask.tool) + ' would see this work and continue in the same copy.' };
+  if (ask.kind === 'switch') return { line: 'Wants ' + providerName(ask.tool) + ' to take over ' + ask.task.agent, yes: 'Let it take over', title: 'Let ' + providerName(ask.tool) + ' take over?', body: ask.task.agent + ' can’t go on in ' + providerName(ask.task.tool) + '. ' + providerName(ask.tool) + (ask.model ? ' (' + ask.model + ')' : '') + ' would see this work and continue in the same copy.' };
   const agents = new Set(ask.tasks.map(t => t.agent)).size, old = [...new Set(ask.tasks.filter(t => t.join === 'known').map(t => t.agent))], fresh = agents - old.length;
   const wants = [fresh > 0 && many(fresh, old.length ? 'new agent' : 'agent'), old.length > 0 && old.join(', ') + ' to go on'].filter(Boolean).join(' and ');
   return { line: 'Has a plan: ' + many(ask.tasks.length, 'task') + ', ' + many(agents, 'agent'), yes: 'Approve', title: ask.tasks.length === 1 ? (old.length ? 'Let ' + old[0] + ' go on with this?' : 'Open ' + ask.tasks[0].agent + '?') : 'Approve this plan?',

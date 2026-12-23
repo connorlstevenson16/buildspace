@@ -16,7 +16,8 @@ import { openSession } from './open-session.js';
 import { createClosedChats, endChat } from './closed-chats.js';
 import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, Menu } from 'electron';
-import { transitions, sessionStates, describe, shouldAlert, teamWants } from './notify.js';
+import { transitions, sessionStates, describe, shouldAlert, teamWants, createMissed } from './notify.js';
+import { createModels } from './models.js';
 import { removeStrayShortcuts } from './stray-shortcut.js';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -322,6 +323,7 @@ function registerIpc() {
   links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request, req) => crew.handle(id, request, req), settled: (id, req, taken) => crew.settle(id, req, taken), asks: (id, yes) => crew.asks(id, yes), log });
   const resources = createResources();
   setInterval(() => resources.look(), 3000).unref();
+  const models = createModels({ env: () => childEnv() });
   copyWatch = createCopyWatch({ project: projectById, changed: sendCopies, log });
   crew = createCrew({ store: db.crew(), copies: { latest: copyWatch.latest, fresh: copyWatch.fresh, text: changesIn }, projects: () => db.listProjects(), terminals, links, env: () => childEnv(), log,
     agySettings: (edits) => writeTerminalSettings(path.join(app.getPath('userData'), 'terminal-settings'), { edits, cli: cliFolder }),
@@ -334,6 +336,9 @@ function registerIpc() {
       return createWorkspace(db, p, name, { ai: true, start: w ? await workspaceTip(w) : null });
     }),
     installed: async () => await adapter.managed?.installed?.() ?? null,
+    models,
+    // It goes on in a new terminal, so its old tab has nothing to show anymore.
+    closedTerm: (term) => send('term:exit', { id: term, exitCode: 0, closedByApp: true }),
     git: copyWork, checks: runChecks, resources, locked: (id, fn) => locks.run(id, fn),
     watching: (termId) => termId === viewing && windowFocused(),
     // The user told the orchestrator to merge an agent's work. crew-rules.js decides whether they really did.
@@ -352,12 +357,14 @@ function registerIpc() {
     alert: (id, ev) => {
       const prefs = readSettings(db), p = projectById(id);
       if (!p || prefs['alerts.team'] === 'quiet') return;
+      const text = { title: ev.title + ' · ' + p.name, body: ev.body ?? '' }, key = ev.session ?? crew.list(id).find((m) => m.kind === 'orchestrator')?.session ?? null;
       if (!shouldAlert(ev, prefs, windowFocused())) {
         // In the app already, but looking at something else: a note in the window instead of a desktop alert.
-        if (ev.news && windowFocused() && shouldAlert(ev, prefs, false)) send('crew:news', { projectId: id, title: ev.title, body: ev.body ?? '' });
+        if (ev.still && shouldAlert(ev, prefs, false)) missed.add(id + ' ' + ev.title, { text, key }, ev.still);
+        if (ev.news && windowFocused() && shouldAlert(ev, prefs, false)) send('crew:news', { projectId: id, title: ev.title, body: ev.body ?? '', key: ev.session ?? null });
         return;
       }
-      showAlert({ title: ev.title + ' · ' + p.name, body: ev.body ?? '' }, crew.list(id).find((m) => m.kind === 'orchestrator')?.session ?? null, prefs);
+      showAlert(text, key, prefs);
     },
     // A message that was really handed over, for the line between two planets.
     passed: (id, from, to) => send('crew:signal', { projectId: id, from, to }),
@@ -382,6 +389,8 @@ function registerIpc() {
   ipcMain.handle('crew:tools', async (_e, id) => ({ installed: await adapter.managed?.installed?.() ?? null, past: crew.past(Number(id))?.tool ?? null }));
   const crewNow = (id) => ({ projectId: id, members: crew.list(id), past: crew.past(id), team: crew.view(id) });
   ipcMain.handle('crew:list', (_e, id) => crewNow(Number(id)));
+  // A plan from before a restart shows its models by name as soon as the AIs have listed them.
+  models.look().then(() => { for (const p of db.listProjects()) send('crew:changed', crewNow(p.id)); }).catch((err) => log('listing models: ' + errText(err)));
   const crewHandler = (channel, fn) => ipcMain.handle(channel, async (_e, id, ...args) => {
     try {
       const project = projectById(id);
@@ -1138,6 +1147,7 @@ app.whenReady().then(() => {
 
 // ---- Desktop alerts: only for real changes, only when you're not already looking at the app ----
 let lastStates = null;
+const missed = createMissed(); // needs you, but came up while you were in the app
 const windowFocused = () => Boolean(win?.isFocused()) && !devEnv('BUDDY_ALERT_WHEN_FOCUSED'); // dev switch for testing
 function showAlert({ title, body }, key, prefs) {
   const n = new Notification({ title, body: body.slice(0, 300), silent: !prefs['alerts.sound'], icon: ICON });
@@ -1176,7 +1186,9 @@ function alertOnChanges(snap) {
         if (ev.kind === 'needs-you' && (notifications === 'inspect' ||
             (notifications === 'sun' && !lead && !adapter.managed.find(project.id, ev.key).pending().length))) continue;
       }
-      if (!shouldAlert(ev, prefs, focused) || (project && !teamWants(ev, crew?.roleOf(project.id, ev.key), prefs))) {
+      const wanted = !project || teamWants(ev, crew?.roleOf(project.id, ev.key), prefs);
+      if (!wanted || !shouldAlert(ev, prefs, focused)) {
+        if (wanted && ev.kind === 'needs-you' && shouldAlert(ev, prefs, false)) missed.add(ev.key, { text: describe(ev), key: ev.key }, () => lastStates.get(ev.key)?.appState === 'needs-you');
         log(`alert skipped by settings: ${ev.kind} ${ev.name}`);
         continue;
       }
@@ -1184,6 +1196,7 @@ function alertOnChanges(snap) {
     }
   }
   lastStates = next;
+  for (const { text, key } of missed.due(windowFocused())) showAlert(text, key, readSettings(db));
 }
 
 // BUDDY_CAPTURE=out.png [BUDDY_CAPTURE_JS="js to run in the page first"] → saves a screenshot, then quits.

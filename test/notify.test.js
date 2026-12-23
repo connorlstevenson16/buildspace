@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { transitions, sessionStates, describe, shouldAlert } from '../src/main/notify.js';
+import { transitions, sessionStates, describe, shouldAlert, createMissed } from '../src/main/notify.js';
 import { DEFAULTS } from '../src/main/settings.js';
 
 test('shouldAlert follows your settings', () => {
@@ -51,4 +51,18 @@ test('sessionStates + describe', () => {
   const st = sessionStates(snap);
   assert.equal(st.get('k').projectName, 'Alpha');
   assert.deepEqual(describe({ kind: 'finished', ...st.get('k') }), { title: '✓ fix-login finished · Alpha', body: 'Fixed it.' });
+});
+
+test('what came up while you were in the app alerts once after you leave, if it still waits', () => {
+  let time = 0, waits = true;
+  const missed = createMissed({ now: () => time, away: 20 });
+  missed.add('a', 'A', () => waits);
+  missed.add('b', 'B', () => false);
+  assert.deepEqual(missed.due(true), []);
+  assert.deepEqual(missed.due(false), []); time = 19; assert.deepEqual(missed.due(false), []);
+  missed.due(true); time = 30; assert.deepEqual(missed.due(false), []); // back in the app for a moment: counts again
+  time = 50; assert.deepEqual(missed.due(false), ['A']);
+  assert.deepEqual(missed.due(false), []);
+  missed.add('a', 'A', () => waits); waits = false; time = 99;
+  assert.deepEqual(missed.due(false), []);
 });

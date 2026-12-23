@@ -5,11 +5,12 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/main/db.js';
 import { createCrew } from '../src/main/crew.js';
 import { checkPlan, commands, refusal, sameArea, shareOut, states } from '../src/main/crew-rules.js';
+import { createModels } from '../src/main/models.js';
 import { createResources, NEEDS, PACE } from '../src/main/resources.js';
 import { parseRequest } from '../src/main/link.js';
 
 const ALL = ['claude-code', 'codex', 'antigravity'];
-function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), first = true, resources = null, installed } = {}) {
+function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), first = true, resources = null, installed, models } = {}) {
   if (first) t.after(() => db.close());
   const project = first ? db.addProject('Demo', 'C:\\demo') : db.listProjects()[0], store = db.crew();
   if (first) store.setRules(project.id, { mode, tools });
@@ -27,7 +28,7 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
     },
     git: { tip: async w => s.commits.get(w.id) ?? 'base', save: async (_p, w) => { if (s.saveError) throw new Error(s.saveError); return s.commits.get(w.id) ?? 'base'; }, between: async (_w, a, b) => a === b ? [] : [{ kind: 'changed', path: 'a.js' }],
       bring: async (_p, w, commit) => { s.brought.push([w.name, commit]); return s.clash; }, contains: async (_w, a, b) => b.includes('+' + a), mainTip: async () => s.main, notable: async () => ({ rules: s.rules ?? [], tests: [] }), notableIn: async () => ({ rules: s.rules ?? [], tests: [] }) },
-    watching: term => s.watched === term, installed,
+    watching: term => s.watched === term, installed, models,
     land: async (_id, copy, commit) => { if (s.landError) throw new Error(s.landError); if (s.landClash) return { base: 'main', clash: s.landClash.splice(0) }; s.landed.push([copy, commit]); s.main += '+' + commit; return { base: 'main', commit: 'merge-' + s.landed.length }; },
     checks: async (cmds, cwd, _minutes, signal) => { s.testing.push([cmds, cwd]); s.onCheck?.(signal); return s.tests.shift() ?? { status: 'passed', output: 'ok' }; },
     resources: resources ?? { full: async () => s.full, tooFast: times => times.length >= 6 },
@@ -1159,6 +1160,90 @@ test('only AIs that are installed, allowed and not out of quota are picked', asy
   // When BuildSpace can't tell what is installed, the AI has to be named.
   const y = setup(t, { installed: async () => { throw new Error('no'); } });
   await assert.rejects(y.ask(y.lead(), 'start', { name: 'A', task: 'x' }), /Say which AI/);
+});
+
+const someModels = async () => { const m = createModels({
+  codex: async () => [{ id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' }, { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }],
+  antigravity: async () => ['high', 'xhigh', 'medium', 'low'].map(e => ({ id: 'gemini-helium-' + e, name: 'Gemini Helium (' + e + ')' })) }); await m.look(); return m; };
+
+test('each task says how hard it is, and the user sees which model that means', async t => {
+  const x = setup(t, { mode: 'approval', installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
+  assert.match(await x.ask(m, 'brief'), /light: only reading[^\n]*\(Haiku, GPT-6\.2-Sol, Gemini Helium \(medium\)\)[\s\S]*hard: [^\n]*\(Fable, GPT-6\.3-Astra[\s\S]*when in doubt, take the higher level/);
+  await x.ask(m, 'plan', { name: 'Build' });
+  for (const level of [undefined, 'easy']) await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read', level }), /how hard it is with --level[\s\S]*When in doubt, take the higher one/);
+  await x.ask(m, 'task', { name: 'Docs', task: 'Read the docs', with: 'claude', level: 'light' });
+  await x.ask(m, 'task', { name: 'Core', task: 'Design it', with: 'claude', level: 'Hard' });
+  await x.ask(m, 'task', { name: 'Page', task: 'Build it', with: 'codex', level: 'normal', why: 'x' });
+  // One the user named. That also says which AI.
+  await x.ask(m, 'task', { name: 'Named', task: 'Do it', model: 'sonnet' });
+  await assert.rejects(x.ask(m, 'task', { name: 'Odd', task: 'Do it', level: 'light', model: 'gpt-99' }), /no model called gpt-99[\s\S]*Haiku/);
+  await x.ask(m, 'go');
+  assert.deepEqual(x.view().asks[0].tasks.map(o => [o.name, o.tool, o.model, o.level]), [['Docs', 'claude-code', 'Haiku', 'light'], ['Core', 'claude-code', 'Fable', 'hard'], ['Page', 'codex', 'GPT-6.3-Astra', 'normal'], ['Named', 'claude-code', 'Sonnet', 'normal']]);
+  assert.match(x.s.notes.at(-1).body, /Docs \(Claude Code, Haiku\)/);
+  assert.equal(x.s.notes.at(-1).still(), true);
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true); await x.settle();
+  assert.equal(x.s.notes.at(-1).still(), false);
+  const line = name => x.s.terms.get(x.find(name).term).spec.args.at(-1);
+  assert.match(line('Docs'), / --model haiku /);
+  assert.match(line('Page'), / --model gpt-6\.3-astra /);
+  assert.doesNotMatch(x.s.terms.get(m.term).spec.args.at(-1), /--model/); // the user's own choice
+});
+
+test('no to one model isn’t no to another, and the same one isn’t asked again', async t => {
+  const x = setup(t, { mode: 'approval', installed: async () => ['claude-code'], models: await someModels() }), m = x.lead('claude-code'), docs = level => x.ask(m, 'start', { name: 'Docs', with: 'claude', task: 'Read', level });
+  await docs('hard'); x.crew.user.decide(x.project.id, x.view().asks[0].id, false);
+  await assert.rejects(docs('hard'), /already said no/);
+  await docs('light');
+  assert.equal(x.view().asks[0].tasks[0].model, 'Haiku');
+});
+
+test('an agent that goes on gets a better model when it needs one, never a weaker one', async t => {
+  const x = setup(t, { installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
+  const next = async (name, level) => { x.s.commits.set('w1', name); await x.ask(x.find('Docs-reader'), 'done', { report: 'ok' }); await x.ask(m, 'accept', { name: x.store.tasks(x.project.id).at(-1).name }); await x.ask(m, 'start', { name, agent: 'Docs-reader', task: 'Do ' + name, level }); await x.settle(); };
+  await x.ask(m, 'start', { name: 'Docs-reader', with: 'claude', task: 'Read', level: 'light' }); await x.settle();
+  x.see({ name: 'Orchestrator' }, { name: 'Docs-reader' });
+  const first = x.find('Docs-reader').term;
+  await next('More', 'light');
+  assert.equal(x.find('Docs-reader').term, first); // nothing changed, so it goes on where it is
+  // Not while it is in the middle of something or the user types there.
+  x.see({ name: 'Docs-reader', appState: 'working' });
+  await next('Core', 'hard');
+  assert.deepEqual([x.find('Docs-reader').term, x.task('Core').detail], [first, 'Waiting for Docs-reader to finish its turn']);
+  x.see({ name: 'Docs-reader', appState: 'idle' }); x.crew.typed(first); await x.later(6_000);
+  assert.equal(x.find('Docs-reader').term, first);
+  await x.later(31_000);
+  const now = x.find('Docs-reader');
+  assert.notEqual(now.term, first);
+  assert.equal(x.s.terms.has(first), false); // one conversation, never open twice
+  assert.match(x.s.terms.get(now.term).spec.args.at(-1), /^claude --resume Docs-reader .*--model fable/);
+  x.s.running.delete(first); x.s.running.set(now.term, 'Docs-reader');
+  await x.ask(now, 'done', { report: 'ok' }); await x.ask(m, 'accept', { name: 'Core' });
+  await x.ask(m, 'start', { name: 'Small', agent: 'Docs-reader', task: 'Small', level: 'light' }); await x.settle();
+  assert.deepEqual([x.task('Small').model, x.find('Docs-reader').term], ['fable', now.term]);
+});
+
+test('an agent the user opened keeps the model it has', async t => {
+  const x = setup(t, { installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
+  await x.crew.openAgent(x.project.id, { name: 'Mine', tool: 'claude-code' });
+  x.see({ name: 'Orchestrator' }, { name: 'Mine' }); await x.says(m);
+  await x.ask(m, 'start', { name: 'Next', agent: 'Mine', task: 'Go on', level: 'hard' }); await x.settle();
+  assert.deepEqual([x.task('Next').model, x.task('Next').state, x.find('Mine').term], [null, 'assigned', 2]);
+});
+
+test('a permission question in Codex or Antigravity alerts the user once', async t => {
+  const x = setup(t), m = x.lead('codex'); await x.plan(m, ['A', '', { with: 'agy' }], ['B']); const a = x.find('A'), b = x.find('B');
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'working' }, { name: 'B', appState: 'working' });
+  const asked = () => x.s.notes.filter(n => /needs you/.test(n.title));
+  x.crew.asks(a.id, true); x.see(); assert.equal(asked().length, 0); // answered at once: silent
+  x.crew.asks(a.id, false); x.see(); x.crew.asks(a.id, true);
+  for (let i = 0; i < 4; i++) x.see();
+  assert.deepEqual(asked().map(n => [n.title, n.kind, n.session, n.still()]), [['A needs you', 'needs-you', 'A', true]]);
+  x.crew.asks(a.id, false); x.see(); assert.equal(asked()[0].still(), false);
+  await x.ask(b, 'hook-ask'); x.see(); x.see(); x.see();
+  assert.deepEqual(asked().map(n => n.session), ['A', 'B']);
+  // Claude Code's questions are in its session, which has an alert of its own.
+  await x.ask(b, 'hook-end'); x.see({ name: 'B', appState: 'needs-you', waitingFor: 'permission prompt' }); x.see();
+  assert.equal(asked().length, 2);
 });
 
 test('large teams stay quick', async t => {

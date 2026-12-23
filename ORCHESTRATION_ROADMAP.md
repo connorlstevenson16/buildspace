@@ -320,3 +320,19 @@ Owner: a Claude orchestrator opened only Claude agents (13 of 13 tasks in one pr
 - It leaves out `--with`, and BuildSpace picks: installed, allowed, not out of quota, fewest of the latest six agents, and in a tie not the orchestrator's own kind.
 - Its own kind, while another got fewer, is refused without `--why`. The plan card shows that reason.
 - Limits: BuildSpace knows which AIs are installed, not which are signed in. An agent that goes on keeps its AI, so existing parts stay where they are. Not yet tried with real AIs.
+
+## A model that fits each task, and alerts for every question • 2026-12-22
+
+Owner: show which model a new agent will use, and choose it with more thought. Reading a document shouldn't take Fable. When in doubt, the better model.
+- The orchestrator says how hard each task is (`--level`, required). BuildSpace picks the model, because the orchestrator doesn't know which AI will get the task or what that AI offers.
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| light | Haiku | newest Sol | newest family, medium effort |
+| normal | Opus | its strongest (Astra) | high effort |
+| hard | Fable | its strongest (Astra) | extra high effort |
+
+- Codex's list comes from its own `models_cache.json`, Antigravity's from `agy models`. Without a list, that AI starts with its usual model.
+- Database version 15.
+- Alerts: permission questions in Codex and Antigravity turned the row amber but never raised an alert. Fixed. Anything that needs the user while they are in the app now alerts once after they leave.
+- Limits: the level is the orchestrator's judgement. A model the user picks by hand in an agent's terminal is lost when BuildSpace opens that agent again. The whole path hasn't been tried with real agents yet.

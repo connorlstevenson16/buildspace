@@ -259,3 +259,11 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
   - A background chat is refused when the API address is only in the shell's environment. It has to be in the settings' `env`.
   - `claude attach <id>` on a stopped background chat starts it again with everything it knew. When its program was killed, attaching restarts it too.
   - A background chat whose worktree was deleted stays in `claude agents --json --all` as `blocked` without a pid. `claude stop` is only for running ones, `claude rm` also takes exited ones off Claude Code's list, and deletes the worktree when it finds that safe.
+
+## Choosing a model for one launch • Windows, 2026-12-22
+
+Claude Code 2.1.357, codex-cli 0.179.0, agy 1.6.3. Four one-word requests on real accounts (two Claude Code, two Antigravity).
+
+- **Claude Code**: `--model haiku` ran claude-haiku-5-5 and `--model fable` ran claude-fable-5-2. The short names follow the newest version.
+- **Codex**: `--model` is listed for `codex` and `codex resume`. Not run with a real request. The models for the account are in `~/.codex/models_cache.json`: `visibility: "list"` can be chosen, and the lowest `priority` is the strongest.
+- **Antigravity**: `agy models` prints the id, a tab and the name, in about 2 seconds. `--model <id>` works for a new conversation and with `--resume`. An unknown name stops with an error.

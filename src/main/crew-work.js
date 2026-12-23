@@ -2,9 +2,11 @@
 // commands, and this decides. A task moves only along the steps in crew-rules.js.
 import { active, checkPlan, digest, flat, modeName, modes, NAME, needsClick, over, quote, sameArea, shareOut, stateName, states } from './crew-rules.js';
 import { LEAD } from './crew-mail.js';
+import { higher, levels } from './models.js';
 import { STARTING_MS } from './resources.js';
 import { providerName } from '../shared/providers.js';
 
+const TYPING_MS = 30_000; // the user wrote in that terminal, so it isn't closed under their hands
 const ATTEMPTS = 3; // starts per task, before the user has to look
 const ROUNDS = 4; // times one task may be sent back
 const TESTS = 2; // failing test runs the agent solves alone before its lead hears about it
@@ -26,9 +28,9 @@ const fileNames = files => files.length ? files.slice(0, 12).map(f => f.kind + '
 
 // land(project id, copy id, commit): puts that commit into the user's own branch. → { base, commit } or { base, clash: [files] }
 // crew: { team, lead, sessionOf, launch, continueIn, closeTerm, openLead, changed }. git: see crew-copies.js.
-export function createWork({ store, mail, projects, crew, copy, git, checks, resources, locked = (_id, fn) => fn(), land = async () => { throw new Error('Merging isn’t possible here.'); }, installed = async () => null, alert = () => {}, now = Date.now, log = () => {} }) {
+export function createWork({ store, mail, projects, crew, copy, git, checks, resources, locked = (_id, fn) => fn(), land = async () => { throw new Error('Merging isn’t possible here.'); }, installed = async () => null, models = null, alert = () => {}, now = Date.now, log = () => {} }) {
   let here = null; // the AIs on this computer, or null when that isn't known
-  const look = async () => { here = await installed().catch(() => null); };
+  const look = async () => { here = await installed().catch(() => null); await models?.look(here ?? undefined); };
   const pumping = new Map(), again = new Set(), reminded = new Map(), testing = new Map(), fails = new Map(), lastPump = new Map(), watch = new Map(), accepting = new Set(), merging = new Set();
   const started = new Map(), oldProblem = new Map(); // task -> when it was handed out, and the error its agent had before that
   const projectOf = id => projects().find(p => p.id === id) ?? null;
@@ -115,8 +117,25 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       all.map(a => a.count + ' ' + providerName(a.tool)).join(', ') + '. Add --with <claude|codex|antigravity> --why "<reason>" only when the user asked for that AI or the task really needs it. That you know your own kind best is no reason. Work is best checked by another AI than the one that built it.';
   }
 
+  // ---- Which model ----
+  const aiName = t => providerName(t.tool) + (t.model && models ? ', ' + models.name(t.tool, t.model) : '');
+  const LEVELS = ['light: only reading, finding, listing or summarising, where a mistake is easy to notice.', 'normal: ordinary building, fixing and testing.',
+    'hard: design, bugs nobody understands yet, security, money, data that could get lost, changes across many parts, or checking other agents’ work.'];
+  const levelText = () => models && '**The right model for each task.** Say with --level how hard each task is, and BuildSpace picks the model of whichever AI gets it. The user sees it before they agree. Think about what the task really takes, not how long it is:\n' +
+    LEVELS.map((l, i) => '- ' + l + ' (' + [...new Set((here ?? []).map(tool => models.pick(tool, levels[i])?.name).filter(Boolean))].join(', ') + ')').join('\n').replaceAll(' ()', '') +
+    '\nThe strongest models use up the user’s limits fastest, so don’t spend them on reading a document. But when in doubt, take the higher level: work that has to be done twice costs more. An agent that goes on never gets a weaker model than it had. Use --model <name> only when the user asked for that model.';
+  // `before`: what that agent did last, when it goes on. → { level, model }
+  function modelFor(tool, level, named, before) {
+    if (!models) return { level: null, model: null };
+    // One the user opened themselves, or from before levels, stays on the model it has.
+    if (before && !before.level) return { level: null, model: named ?? before.model ?? null };
+    const top = before ? higher(before.level, level) : level;
+    if (named) return { level: top, model: named };
+    return { level: top, model: before && top === before.level ? before.model : models.pick(tool, top)?.id ?? null };
+  }
+
   // ---- Making a plan ----
-  function addTask(m, { name = '', with: tool, task: body = '', after = '', agent, new: why = '', why: reason = '' }, toolOf) {
+  function addTask(m, { name = '', with: tool, task: body = '', after = '', agent, new: why = '', why: reason = '', level = '', model = '' }, toolOf) {
     const id = m.project, project = projectOf(id), all = store.tasks(id);
     let chosen = toolOf(tool);
     need(!tool || chosen, 'There is no AI called that. Choose claude, codex or antigravity, or leave out --with.');
@@ -124,6 +143,15 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     need(NAME.test(name), 'Give it a name of up to 40 letters, numbers, spaces or dashes.');
     need(NAME.test(who), 'An agent’s name can have up to 40 letters, numbers, spaces or dashes.');
     need(body, 'Say what it should do: --task "..."');
+    level = fold(level);
+    if (models) need(levels.includes(level) || (!level && model), 'Say how hard it is with --level, so that the right model does it:\n- ' + LEVELS.join('\n- ') + '\nWhen in doubt, take the higher one.');
+    level ||= 'normal';
+    let named = null;
+    if (model && models) {
+      named = models.find(model, chosen);
+      need(named, 'There is no model called ' + clip(plain(model), 60) + (chosen ? ' in ' + providerName(chosen) : '') + '. Leave out --model, and BuildSpace picks one. There are: ' + list((chosen ? [chosen] : here ?? []).flatMap(models.all)) + '.');
+      chosen ??= named.tool;
+    }
     need(!['orchestrator', 'lead', 'user', 'app'].includes(fold(who)), 'Pick another name for that agent.');
     // Named like an agent it already has, so that agent is meant, with something new to do.
     const mate = known(m).find(a => fold(a.name) === fold(who));
@@ -146,17 +174,18 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const sum = digest(body), ended = store.ended(id, sum);
     let picked = false;
     if (!kept) {
-      const order = fair(m, { skip: who, not: ended.filter(e => e.how === 'refused').map(e => e.tool) }), [first] = order, mine = order.find(a => a.tool === chosen);
+      const order = fair(m, { skip: who, not: ended.filter(e => e.how === 'refused' && (!models || e.level === level)).map(e => e.tool) }), [first] = order, mine = order.find(a => a.tool === chosen);
       if (!chosen && first) { chosen = first.tool; picked = order.length > 1; }
       need(!here || !chosen || here.includes(chosen), providerName(chosen) + ' isn’t installed here. Leave out --with, and BuildSpace picks one that is.');
       need(chosen !== m.tool || reason || !mine || mine.count <= first.count, mine && 'You picked your own kind of AI again. Of the latest agents, ' + order.map(a => a.count + ' ran on ' + providerName(a.tool)).join(', ') +
         '. The user wants all of them used. Leave out --with, and BuildSpace picks. If the user asked for ' + providerName(chosen) + ' or the task really needs it, say so: --why "<reason>". They see it.');
     }
+    const on = chosen ?? kept, how = modelFor(on, level, named?.id, kept ? before ?? (w && store.lastTaskIn(id, w.id)) ?? {} : null);
     need(chosen || kept, 'Say which AI: --with claude, codex or antigravity.');
     need(!chosen || !kept || chosen === kept, who + ' already runs on ' + providerName(kept) + '. Leave out --with, or pick another agent.');
     // What the user ended stays ended, under any name and with any agent.
     need(!ended.some(e => e.how === 'user'), 'The user cancelled exactly this task. Ask them what they want instead.');
-    need(!ended.some(e => e.how === 'refused' && e.tool === (chosen ?? kept)), 'The user already said no to exactly this task. Ask them what they want instead.');
+    need(!ended.some(e => e.how === 'refused' && e.tool === on && e.level === how.level), 'The user already said no to exactly this task. Ask them what they want instead.');
     need(!all.some(t => t.digest === sum && fold(t.agent) === fold(who) && !over(t.state) && fold(t.name) !== fold(name)), 'Exactly this task already exists.');
     need(all.filter(t => !over(t.state)).length < OPEN, 'There are already ' + OPEN + ' unfinished tasks. Finish or cancel some first.');
     const old = all.find(t => fold(t.name) === fold(name) && t.state === 'proposed' && t.owner === m.address);
@@ -164,7 +193,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const goal = m.address === LEAD ? store.goal(id)?.id ?? null : current(id, m.address)?.goal ?? null;
     // Until the plan is complete it waits for names, because those tasks may not exist yet.
     const waits = after.split(',').map(s => s.trim()).filter(Boolean);
-    return { made: store.addTask({ project: id, goal, owner: m.address, name, agent: who, tool: chosen ?? kept, body, digest: sum, after: waits }), waits, name, picked, on: chosen ?? kept,
+    return { made: store.addTask({ project: id, goal, owner: m.address, name, agent: who, tool: on, body, digest: sum, after: waits, ...how }), waits, name, picked, on: aiName({ tool: on, ...how }),
       fresh: !before && !w && [why, reason && tool && providerName(chosen) + ' because: ' + reason].filter(Boolean).join('. ') };
   }
 
@@ -173,7 +202,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const id = m.project, known = store.tasks(id).filter(t => !fresh.some(f => f.id === t.id));
     const order = checkPlan(fresh.map(t => ({ name: t.name, agent: t.agent, after: t.after })), known);
     const byName = new Map(fresh.map(t => [fold(t.name), t]));
-    const goal = store.goal(id), sum = digest(goal?.text ?? '', ...order.map(o => { const t = byName.get(fold(o.task.name)); return [t.name, t.agent, t.tool, t.body, o.task.after]; }).map(x => JSON.stringify(x)));
+    const goal = store.goal(id), sum = digest(goal?.text ?? '', ...order.map(o => { const t = byName.get(fold(o.task.name)); return [t.name, t.agent, t.tool, t.model, t.body, o.task.after]; }).map(x => JSON.stringify(x)));
     need(!store.lastDenied(id, sum), 'The user already said no to exactly this. Ask them what to change.');
     for (const { task, waits } of order) {
       const t = byName.get(fold(task.name));
@@ -189,7 +218,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     store.addAsk({ project: id, kind: 'plan', sender: m.address, body: { tasks: ready.map(t => t.id) }, digest: sum });
     crew.changed(id);
     if (m.address === LEAD) spoke(m);
-    alert(id, { kind: 'needs-you', title: ready.length === 1 ? m.name + (joins(id, ready)[0].join === 'new' ? ' wants to open ' + ready[0].agent : ' has more work for ' + ready[0].agent) : m.name + ' has a plan for you', body: ready.map(t => t.name + ' (' + providerName(t.tool) + ')').join(', ') });
+    alert(id, { kind: 'needs-you', title: ready.length === 1 ? m.name + (joins(id, ready)[0].join === 'new' ? ' wants to open ' + ready[0].agent : ' has more work for ' + ready[0].agent) : m.name + ' has a plan for you', body: ready.map(t => t.name + ' (' + aiName(t) + ')').join(', '), still: () => ready.some(t => store.task(t.id)?.state === 'approval') });
     return { asked: true, ready };
   }
   // For the card: who would be new, and who goes on in the terminal they already have.
@@ -216,7 +245,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     for (const t of queued) move(t, 'approval', { detail: null });
     store.addAsk({ project: id, kind: 'plan', sender: LEAD, body: { tasks: queued.map(t => t.id) }, digest: digest('queued', ...queued.map(t => String(t.id))) });
     crew.changed(id);
-    alert(id, { kind: 'needs-you', title: 'Go on with ' + (queued.length === 1 ? queued[0].name : queued.length + ' tasks') + '?', body: queued.map(t => t.name + ' (' + providerName(t.tool) + ')').join(', ') });
+    alert(id, { kind: 'needs-you', title: 'Go on with ' + (queued.length === 1 ? queued[0].name : queued.length + ' tasks') + '?', body: queued.map(t => t.name + ' (' + aiName(t) + ')').join(', '), still: () => queued.some(t => store.task(t.id)?.state === 'approval') });
   }
   // Anything still waiting for a click stops counting once what it describes has changed. A new plan only
   // changes the orchestrator's own. Whoever asked hears about it, so nobody waits for an answer forever.
@@ -286,9 +315,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     if (w && isHeld(id, w.id)) return later(t, 'You have control of ' + t.agent);
     if (w && store.tasks(id).some(o => o.id !== t.id && o.workspace === w.id && active(o.state))) return later(t, 'Waiting for ' + t.agent + ' to finish its other task');
     const there = w && memberAt(id, w.id);
-    const free = there && !there.ended && there.tool === t.tool;
+    // This needs a better model than the one it runs on, so its conversation goes on in a new terminal.
+    const better = there && !there.ended && there.tool === t.tool && !!t.model && t.model !== there.model;
+    const free = there && !there.ended && there.tool === t.tool && !better;
     // It is still answering someone, and its files are about to change.
-    if (free && t.attempts === 0 && crew.sessionOf(there)?.appState === 'working') return later(t, 'Waiting for ' + t.agent + ' to finish its turn');
+    const s = there && crew.sessionOf(there);
+    if ((better || (free && t.attempts === 0)) && (s?.appState === 'working' || (better && (s?.waitingFor || there.turn || there.asking || now() - (there.typedAt ?? -Infinity) < TYPING_MS)))) return later(t, 'Waiting for ' + t.agent + ' to finish its turn');
     const parent = memberAt(id, boss(t));
     if (!parent) return later(t, 'Waiting for the orchestrator’s terminal');
     const full = await room(id, project, !free);
@@ -333,9 +365,10 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     if (extra) store.setTask(t.id, { review: [extra, fresh.review].filter(Boolean).join('\n\n') });
     if (free) tellAgent(fresh, 'assignment', letter(store.task(t.id)));
     else {
-      if (there) crew.closeTerm(there);
+      if (there) await crew.closeTerm(there);
+      if (memberAt(id, w.id)) return; // the user opened it again meanwhile
       const continued = crew.continueIn(project, w, { task: store.task(t.id), parent });
-      if (continued) tellAgent(fresh, 'assignment', letter(store.task(t.id)));
+      if (continued && active(store.task(t.id).state)) tellAgent(fresh, 'assignment', letter(store.task(t.id)));
       store.log(id, 'opened', { task: t.id, who: t.agent });
     }
   }
@@ -538,7 +571,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     const taken = new Set(store.tasks(id).map(t => fold(t.name)));
     let name = w.name;
     for (let n = 2; taken.has(fold(name)); n++) name = w.name.slice(0, 35) + ' ' + n;
-    const t = store.task(store.addTask({ project: id, goal: null, owner: LEAD, name, agent: w.name, tool, body, digest: digest(body), after: [] }));
+    const t = store.task(store.addTask({ project: id, goal: null, owner: LEAD, name, agent: w.name, tool, body, digest: digest(body), after: [], ...modelFor(tool, 'normal', null, last ?? {}) }));
     // One the user opened themselves never heard how a task is reported.
     move(t, 'ready', { approved: 'user', workspace: w.id, ...(!last && { review: 'Run "buildspace brief" once. It says how to report this.' }), ...more });
     pump(id);
@@ -675,7 +708,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         need(!store.asks(id).some(a => a.digest === sum), 'The user hasn’t answered that yet.');
         store.addAsk({ project: id, kind: 'switch', sender: m.address, body: { task: t.id, tool }, digest: sum });
         crew.changed(id);
-        alert(id, { kind: 'needs-you', title: 'Switch ' + t.agent + ' to ' + providerName(tool) + '?', body: t.name + ': ' + (t.detail ?? '') });
+        alert(id, { kind: 'needs-you', title: 'Switch ' + t.agent + ' to ' + providerName(tool) + '?', body: t.name + ': ' + (t.detail ?? ''), still: () => store.asks(id).some(a => a.digest === sum) });
         return 'The user has to agree before another AI sees this work. You will hear what they say.';
       }
       switchTool(t, tool, 'mode');
@@ -686,9 +719,10 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     pump(id);
     return t.name + ' is tried again.';
   }
+  const modelOn = (t, tool) => t.level && models ? models.pick(tool, t.level)?.id ?? null : null;
   function switchTool(t, tool, approved) {
     const why = 'Another AI (' + providerName(t.tool) + ') started this and couldn’t go on. What it did is in this copy. Look at that first, then continue.';
-    move(t, t.after.some(x => store.task(x)?.state !== 'completed') ? 'dependency' : 'ready', { tool, approved, detail: null, review: [why, t.review].filter(Boolean).join('\n\n') });
+    move(t, t.after.some(x => store.task(x)?.state !== 'completed') ? 'dependency' : 'ready', { tool, model: modelOn(t, tool), approved, detail: null, review: [why, t.review].filter(Boolean).join('\n\n') });
     store.log(t.project, 'switched', { task: t.id, who: t.agent, detail: t.tool + ' to ' + tool });
     pump(t.project);
   }
@@ -950,7 +984,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
         if (!broken || (open && !open.ended)) continue;
         const w = project.workspaces.find(w => w.id === t.workspace);
         if (!w || w.step) { move(t, 'blocked', { detail: 'Its copy needs a look. Click Review' }); continue; }
-        if (open) crew.closeTerm(open);
+        if (open) await crew.closeTerm(open);
         // Without room it waits in line like anyone else.
         const full = await room(id, project, true);
         if (full) { move(t, 'ready', { detail: full.text }); continue; }
@@ -1000,7 +1034,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
 
   return {
     user, observe, left, reopened, copyFinished, turnEnded, current, overview, mergeOrder, pump,
-    held: isHeld, agentsText, choiceText, look,
+    held: isHeld, agentsText, choiceText, levelText, look,
     taskText,
     // → text for the AI. m is who BuildSpace knows it is.
     async handle(m, command, args, toolOf) {
@@ -1012,7 +1046,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           if (goal) { need(goal.state === 'planning', 'The current objective isn’t finished: ' + clip(goal.text, 200) + '. Finish it first, or add tasks to it.'); expireAsks(id, 'plan changed', { plan: true }); store.setGoal(goal.id, { text: words }); }
           else store.addGoal(id, words);
           crew.changed(id);
-          return 'Noted. Now add the tasks, one command each:\nbuildspace task <name> --task "everything it needs to know" [--after "<task>, <task>"]\nBuildSpace picks an AI for each new agent. Then run "buildspace go".';
+          return 'Noted. Now add the tasks, one command each:\nbuildspace task <name> --level <light|normal|hard> --task "everything it needs to know" [--after "<task>, <task>"]\nBuildSpace picks an AI for each new agent, and a model from the --level you give. Then run "buildspace go".';
         }
         case 'task': {
           need(goal, 'Say what the objective is first: buildspace plan "..."');
@@ -1021,7 +1055,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           const { made, waits, name, picked, on, fresh } = addTask(m, args, toolOf);
           if (fresh) store.setTask(made, { fresh: clip(flat(fresh), 300) });
           crew.changed(id);
-          return name + ' is in the plan' + (picked ? ', on ' + providerName(on) : '') + (waits.length ? ', after ' + list(waits) : '') + '. Add more, or run "buildspace go".';
+          return name + ' is in the plan' + (picked || models ? ', on ' + on : '') + (waits.length ? ', after ' + list(waits) : '') + '. Add more, or run "buildspace go".';
         }
         case 'go': {
           const fresh = store.tasks(id).filter(t => t.state === 'proposed' && t.owner === m.address);
@@ -1037,13 +1071,13 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
           let asked;
           try { ({ asked } = propose(m, [store.task(made)])); }
           catch (error) { store.dropTask(made); throw error; }
-          if (asked) return 'The user has to agree first. They see it next to your name in the sidebar. ' + agent + (goesOn ? ' goes on with it in the same terminal' : ' (' + providerName(store.task(made).tool) + ') opens by itself') + ' once they do. Tell them, and end your turn.';
+          if (asked) return 'The user has to agree first. They see it next to your name in the sidebar. ' + agent + (goesOn ? ' goes on with it in the same terminal' : ' (' + aiName(store.task(made)) + ') opens by itself') + ' once they do. Tell them, and end your turn.';
           await pump(id);
           need(memberAt(id, m.address), 'This terminal closed while the copy was made.');
           const t = store.task(made);
           if (t.state === 'failed') { move(t, 'cancelled'); throw new Error(t.detail); }
           if (goesOn && active(t.state)) return t.agent + ' goes on with “' + t.name + '” in the terminal and conversation it already had. You hear when it reports.' + reach(t);
-          return active(t.state) ? t.agent + ' (' + providerName(t.tool) + ') is open in its own terminal. The user may have to answer a question there first, such as whether to trust its new folder. Then it starts by itself, and you hear when it reports.' :
+          return active(t.state) ? t.agent + ' (' + aiName(t) + ') is open in its own terminal. The user may have to answer a question there first, such as whether to trust its new folder. Then it starts by itself, and you hear when it reports.' :
             t.name + ' waits: ' + (t.detail ?? stateName[t.state].toLowerCase()) + '. It starts by itself.';
         }
         case 'checks': {
@@ -1076,7 +1110,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
             m.rested = m.newTurn = false;
             crew.changed(id);
             spoke(m);
-            alert(id, { kind: 'needs-you', title: 'Your orchestrator has a question', body: clip(words, 250) });
+            alert(id, { kind: 'needs-you', title: 'Your orchestrator has a question', body: clip(words, 250), still: () => !!store.goal(id)?.question });
             return 'The user is told. End your turn with the question, so they can answer it here.';
           }
           const t = own(m);
@@ -1140,12 +1174,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     // For the window.
     view(id) {
       const r = rules(id), goal = store.goal(id), last = goal ?? store.lastGoal(id), tasks = goal ? store.tasks(id) : [...(last ? store.tasksOf(last.id) : []), ...store.tasks(id).filter(t => !t.goal)];
-      const small = t => ({ id: t.id, name: t.name, agent: t.agent, tool: t.tool, owner: t.owner, workspace: t.workspace, state: t.state, label: stateName[t.state], detail: t.detail, after: t.after.map(x => typeof x === 'string' ? x : store.task(x)?.name).filter(Boolean),
+      const small = t => ({ id: t.id, name: t.name, agent: t.agent, tool: t.tool, level: t.level, model: models ? models.name(t.tool, t.model) : t.model, owner: t.owner, workspace: t.workspace, state: t.state, label: stateName[t.state], detail: t.detail, after: t.after.map(x => typeof x === 'string' ? x : store.task(x)?.name).filter(Boolean),
         tests: t.checked?.status ?? null, body: t.body });
       return { mode: r.mode, hold: r.hold, reason: r.reason, tools: r.tools, checks: r.checks, minutes: r.minutes, most: r.most,
         goal: last && { id: last.id, text: last.text, state: last.state, question: last.question, report: last.report },
         tasks: tasks.map(small), held: store.held(id).map(h => h.workspace),
-        asks: store.asks(id).map(a => ({ id: a.id, kind: a.kind, from: nameAt(id, a.sender), ...(a.kind === 'plan' ? { tasks: joins(id, a.body.tasks.map(store.task)).map((j, i) => ({ ...small(store.task(a.body.tasks[i])), ...j })) } : a.kind === 'switch' ? { task: small(store.task(a.body.task)), tool: a.body.tool } : { commands: a.body.commands }) })) };
+        asks: store.asks(id).map(a => ({ id: a.id, kind: a.kind, from: nameAt(id, a.sender), ...(a.kind === 'plan' ? { tasks: joins(id, a.body.tasks.map(store.task)).map((j, i) => ({ ...small(store.task(a.body.tasks[i])), ...j })) } : a.kind === 'switch' ? { task: small(store.task(a.body.task)), tool: a.body.tool, model: models?.name(a.body.tool, modelOn(store.task(a.body.task), a.body.tool)) ?? null } : { commands: a.body.commands }) })) };
     },
   };
 }

@@ -3,6 +3,7 @@
 // `buildspace brief`, so nothing an AI wrote is ever typed as a command.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MODEL } from './models.js';
 import { aiTerminalSpec, withProgramFolder } from './platform.js';
 
 export const cliFolder = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli');
@@ -44,25 +45,28 @@ const codex = again => ['--ask-for-approval', 'on-request', '--sandbox', 'worksp
 // `begin`: start working right away instead of waiting for the user's first message.
 const start = {
   // Always manual: it asks before anything the settings above don't name, in its own terminal.
-  'claude-code': begin => ['claude', ...claude, ...(begin ? [BEGIN] : [])],
-  codex: begin => ['codex', ...codex(false), ...(begin ? [BEGIN] : [])],
+  'claude-code': (begin, model) => ['claude', ...claude, ...model, ...(begin ? [BEGIN] : [])],
+  codex: (begin, model) => ['codex', ...codex(false), ...model, ...(begin ? [BEGIN] : [])],
   // It has no way to pass instructions along, so they are its first message.
-  antigravity: begin => ['agy', ...agy, '--prompt-interactive', begin ? BEGIN : ABOUT],
+  antigravity: (begin, model) => ['agy', ...agy, ...model, '--prompt-interactive', begin ? BEGIN : ABOUT],
 };
 export const tools = Object.keys(start);
 // Pick up a saved conversation. It already knows where it is from the first time, unless `first` tells it something.
 const resume = {
-  'claude-code': (id, first) => ['claude', '--resume', id, ...claude, ...(first ? [first] : [])],
-  codex: (id, first) => ['codex', 'resume', id, ...codex(true), ...(first ? [first] : [])],
-  antigravity: (id, first) => ['agy', '--resume', id, ...agy, ...(first ? ['--prompt-interactive', first] : [])],
+  'claude-code': (id, first, model) => ['claude', '--resume', id, ...claude, ...model, ...(first ? [first] : [])],
+  codex: (id, first, model) => ['codex', 'resume', id, ...codex(true), ...model, ...(first ? [first] : [])],
+  antigravity: (id, first, model) => ['agy', '--resume', id, ...agy, ...model, ...(first ? ['--prompt-interactive', first] : [])],
 };
 
-export function crewTerminal(tool, { begin = false, again = null, leads = false, listen = false, edits = false, agySettings = null, link, cwd, env, app = process.execPath, pid = process.pid, platform = process.platform }) {
+// `model`: a name from that AI's own list (see models.js), or null for the one the user normally has.
+export function crewTerminal(tool, { model = null, begin = false, again = null, leads = false, listen = false, edits = false, agySettings = null, link, cwd, env, app = process.execPath, pid = process.pid, platform = process.platform }) {
   if (!Object.hasOwn(start, tool)) throw new Error('Choose Claude Code, Codex or Antigravity.');
   if (again != null && !/^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/.test(again)) throw new Error('That conversation can’t be reopened.');
+  if (model != null && !MODEL.test(model)) throw new Error('That model can’t be used.');
+  const chosen = model ? ['--model', model] : [];
   const own = { ...withProgramFolder(env, cliFolder, platform), BUILDSPACE_LINK: link, BUILDSPACE_APP: app, BUILDSPACE_PID: String(pid), ...HOOKS,
     BUILDSPACE_CLAUDE_HOOKS: settings('claude', edits), BUILDSPACE_CODEX_FOLDER: folder(link),
     ...(tool === 'antigravity' && { BUILDSPACE_AGY_SETTINGS: agySettings }) };
   const first = leads ? LEADS : listen && tool === 'antigravity' ? REOPENED : null;
-  return { ...aiTerminalSpec(again ? resume[tool](again, first) : start[tool](begin), { platform, env: own }), cwd };
+  return { ...aiTerminalSpec(again ? resume[tool](again, first, chosen) : start[tool](begin, chosen), { platform, env: own }), cwd };
 }

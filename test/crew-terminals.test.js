@@ -60,6 +60,14 @@ test('a reopened Antigravity is told to listen again only while team work is ope
   for (const tool of ['claude-code', 'codex']) assert.equal(line(tool, true), line(tool, false)); // they listen by themselves
 });
 
+test('a model is one plain name, for new and continued conversations', () => {
+  for (const tool of tools) for (const how of [{ begin: true }, { again: '0123abcd-aaaa' }]) {
+    assert.match(crewTerminal(tool, { ...options, ...how, model: 'gpt-6.2-sol' }).args.join(' '), / --model gpt-6\.2-sol/);
+    assert.doesNotMatch(crewTerminal(tool, { ...options, ...how }).args.join(' '), /--model/);
+    for (const bad of ['--yolo', 'a b', 'x;y', '$(x)', '']) assert.throws(() => crewTerminal(tool, { ...options, ...how, model: bad }), /model/);
+  }
+});
+
 test('nothing but plain fixed words can reach the command line', () => {
   for (const bad of ['A', 'A;b', 'a b', '']) assert.throws(() => aiTerminalSpec(['claude', { env: bad }], { env: {} }), /Unsafe/);
   for (const bad of ["it's", 'a;b', '$(x)', '`x`', 'a"b', 'a|b', 'a&b', '%PATH%', 'a\nb', '']) assert.throws(() => aiTerminalSpec(['claude', bad]), /Unsafe/);

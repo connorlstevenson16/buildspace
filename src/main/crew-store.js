@@ -52,8 +52,8 @@ export function crewStore(db) {
     lastGoal: project => one('SELECT * FROM crew_goals WHERE project=? ORDER BY id DESC LIMIT 1', project),
     addGoal: (project, text) => Number(exec("INSERT INTO crew_goals(project,text,state,created) VALUES(?,?,'planning',?)", project, text, Date.now()).lastInsertRowid),
     setGoal: (id, patch) => set('crew_goals', id, patch),
-    addTask: t => Number(exec(`INSERT INTO crew_tasks(project,goal,owner,name,agent,tool,body,digest,after,state,created,updated) VALUES(?,?,?,?,?,?,?,?,?,'proposed',?,?)`,
-      t.project, t.goal, t.owner, t.name, t.agent, t.tool, t.body, t.digest, JSON.stringify(t.after ?? []), Date.now(), Date.now()).lastInsertRowid),
+    addTask: t => Number(exec(`INSERT INTO crew_tasks(project,goal,owner,name,agent,tool,body,digest,after,level,model,state,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,'proposed',?,?)`,
+      t.project, t.goal, t.owner, t.name, t.agent, t.tool, t.body, t.digest, JSON.stringify(t.after ?? []), t.level ?? null, t.model ?? null, Date.now(), Date.now()).lastInsertRowid),
     setTask: (id, patch) => set('crew_tasks', id, { ...patch, updated: Date.now() }),
     dropTask: id => exec("DELETE FROM crew_tasks WHERE id=? AND state='proposed'", id),
     task: id => task(one('SELECT * FROM crew_tasks WHERE id=?', id)),
@@ -81,7 +81,7 @@ export function crewStore(db) {
     ask: id => ask(one('SELECT * FROM crew_asks WHERE id=?', id)),
     asks: project => all("SELECT * FROM crew_asks WHERE project=? AND state='pending' ORDER BY id", project).map(ask),
     // The same words the user cancelled ('user'), said no to ('refused'), or said no to as part of a plan ('declined').
-    ended: (project, digest) => all("SELECT DISTINCT ended_by AS how, tool FROM crew_tasks WHERE project=? AND digest=? AND ended_by IN ('user','refused','declined')", project, digest),
+    ended: (project, digest) => all("SELECT DISTINCT ended_by AS how, tool, level FROM crew_tasks WHERE project=? AND digest=? AND ended_by IN ('user','refused','declined')", project, digest),
     lastDenied: (project, digest) => ask(one("SELECT * FROM crew_asks WHERE project=? AND digest=? AND state='denied' ORDER BY id DESC LIMIT 1", project, digest)),
     decide: (id, state) => exec("UPDATE crew_asks SET state=?,decided=? WHERE id=? AND state='pending'", state, Date.now(), id).changes === 1,
 
