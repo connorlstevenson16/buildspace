@@ -209,7 +209,7 @@ Optional. Everything happens in terminals, and Claude Code, Codex and Antigravit
 
 **All your AIs get used.** New agents are shared out over the AIs you have installed, whichever one is the orchestrator. Want a certain one? Just say so.
 
-**The right model for each task.** The orchestrator chooses the model for each new agent: a small, fast one like Haiku or GPT Sol for reading a document, and the strongest for hard work. When in doubt it takes the better one. The plan shows the AI, the model and why before you agree. Want a certain model? Tell the orchestrator.
+**The right model for each task.** The orchestrator chooses the model for each new agent: a small, fast one like Haiku or GPT Sol for reading a document, a strong one like Opus for large changes, and the very strongest only where it really matters. It judges every task by itself, and when in doubt between two it takes the better one. The plan shows the AI, the model and why before you agree. Want a certain model? Tell the orchestrator.
 
 **You hear about news.** When an agent reports and the orchestrator has looked at it, you get an alert with what it says, or a note at the top of the window if you're in BuildSpace. The orchestrator stays amber until you open it. You also get an alert when an agent asks for permission. If that happens while you're in BuildSpace, the alert comes after you switch to something else, if the question is still open.
 

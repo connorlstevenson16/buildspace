@@ -8,9 +8,9 @@ export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 
 // Claude Code's own short names, which always mean the newest version.
 const CLAUDE = [
-  { id: 'fable', name: 'Fable', note: 'the most capable, for the hardest work. Uses up the user’s limits fastest' },
-  { id: 'opus', name: 'Opus', note: 'strong, for most building and for hard work' },
-  { id: 'sonnet', name: 'Sonnet', note: 'for ordinary building and fixing' },
+  { id: 'fable', name: 'Fable', note: 'the most capable, for the few hardest tasks. Uses up the user’s limits fastest' },
+  { id: 'opus', name: 'Opus', note: 'strong, for large features, refactors, most bugs and other hard work' },
+  { id: 'sonnet', name: 'Sonnet', note: 'fast and capable, for clear, contained building and fixing' },
   { id: 'haiku', name: 'Haiku', note: 'small and fast, for reading, finding and summarising' }];
 const one = list => list.map(m => ({ ids: [m.id], note: m.note }));
 const shown = { 'claude-code': one, codex: codexChoices, antigravity: antigravityChoices };

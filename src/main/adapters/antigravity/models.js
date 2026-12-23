@@ -9,7 +9,7 @@ export function parseAntigravityModels(text) {
 
 // Its models come in families with a thinking effort at the end. Antigravity says nothing about what they
 // are good at, so this does, for the ones known on 2026-12-22. New ones are listed without a word.
-const NOTES = [[/neon/i, 'Google’s strongest, for hard work'], [/helium/i, 'fast, for everyday work. Weaker than Fable, Astra or Neon, also at its highest effort'], [/hydrogen/i, 'older and weaker than Helium']];
+const NOTES = [[/neon/i, 'Google’s strongest, for hard work'], [/helium/i, 'fast and capable, for everyday building, fixing, testing and a second opinion, with more effort for trickier work. For the few hardest tasks Fable, Astra or Neon are stronger'], [/hydrogen/i, 'older and weaker than Helium']];
 export function antigravityChoices(models) {
   const families = new Map();
   for (const { id } of models) { const f = id.replace(/-(low|medium|high|xhigh)$/, ''); families.set(f, [...(families.get(f) ?? []), id]); }

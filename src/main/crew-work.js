@@ -123,9 +123,12 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   const choicesOf = tools => tools.map(tool => [tool, models.choices(tool)]).filter(([, c]) => c.length)
     .map(([tool, c]) => '- ' + providerName(tool) + ': ' + c.map(x => x.ids.join(', ') + (x.note ? ' (' + x.note.replace(/\.$/, '') + ')' : '')).join('; ')).join('\n');
   const modelText = m => models && '**You choose the model for each new agent**, with --model. It also decides which AI it is. Think about what the task really takes, not how long it is:\n' + choicesOf(fair(m).map(a => a.tool)) +
-    '\n- Only reading, finding or summarising, where a mistake is easy to notice: a small, fast model. Never the strongest one.\n- Ordinary building and fixing: a strong everyday model.\n' +
-    '- Design, bugs nobody understands yet, security, money, data that could get lost, changes across many parts, or checking other agents’ work: the strongest models of any AI, not merely the strongest of the AI whose turn it is.\n' +
-    'When in doubt, take the better model: work that has to be done twice costs more. Say why in a few words with --why. The user sees the model and the reason before they agree. ' +
+    '\nThere is no usual model and none to avoid. Judge every task by itself, also within one plan: how much has to be worked out rather than just done, what a mistake would cost and how soon someone would notice it, and how much has to be kept in mind at once. Then take the model that is good enough for that with some room to spare:\n' +
+    '- Only reading, finding or summarising: a small, fast model.\n- Clear, contained building, fixing and testing: a fast everyday model.\n' +
+    '- Large features, refactors, changes across many parts, most bugs, and checking other agents’ work: a strong model.\n' +
+    '- Bugs a strong model couldn’t solve, design decisions everything else rests on, and work where a mistake costs a lot and is easy to miss, such as security, money or data that could get lost: the strongest models of any AI. That a task is long, or sounds important, isn’t enough.\n' +
+    'When in doubt between two, take the better one of those two, not the strongest there is: work that has to be done twice costs more, but the strongest models use up the user’s limits fastest. ' +
+    'If every task in a plan ends up on the same model, look at each once more. Say with --why what in this task decided it, in a few words. The user sees the model and the reason before they agree. ' +
     'An agent that goes on keeps its model. If the new task needs a better one, add --model with one of the same AI. If its AI has none that is good enough, open someone new with --new and say so.';
 
   // ---- Making a plan ----

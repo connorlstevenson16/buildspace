@@ -21,7 +21,7 @@ test('Antigravity: families with their efforts, and a note where one is known', 
   const text = fixture('antigravity-models.txt'), list = parseAntigravityModels(text);
   assert.equal(list.length, 8);
   assert.deepEqual(antigravityChoices(list).map(c => c.ids.length), [4, 4]);
-  assert.match(antigravityChoices(list)[0].note, /Weaker than Fable, Astra or Neon/);
+  assert.match(antigravityChoices(list)[0].note, /everyday building[\s\S]*Fable, Astra or Neon are stronger/);
   assert.match(antigravityChoices([{ id: 'gemini-4-neon-high' }])[0].note, /strongest/);
   assert.equal(antigravityChoices([{ id: 'gemini-5-argon' }])[0].note, '');
   assert.deepEqual(parseAntigravityModels('Fetching available models...\nSign in first'), []);

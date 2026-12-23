@@ -325,6 +325,7 @@ Owner: a Claude orchestrator opened only Claude agents (13 of 13 tasks in one pr
 
 Owner: show which model a new agent will use, and choose it with more thought. Reading a document shouldn't take Fable. When in doubt, the better model.
 - The orchestrator chooses the model for each new agent (`--model`), which also decides the AI. BuildSpace gives it the list each AI offers this account, with a note on what each model is good at. A first version had BuildSpace turn a difficulty level into a model, but then a hard task could land on Gemini Helium just because it was Antigravity's turn.
+- The instructions name no usual model and none to avoid (owner: not always Fable, never ruling out Helium or Opus). Checked on 2026-12-22 with the real text, the real model lists and ten made-up tasks: Opus and Codex each spread them over the same seven models of all three AIs (Helium at different efforts), with Fable once.
 - It still sees how the latest agents were spread over the AIs, and is asked to even that out when models fit equally well. That is advice now, not a rule.
 - Codex's list comes from its own `models_cache.json`, Antigravity's from `agy models`. Without a list, that AI starts with its usual model.
 - Database version 15.

@@ -1169,7 +1169,7 @@ const someModels = async () => { const m = createModels({
 test('the orchestrator chooses the model of each new agent, and the user sees it with the reason', async t => {
   const x = setup(t, { mode: 'approval', installed: async () => ALL, models: await someModels() }), m = x.lead('codex');
   const brief = await x.ask(m, 'brief');
-  for (const part of [/You choose the model/, /Claude Code: fable \(the most capable/, /Codex: gpt-6\.3-astra/, /Antigravity: gemini-helium-high, /, /When in doubt, take the better model/]) assert.match(brief, part);
+  for (const part of [/You choose the model/, /Claude Code: fable \(the most capable/, /Codex: gpt-6\.3-astra/, /Antigravity: gemini-helium-high, /, /no usual model and none to avoid/, /When in doubt between two, take the better one of those two/]) assert.match(brief, part);
   await x.ask(m, 'plan', { name: 'Build' });
   await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read' }), /Say which model[\s\S]*When in doubt, the better one[\s\S]*haiku/);
   await assert.rejects(x.ask(m, 'task', { name: 'Docs', task: 'Read', with: 'claude' }), /Say which model/);
