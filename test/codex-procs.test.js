@@ -154,3 +154,12 @@ test('tab registry: a reopened Codex tab is found by its session key and remembe
   assert.equal(reg.findBySession(null), null);
   assert.equal(tab.cwd, 'C:\\Proj');
 });
+
+test('a second codex that Codex starts for a moment doesn’t hide the one in the terminal', () => {
+  assert.equal(codexKind(VENDOR + ' --codex-run-as-fs-helper'), null); // seen with 0.180.0
+  const shells = [{ id: 1, pid: 10, cwd: 'C:\\Proj' }], mine = session(ID1, { startedAt: 101_000 });
+  for (const args of ['--codex-run-as-fs-helper', 'exec "a command of its own"']) {
+    const procs = [...chain(10, 11, 100_000), { pid: 50, ppid: 13, startMs: 900_000, cmd: '' }, { pid: 51, ppid: 50, startMs: 900_000, cmd: VENDOR + ' ' + args }];
+    assert.equal(matchCodexTabs({ shells, procs, sessions: [mine], platform: 'win32' }).get(1)?.key, mine.key, args);
+  }
+});

@@ -245,6 +245,10 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
 - **Claude Code**, manual mode: `Edit(./**)` allows new files and edits in the working folder and below. `Edit(*)` means every folder in some versions and prints a warning. `Write(…)` rules aren't used, only `Edit(…)`. `permissions.blockWritesOutsideWorkingDirectories: true` denies writes outside and to `.claude/settings.json`. A redirect to a file outside, `$(…)` and `&&` with other commands still ask.
 - **Windows PowerShell 5.1** starts `buildspace.cmd` through cmd.exe, so text such as `x&whoami` in an argument could run as a command. Through Git Bash and the `buildspace` script it doesn't. That's why only Bash is allowed without asking.
 - **Codex**: a command that needs more than its sandbox shows its own question. Its `PermissionRequest` hook tells BuildSpace, and the answer is given in the terminal.
+  - codex-cli 0.180.0 (seen 2026-12-24 on the owner’s PC, not set in `config.toml`): sessions run with `approvals_reviewer: "auto_review"`, where 0.179.0 had `"user"`. A second Codex model then answers, and nothing shows in the terminal. The hook still runs. The session file has the setting in `turn_context` and `thread_settings_applied`, and each answer as `raw_response_completed` with `guardian`, about 3 to 5 seconds later. Sample: `spike/fixtures/codex-rollout-auto-review.jsonl`. What Codex does when a review breaks off is not known, so BuildSpace alerts after 60 seconds without an answer.
+  - codex-cli 0.180.0 on Windows (2026-12-24): the session file’s modified time stayed at its first write (11:13) while records went on until 12:10, and its size did grow. Use the time in the newest record.
+  - `codex.exe` contains `--codex-run-as-fs-helper` and `--codex-run-as-apply-patch`, so it runs itself again as a short-lived helper. Three times an agent went missing from its terminal about ten seconds after a file edit. The helper itself wasn’t caught in a live edit.
+  - Messages sent with `codex queue` during a turn all wait, and each one becomes a turn of its own afterwards.
 
 ### Not known
 

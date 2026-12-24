@@ -337,3 +337,34 @@ test('a real usage limit is told apart from other errors', () => {
   assert.match(toTranscript(r).error.text, /hit your usage limit/);
   assert.equal(toTranscript(parseRollout(sample)).error.limit, false);
 });
+
+test('Codex’s own reviewer: who answers permission questions, and when it last did', () => {
+  const lines = fs.readFileSync(new URL('../spike/fixtures/codex-rollout-auto-review.jsonl', import.meta.url), 'utf8').trim().split('\n');
+  const asked = toSession(parseRollout(lines.slice(0, -1).join('\n')));
+  assert.deepEqual([asked.autoReview, asked.reviewedAt, asked.state], [true, null, 'working']);
+  assert.equal(toSession(parseRollout(lines.join('\n'))).reviewedAt, Date.parse(JSON.parse(lines.at(-1)).timestamp));
+  // A review that broke off answered nothing, and the user can switch back during a session.
+  assert.equal(toSession(parseRollout(lines.join('\n').replace('"incomplete_error":false', '"incomplete_error":true'))).reviewedAt, null);
+  const back = JSON.stringify({ timestamp: '2026-12-24T18:30:00.000Z', type: 'event_msg', payload: { type: 'thread_settings_applied', thread_settings: { approvals_reviewer: 'user' } } });
+  assert.equal(toSession(parseRollout([...lines, back].join('\n'))).autoReview, false);
+  assert.equal(toSession(parseRollout(sample)).autoReview, false);
+});
+
+test('a session file whose time stands still is as fresh as its newest record', async (t) => {
+  const { home, file } = scratchHome(t), start = Date.now() - 9 * 60 * 60 * 1000;
+  const stamp = (line, ms) => JSON.stringify({ ...JSON.parse(line), timestamp: new Date(ms).toISOString() }) + '\n';
+  const freeze = () => fs.utimesSync(file, start / 1000, start / 1000); // as Windows does while Codex has it open
+  fs.writeFileSync(file, lines.slice(0, -1).map((l) => stamp(l, start)).join(''));
+  freeze();
+  const adapter = createCodexAdapter({ home, codexRunning: () => true });
+  assert.deepEqual(await adapter.list(), []); // nine hours old
+  fs.appendFileSync(file, stamp(lines.at(-2), Date.now() - 5_000));
+  freeze();
+  const [s] = await adapter.list();
+  assert.deepEqual([s.state, s.activity], ['working', 'busy']);
+  assert.ok(Date.now() - s.activeAt < 60_000);
+  // A record from a clock that runs ahead isn't activity in the future.
+  fs.appendFileSync(file, stamp(lines.at(-2), Date.now() + 3_600_000));
+  freeze();
+  assert.ok((await adapter.list())[0].activeAt <= Date.now());
+});

@@ -24,6 +24,8 @@ export function newRollout() {
     lastText: null, // Codex's closing message of the last finished turn
     lastTextAt: null,
     lastActivityAt: null, // ISO string of the newest line
+    autoReview: false, // Codex's own reviewer answers its permission questions, not the user
+    reviewedAt: null, // ms, when that reviewer last answered one
   };
 }
 
@@ -49,8 +51,15 @@ export function feedLine(r, line) {
       // Threads you start have thread_source "user". Anything else that says so is a helper.
       r.subThread = (typeof p.thread_source === 'string' && p.thread_source !== 'user') || (p.source != null && typeof p.source === 'object');
     }
+  } else if (e.type === 'turn_context') {
+    reviewer(r, p);
   } else if (e.type === 'event_msg') {
-    if (p.type === 'task_started') {
+    if (p.type === 'thread_settings_applied') {
+      reviewer(r, p.thread_settings);
+    } else if (p.type === 'raw_response_completed') {
+      const t = Date.parse(at ?? '');
+      if (p.guardian && typeof p.guardian === 'object' && p.guardian.incomplete_error !== true && Number.isFinite(t)) r.reviewedAt = t;
+    } else if (p.type === 'task_started') {
       r.turnOpen = true;
       r.turnId = safeId(p.turn_id);
       r.interrupted = false;
@@ -87,6 +96,10 @@ export function feedLine(r, line) {
     trackTool(r, p, at);
   }
   return r;
+}
+
+function reviewer(r, settings) {
+  if (typeof settings?.approvals_reviewer === 'string') r.autoReview = settings.approvals_reviewer === 'auto_review';
 }
 
 export function parseRollout(text) {
@@ -143,6 +156,8 @@ export function toSession(r, { name = null, idleForMs = 0, staleMs = 10 * 60 * 1
     interrupted,
     turnOpen: r.turnOpen && state !== 'stopped',
     hookEvents: Boolean(r.hooks),
+    autoReview: r.autoReview,
+    reviewedAt: r.reviewedAt,
   };
 }
 

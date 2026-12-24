@@ -1266,6 +1266,27 @@ test('a permission question in Codex or Antigravity alerts the user once', async
   assert.equal(asked().length, 2);
 });
 
+test('a question that Codex’s own reviewer answers never needs the user', async t => {
+  const x = setup(t), m = x.lead('codex'); await x.plan(m, ['A']); const a = x.find('A');
+  const see = (more = {}) => x.see({ name: 'A', appState: 'working', autoReview: true, reviewedAt: null, ...more });
+  const asked = () => x.s.notes.filter(n => /needs you/.test(n.title)).length;
+  see(); await x.settle();
+  await x.ask(a, 'hook-ask'); const at = x.s.time;
+  for (let i = 0; i < 3; i++) await x.later(2_000);
+  assert.deepEqual([asked(), x.task('A').state], [0, 'working']);
+  see({ reviewedAt: at + 4_000 }); await x.later(120_000); // answered, then a long command
+  assert.deepEqual([asked(), x.task('A').state], [0, 'working']);
+  // An earlier answer says nothing about a new question. Without one, the user hears about it.
+  await x.ask(a, 'hook-ask'); await x.later(61_000); await x.later(2_000);
+  assert.deepEqual([asked(), x.task('A').state, x.task('A').detail], [1, 'user', 'Asks for permission in its terminal']);
+  see({ reviewedAt: x.s.time }); await x.later(2_000);
+  assert.equal(x.task('A').state, 'working');
+  // Its session wasn't known yet when it asked.
+  see({ autoReview: false }); await x.ask(a, 'hook-ask'); see({ autoReview: true });
+  await x.later(2_000); await x.later(2_000);
+  assert.deepEqual([asked(), x.task('A').state], [1, 'working']);
+});
+
 test('large teams stay quick', async t => {
   const x = setup(t), m = x.lead();
   x.crew.user.setMode(x.project.id, { mode: 'autonomous', tools: ALL });
@@ -1277,4 +1298,33 @@ test('large teams stay quick', async t => {
   for (let i = 0; i < 100; i++) x.see();
   const each = (performance.now() - from) / 100;
   assert.ok(each < 25, each.toFixed(1) + ' ms per look');
+});
+
+test('an agent that was only out of sight goes on, and its orchestrator hears that', async t => {
+  const x = setup(t), m = x.lead('codex'); await x.plan(m, ['A']); const a = x.find('A');
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'working' }); await x.settle();
+  x.s.running.delete(a.term); await x.later(1_000); await x.later(9_000);
+  assert.deepEqual([x.task('A').state, x.task('A').detail], ['blocked', 'Its AI closed or crashed']);
+  x.see({ name: 'A', appState: 'working' }); await x.settle();
+  assert.deepEqual([x.task('A').state, x.task('A').detail], ['working', null]);
+  assert.match(await x.ask(m, 'updates'), /A is there after all/);
+  // Something else that blocks it stays.
+  await x.ask(a, 'blocked', { report: 'No access' });
+  x.s.running.delete(a.term); await x.later(1_000); await x.later(9_000);
+  x.see({ name: 'A', appState: 'idle' }); await x.settle();
+  assert.equal(x.task('A').state, 'blocked');
+});
+
+test('Codex gets one queued message at a time, however long its turn takes', async t => {
+  const x = setup(t), m = x.lead('codex'); await x.plan(m, ['A']); const a = x.find('A');
+  x.see({ name: 'Orchestrator' }, { name: 'A', appState: 'working' }); await x.settle();
+  const woken = () => x.s.woken.filter(n => n === 'A').length;
+  await x.ask(m, 'tell', { name: 'A', task: 'One detail' });
+  x.see({ name: 'A', appState: 'idle' }); // wrongly: it is still in its turn and runs commands
+  for (let i = 0; i < 12; i++) { await x.later(15_000); await x.ask(a, 'team'); }
+  assert.equal(woken(), 1);
+  assert.match(await x.ask(a, 'hook'), /One detail/); // its turn ended, and the queued message came
+  await x.ask(a, 'hook-end'); await x.ask(m, 'tell', { name: 'A', task: 'Another detail' });
+  await x.later(15_000); await x.later(15_000);
+  assert.equal(woken(), 2);
 });

@@ -31,6 +31,9 @@ const SENT_MS = 10_000;
 const GONE_MS = 8_000;
 // A conversation that was continued shows up quickly, because nothing is asked first.
 const BACK_MS = 40_000;
+// Codex can have its own reviewer answer a permission question, which takes seconds. Without an answer
+// by then, the user is told after all.
+const REVIEW_MS = 60_000;
 const doing = s => s.problem ? (s.problem.limit ? 'out of quota' : 'stopped with an error') + ' (' + clip(flat(s.problem.text), 200) + ')' : s.waitingFor ? ASKS : states[s.appState] ?? 'idle';
 // Claude Code takes 10,000 characters from a hook and Codex about 2,500 tokens.
 const HOOK_MAX = 6000;
@@ -228,6 +231,7 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
   function hook(m, req, woken) {
     m.hooked = true;
     m.turn = m.newTurn = true;
+    m.queued = null; // if BuildSpace queued a message, this is it
     // Their own message: a key was pressed there just now, and BuildSpace didn't start this turn itself.
     m.byUser = !!m.keys && !woken && !m.ours && now() - m.typedAt < SENT_MS;
     m.ours = m.keys = false; // the next message needs keys of its own
@@ -370,6 +374,17 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
     if (!told) alert(m.project, { kind: 'finished', news: !seen, title: 'News about ' + (!who.length ? 'your team' : who.length > 3 ? who.length + ' agents' : who.length < 2 ? who[0] : who.slice(0, -1).join(', ') + ' and ' + who.at(-1)), body: clip(flat(s.lastText), 250) });
   }
 
+  // Codex says when it asks, but not when that is over. With its own reviewer on, nothing shows in the
+  // terminal and its session file says when the reviewer answered.
+  function reviewed(m) {
+    const s = m.askedAt != null && sessionOf(m);
+    if (!s?.autoReview) return;
+    const over = s.reviewedAt >= m.askedAt;
+    const asking = !over && now() - m.askedAt > REVIEW_MS;
+    if (over) m.askedAt = null;
+    if (asking !== !!m.asking) { m.asking = asking; changed(m.project); }
+  }
+
   // Codex and Antigravity only tell BuildSpace that they ask for permission. Their session doesn't show it,
   // so nothing else alerts the user. Seen in two polls, so one that is answered right away stays silent.
   function askUser(m) {
@@ -473,7 +488,7 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
       const no = refusal({ kind: m.kind, command, mode, hold, reason, held: m.address !== LEAD && work.held(m.project, m.address), byUser: !!m.byUser });
       need(!no, no);
       const woken = m.tool === 'codex' && m.wokenAt != null; // its wake-up arrives as a message
-      if (command !== 'hook-wait') { mail.seen(m); if (m.tool !== 'antigravity') m.asking = command === 'hook-ask'; }
+      if (command !== 'hook-wait') { mail.seen(m); if (m.tool !== 'antigravity') { m.askedAt = command === 'hook-ask' ? now() : null; m.asking = m.askedAt != null && !sessionOf(m)?.autoReview; } }
       const hint = text => !['brief', 'task', 'plan', 'team', 'changes', 'wait'].includes(command) && awaits(m) ? [text, 'Before you end your turn, ' + LISTEN].filter(Boolean).join('\n\n') : text;
       switch (command) {
         case 'brief': await work.look(); return brief(m, m.kind === 'orchestrator' ? await git.standing?.(projects().find(p => p.id === m.project), sessionOf(m)?.worktree ?? m.worktree).catch(() => null) : null);
@@ -492,7 +507,7 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
     settle(id, req, taken) { const m = open.get(id); if (m) mail.settle(m, req, taken); },
     // The user typed in this terminal, so nothing wakes it for a moment. What they typed isn't looked at.
     typed(termId) {
-      for (const m of open.values()) if (m.term === termId) { m.typedAt = now(); m.keys = true; if (m.unread) { m.unread = false; changed(m.project); } if (m.tool !== 'antigravity') m.asking = false; } // Antigravity says so itself
+      for (const m of open.values()) if (m.term === termId) { m.typedAt = now(); m.keys = true; if (m.unread) { m.unread = false; changed(m.project); } if (m.tool !== 'antigravity') { m.asking = false; m.askedAt = null; } } // Antigravity says so itself
     },
     // The user opened this terminal, so its news is no longer new.
     looked(termId) {
@@ -558,13 +573,15 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
           m.ended = ended;
           if (ended && m.busy) store.note(m.project, { session: m.session, completion: 'closed ' + now(), name: m.name, tool: m.tool, asked: clip(m.task, 300),
             said: 'Its AI closed or crashed before it finished. What it changed so far is still there.', quiet: m.address !== LEAD && !!work.current(m.project, m.address) });
-          if (ended) m.asking = false;
+          if (ended) { m.asking = false; m.askedAt = null; }
           if (ended) work.left(m, never ? 'Its conversation could not be opened again' : 'Its AI closed or crashed');
+          else work.back(m);
           changed(m.project);
         }
         if (key) m.busy = rows.get(m.project)?.find(s => s.key === key)?.appState === 'working';
         if (key && key !== m.session) { store.setSession(m.id, m.session = key); named(key, m.name); changed(m.project); }
         wrote(m);
+        if (!m.ended) reviewed(m);
       }
       for (const m of open.values()) {
         const s = m.turn && sessionOf(m);

@@ -11,6 +11,8 @@ const TYPING_MS = 15_000; // the user is writing in that terminal
 const GATHER_MS = 2_000; // several agents finishing together make one wake-up
 const AGAIN_MS = 10_000;
 const UNREAD_MS = 60_000; // woken, but no sign of life since
+// Codex keeps a queued message until its turn ends, so a second one would only start a turn for nothing.
+const QUEUED_MS = 10 * 60_000;
 const TRIES = 2;
 const ERROR_MS = 2 * 60_000;
 // More wake-ups than this in ten minutes means two AIs keep each other going.
@@ -60,6 +62,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
       size += r.body.length;
     }
     if (!rows.length) return '';
+    m.queued = null;
     for (const r of rows) {
       store.setMail(r.id, { state: 'handed', handed: now(), tries: r.tries + 1 });
       passed(m.project, r.sender, r.recipient);
@@ -109,7 +112,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
     if (mode === 'manual' || hold || withheld(m)) return null;
     // It asked to wait for news in the middle of its turn, so it is listening.
     if (listening(m) && m.waiter.inTurn) return waiting(m).length ? waiting(m) : null;
-    if (!idle(m)) return null;
+    if (!idle(m) || t - (m.queued ?? -Infinity) < QUEUED_MS) return null;
     if (t - (m.typedAt ?? -Infinity) < TYPING_MS || t - (m.lastWake ?? -Infinity) < AGAIN_MS) return null;
     const rows = waiting(m).filter(r => r.wake);
     if (!rows.length || (t - rows.at(-1).created < GATHER_MS && t - rows[0].created < GATHER_MS * 3)) return null;
@@ -158,6 +161,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
     // The messages stay "waiting" until that session asks for them, so a failed wake-up loses nothing.
     const ok = await way(m).catch(error => { log('waking ' + m.name + ' failed: ' + error.message); return false; });
     log((ok ? 'asked ' : 'could not ask ') + providerName(m.tool) + ' to wake ' + m.name + ', ' + (now() - rows.at(-1).created) + ' ms after its newest message');
+    if (ok) m.queued = now();
     if (!ok) { m.missed = TRIES; m.wokenAt = null; m.stuck = true; }
     changed(m.project);
   }
@@ -180,7 +184,7 @@ export function createMail({ store, rules, held, team, sessionOf, wake = {}, ali
       for (const m of team(project)) {
         if (!m.address) continue;
         if (m.wokenAt && now() - m.wokenAt > UNREAD_MS && idle(m)) {
-          m.wokenAt = null;
+          m.wokenAt = m.queued = null;
           m.missed = (m.missed ?? 0) + 1;
           for (const r of store.mail(project, m.address, 'handed')) if (r.tries <= TRIES) store.setMail(r.id, { state: 'waiting' });
         }

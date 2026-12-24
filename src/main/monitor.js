@@ -112,6 +112,8 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
         problem: problem && { ...problem, id: String(s.turnId ?? transcript.lastActivityAt ?? '') }, // it stopped before finishing
         interrupted: s.interrupted === true,
         waitingFor: s.waitingFor,
+        autoReview: s.autoReview === true, // its AI program answers permission questions by itself (Codex)
+        reviewedAt: s.reviewedAt ?? null,
         alive: s.pid != null, // its process is still running (even if idle or finished)
         changedFiles: files, // number for finished/stopped agents once known, else null
         reviewed: s.state === 'done' && appState === 'done',

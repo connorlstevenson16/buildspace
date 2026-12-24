@@ -19,6 +19,7 @@ const MAX_DEPTH = 8; // how far above a codex program its tab's shell may be
 export function codexKind(cmd) {
   if (programName(cmd).toLowerCase() !== 'codex') return null;
   const args = String(cmd).split(/\s+/);
+  if (args.some((a) => a.startsWith('--codex-run-as-'))) return null; // its own short-lived helper, for example to edit files
   if (args.includes('--managed-daemon')) return 'daemon';
   if (args.some((a) => /^(app-server|exec-server|mcp-server)$/.test(a))) return 'server';
   return 'tui';
@@ -53,10 +54,20 @@ export function matchCodexTabs({ shells, procs, sessions, platform = process.pla
     return null;
   };
 
+  // A codex started by another one (its helpers, or a command it runs) isn't the one you're using.
+  const nested = (proc) => {
+    let up = byPid.get(proc.ppid);
+    for (let i = 0; i < MAX_DEPTH && up && !shellByPid.has(up.pid); i++) {
+      if (codexKind(up.cmd) === 'tui') return true;
+      up = byPid.get(up.ppid);
+    }
+    return false;
+  };
+
   // The newest codex you're using in each tab.
   const inTab = new Map(); // tab id -> { tab, proc }
   for (const proc of procs) {
-    if (codexKind(proc.cmd) !== 'tui') continue;
+    if (codexKind(proc.cmd) !== 'tui' || nested(proc)) continue;
     const tab = shellOf(proc);
     if (!tab) continue;
     const had = inTab.get(tab.id);

@@ -880,8 +880,19 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   function left(m, why) {
     const t = m.address && m.address !== LEAD && current(m.project, m.address);
     if (!t || !['assigned', 'working', 'clarification', 'user', 'revision'].includes(t.state)) return;
+    m.leftTask = t.id;
     move(t, 'blocked', { detail: why });
     tellBoss(t, 'failure', '## ' + t.agent + ' is gone\n' + why + ' before “' + t.name + '” was finished. Its work so far is kept. "buildspace retry ' + t.name + '" opens it again.');
+  }
+
+  // The same conversation is there again in the same terminal, so its task goes on.
+  function back(m) {
+    const t = m.leftTask && current(m.project, m.address);
+    if (t?.id === m.leftTask && t.state === 'blocked') {
+      move(t, 'working', { detail: null });
+      tellBoss(t, 'progress', '## ' + t.agent + ' is there after all\nBuildSpace had lost sight of it. It goes on with “' + t.name + '”, so there is nothing to try again.', false);
+    }
+    m.leftTask = null;
   }
 
   function copyFinished(id, workspace, merged) {
@@ -1033,7 +1044,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   };
 
   return {
-    user, observe, left, reopened, copyFinished, turnEnded, current, overview, mergeOrder, pump,
+    user, observe, left, back, reopened, copyFinished, turnEnded, current, overview, mergeOrder, pump,
     held: isHeld, agentsText, choiceText, modelText, look,
     taskText,
     // → text for the AI. m is who BuildSpace knows it is.

@@ -27,7 +27,7 @@ export function createCodexAdapter({
   log = () => {},
 } = {}) {
   const sessionsDir = path.join(home, 'sessions');
-  const files = new Map(); // path -> { offset, carry, rollout, mtimeMs }
+  const files = new Map(); // path -> { offset, carry, rollout, activeMs, firstSize }
   let known = new Set(); // rollout files worth checking each poll
   let lastFullScan = 0;
   let names = new Map();
@@ -49,7 +49,7 @@ export function createCodexAdapter({
     for (const file of known) {
       const f = await readNew(file);
       // Never announce a historical wait or finish while catching up on a large file.
-      if (!f || t - f.mtimeMs > RECENT_MS || f.rollout.subThread) continue;
+      if (!f || t - f.activeMs > RECENT_MS || f.rollout.subThread) continue;
       if (f.catchingUp) {
         // Worktree checks must not mistake incomplete status for an empty folder.
         if (strict) {
@@ -60,7 +60,7 @@ export function createCodexAdapter({
         continue;
       }
       f.rollout.hooks = await readEvents(home, f.rollout.id, f.rollout.turnId, f.events);
-      const idleForMs = t - f.mtimeMs;
+      const idleForMs = t - f.activeMs;
       // Only ask about running programs when it matters: a turn still open but quiet for a while.
       const running = f.rollout.turnOpen && idleForMs > 60_000 ? codexRunning() : null;
       const s = toSession(f.rollout, { name: names.get(f.rollout.id), idleForMs, codexRunning: running, now: t });
@@ -114,11 +114,11 @@ export function createCodexAdapter({
       return null;
     }
     let f = files.get(file);
-    if (!f || st.size < f.offset) f = { offset: 0, carry: '', decoder: new StringDecoder('utf8'), events: {}, rollout: newRollout(), mtimeMs: st.mtimeMs };
+    if (!f || st.size < f.offset) f = { offset: 0, carry: '', decoder: new StringDecoder('utf8'), events: {}, rollout: newRollout(), activeMs: st.mtimeMs, firstSize: st.size };
     files.set(file, f);
-    f.mtimeMs = st.mtimeMs;
-    // An old, finished file that has never been read doesn't need reading at all.
-    if (f.offset === 0 && now() - st.mtimeMs > RECENT_MS) return f;
+    f.activeMs = lastWrite(f, st);
+    // An old, finished file that has never been read doesn't need reading at all, unless it grows.
+    if (f.offset === 0 && now() - st.mtimeMs > RECENT_MS && st.size === f.firstSize) return f;
     if (st.size > f.offset) {
       let handle;
       try {
@@ -131,6 +131,7 @@ export function createCodexAdapter({
         const lines = (f.carry + f.decoder.write(buf.subarray(0, bytesRead))).split('\n');
         f.carry = lines.pop() ?? ''; // a half-written last line waits for its ending
         for (const line of lines) feedLine(f.rollout, line);
+        f.activeMs = lastWrite(f, st);
       } catch (err) {
         log(`codex session read failed: ${err?.message ?? err}`);
       } finally {
@@ -138,6 +139,13 @@ export function createCodexAdapter({
       }
     }
     return f;
+  }
+
+  // Codex keeps its file open, and Windows then leaves the file's time at the first write for as long as
+  // that lasts (SPIKE.md). So the newest record's own time counts too.
+  function lastWrite(f, st) {
+    const said = Date.parse(f.rollout.lastActivityAt ?? '');
+    return Number.isFinite(said) ? Math.max(st.mtimeMs, Math.min(said, now())) : st.mtimeMs;
   }
 
   async function readNames() {
@@ -176,8 +184,8 @@ export function createCodexAdapter({
   }
 
   async function history() {
-    const older = [...files].filter(([, f]) => now() - f.mtimeMs > RECENT_MS)
-      .sort((a, b) => b[1].mtimeMs - a[1].mtimeMs).slice(0, 250);
+    const older = [...files].filter(([, f]) => now() - f.activeMs > RECENT_MS)
+      .sort((a, b) => b[1].activeMs - a[1].activeMs).slice(0, 250);
     const rows = [];
     historical.clear();
     for (const [file] of older) {
