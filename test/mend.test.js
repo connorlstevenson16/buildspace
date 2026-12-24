@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { openDb } from '../src/main/db.js';
-import { gitOk } from '../src/main/git.js';
+import { execFileSync } from 'node:child_process';
+import { gitOk, removeFolder } from '../src/main/git.js';
 import { createWorkspace, reviewWorkspace, finishWorkspace, workspacePresent } from '../src/main/workspaces.js';
 import { mendWorkspace, repairWorkspace } from '../src/main/mend.js';
 
@@ -38,7 +39,67 @@ async function setup(t) {
     finish: async (action = 'merge') => finishWorkspace(db, project(), now(), { action, typed: 'data', version: (await reviewWorkspace(project(), now())).version }, async () => {}) };
 }
 
+// A folder this account may not look into, like the test cache Codex's sandbox user leaves behind.
+async function barred(dir, use) {
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'README.md'), 'cache\n');
+  const windows = process.platform === 'win32', me = process.env.USERDOMAIN + '\\' + process.env.USERNAME;
+  if (windows) execFileSync('icacls', [dir, '/deny', me + ':(RD)'], { stdio: 'ignore', windowsHide: true });
+  else await fs.chmod(dir, 0);
+  try { await use(); }
+  finally {
+    if (windows) execFileSync('icacls', [dir, '/remove:d', me], { stdio: 'ignore', windowsHide: true });
+    else await fs.chmod(dir, 0o700);
+  }
+}
+
 describe('interrupted copies', { concurrency: 4 }, () => {
+// The old retries took close to an hour here. The limit is wide because Git is slow when all tests run at once.
+test('a folder this account may not open doesn’t keep a removal busy, and is named', { timeout: 180_000 }, async t => {
+  const { w, now, finish, run } = await setup(t), cache = path.join(w.root, 'bots', 'one', '.pytest_cache');
+  await fs.appendFile(path.join(w.root, '.gitignore'), '.pytest_cache/\n');
+  await gitOk(w.root, ['commit', '-am', 'ignore'], 'setup');
+  await barred(cache, async () => {
+    assert.deepEqual(await finish(), { left: [cache] });
+    assert.equal(now(), undefined);
+    assert.equal((await run('branch', '--list', 'buildspace/*')).trim(), '');
+    assert.doesNotMatch(await run('worktree', 'list'), /buildspace-[a-f0-9]{16}/);
+    assert.deepEqual(await fs.readdir(w.root), ['bots']);
+  });
+  assert.equal(await fs.readFile(path.join(cache, 'README.md'), 'utf8'), 'cache\n');
+});
+
+test('a removal that was cut off at such a folder finishes, whether or not Git still lists the copy', { timeout: 180_000 }, async t => {
+  for (const listed of [true, false]) {
+    const { w, tip, now, mend, note, run } = await setup(t), cache = path.join(w.root, 'bots', 'one', '.pytest_cache');
+    await run('merge', '--no-ff', '-m', 'merge', w.branch);
+    note({ at: 'removing', tip });
+    await barred(cache, async () => {
+      if (listed) await fs.rm(path.join(w.root, '.git'));
+      else await run('worktree', 'remove', '--force', w.root).catch(() => {});
+      assert.deepEqual(await mend(), { kind: 'gone', was: 'removing', left: [cache] });
+      assert.equal(now(), undefined);
+      assert.doesNotMatch(await run('worktree', 'list'), /buildspace-[a-f0-9]{16}/);
+    });
+  }
+});
+
+test('a file another program holds still counts as in use, without retries piling up per folder', { skip: process.platform !== 'win32' }, async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'buildspace-held-')), deep = path.join(tmp, 'a', 'b', 'c');
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  await fs.mkdir(deep, { recursive: true });
+  // A program started in a folder keeps Windows from deleting that folder.
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: deep, windowsHide: true });
+  await new Promise(done => child.stdout.once('data', done));
+  const start = Date.now();
+  await assert.rejects(removeFolder(tmp, { wait: 1000 }));
+  assert.ok(Date.now() - start < 20_000); // with fs.rm's own retries, close to an hour
+  const freed = removeFolder(tmp); // and it goes as soon as the program lets go
+  child.kill();
+  assert.deepEqual(await freed, []);
+});
+
 test('a copy cut off while it was made is never merged as deleted files, and is cleared away', async t => {
   const { w, tip, now, mend, note, review, run, has } = await setup(t);
   note({ at: 'creating', tip });

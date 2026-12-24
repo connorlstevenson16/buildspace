@@ -62,12 +62,14 @@ async function halfMerge(project, step) {
 }
 
 async function clearAway(db, project, w, tip) {
-  await removeTree(project, w, true);
+  const left = await removeTree(project, w, true);
   if (await branchTip(project, w)) await run(project.path, ['update-ref', '-d', 'refs/heads/' + w.branch, tip]);
   db.forgetWorkspace(project.path, w.id);
+  return left.length ? { left } : {};
 }
 
-// → null when the copy is whole, { kind: 'gone' } when an unfinished removal is now finished,
+// → null when the copy is whole, { kind: 'gone' } when an unfinished removal is now finished
+// (`left` lists folders that stay on disk because this account may not open them),
 // or what is wrong with it. `busy` says why it can't be removed right now, if something is open in it.
 export async function mendWorkspace(db, project, w, busy = async () => null) {
   if (!ownLocation(project, w)) throw new Error('The saved place of this copy doesn’t belong to this project. Nothing was changed.');
@@ -82,8 +84,7 @@ export async function mendWorkspace(db, project, w, busy = async () => null) {
     if (files.length || (tip && tip !== step.tip)) return { kind: step.at, files, moved: !!tip && tip !== step.tip };
     const why = await busy();
     if (why) throw new Error(why);
-    await clearAway(db, project, w, step.tip);
-    return { kind: 'gone', was: step.at };
+    return { kind: 'gone', was: step.at, ...await clearAway(db, project, w, step.tip) };
   }
   if (workspacePresent(project, w)) return null;
   const tip = await branchTip(project, w);
@@ -93,7 +94,7 @@ export async function mendWorkspace(db, project, w, busy = async () => null) {
 // What the user chose for a copy that `mendWorkspace` described.
 export async function repairWorkspace(db, project, w, { action, typed }, busy = async () => null) {
   const wrong = await mendWorkspace(db, project, w, busy);
-  if (!wrong || wrong.kind === 'gone') return {}; // it sorted itself out
+  if (!wrong || wrong.kind === 'gone') return wrong?.left ? { left: wrong.left } : {}; // it sorted itself out
   const { step } = w;
   if (action === 'undo-merge' && wrong.kind === 'merging') {
     if (wrong.edited.length) throw new Error('These files were changed after the merge stopped, so undoing it could lose something: ' + wrong.edited.slice(0, 5).join(', '));
@@ -121,7 +122,7 @@ export async function repairWorkspace(db, project, w, { action, typed }, busy = 
     if (wrong.moved) throw new Error('Its branch has newer commits. Put the copy back together first.');
     const why = await busy();
     if (why) throw new Error(why);
-    await clearAway(db, project, w, step.tip);
+    return clearAway(db, project, w, step.tip);
   } else if (action === 'forget' && ['missing', 'unlinked'].includes(wrong.kind)) {
     // Only the row goes. A branch with work that isn't merged stays in Git, and so does any folder.
     if (wrong.branch && !wrong.saved && wrong.kind === 'missing') {

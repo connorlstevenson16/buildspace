@@ -7,8 +7,14 @@ export function createWorkspaceView({ h, askToSolve }) {
   const api = window.buddy;
   const note = (title, body) => showModal({ icon: 'i', title, body, actions: [{ label: 'OK' }] });
 
+  // Folders that Windows or macOS won't let this account open, so BuildSpace couldn't delete them.
+  const stays = left => [
+    'The copy and its branch are gone from BuildSpace and Git. Only this stays on your disk, because your account isn’t allowed to open it:',
+    h('ul', { class: 'files' }, left.map(f => h('li', {}, f))),
+    'It’s usually a test cache made by an AI that runs as a separate user. It does no harm. Deleting it needs administrator rights.'];
+
   async function discard(p, w, report) {
-    await showModal({
+    const done = await showModal({
       icon: '×', color: '#f87171', title: 'Discard “' + w.name + '”?',
       body: [
         'This deletes this copy’s folder, its branch and everything changed in it, including uncommitted and ignored files. This cannot be undone.' + (report.closes ? ' It also closes ' + report.closes + '’s terminal.' : ''),
@@ -21,12 +27,13 @@ export function createWorkspaceView({ h, askToSolve }) {
           run: typed => api.finishWorkspace(p.id, w.id, { action: 'discard', typed, version: report.version, closeAgent: !!report.closes }) },
       ],
     });
+    if (done?.left) await note('Copy discarded', stays(done.left));
   }
 
   // A copy that a crash, or a folder that wouldn't go away, left in pieces. Nothing here was lost yet.
   async function mend(p, w, wrong) {
     const { kind, files = [], edited = [], base } = wrong;
-    if (kind === 'gone') return note(wrong.was === 'creating' ? 'Copy cleared away' : 'Copy removed', wrong.was === 'creating' ?
+    if (kind === 'gone') return wrong.left ? note('Copy removed', stays(wrong.left)) : note(wrong.was === 'creating' ? 'Copy cleared away' : 'Copy removed', wrong.was === 'creating' ?
       'BuildSpace stopped while it was still making “' + w.name + '”, before anyone worked in it. Use New agent to make it again.' : 'BuildSpace had stopped halfway through removing “' + w.name + '”. The rest is gone now too.');
     const go = (label, action, more) => ({ label, kind: 'primary-sm', busyLabel: 'Working…', run: typed => api.repairWorkspace(p.id, w.id, { action, typed }), ...more });
     const list = names => h('ul', { class: 'files' }, names.slice(0, 200).map(f => h('li', {}, f)));
@@ -47,8 +54,9 @@ export function createWorkspaceView({ h, askToSolve }) {
       'Putting it back together keeps them and restores the files that are missing. Then you can review it like any other copy.'],
     typeToConfirm: wrong.moved ? undefined : w.name,
     actions: [!wrong.moved && go('Discard copy', 'remove', { kind: 'danger', needsTyped: true, busyLabel: 'Discarding…' }), go('Put it back together', 'restore')] };
-    await showModal({ icon: '!', color: '#ffb86b', title: say.title, body: say.body.filter(Boolean), typeToConfirm: say.typeToConfirm, typeLabel: 'To discard it instead, type “' + w.name + '”',
+    const done = await showModal({ icon: '!', color: '#ffb86b', title: say.title, body: say.body.filter(Boolean), typeToConfirm: say.typeToConfirm, typeLabel: 'To discard it instead, type “' + w.name + '”',
       actions: [{ label: 'Keep for now', initialFocus: true }, ...say.actions.filter(Boolean)] });
+    if (done?.left) await note('Copy removed', stays(done.left));
   }
 
   // Thousands of new files: say so before reading them, and before they end up in the project.
@@ -120,7 +128,7 @@ export function createWorkspaceView({ h, askToSolve }) {
     });
     if (choice === 'discard') return discard(p, w, report);
     if (choice === 'solve') return askToSolve(p.id, w.id);
-    if (choice?.ok) await note(files.length ? 'Merged into ' + base : 'Copy removed', choice.cleanupError || (files.length ? 'The copy and its branch were removed.' : 'It had no changes in it.'));
+    if (choice?.ok) await note(files.length ? 'Merged into ' + base : 'Copy removed', choice.left ? stays(choice.left) : choice.cleanupError || (files.length ? 'The copy and its branch were removed.' : 'It had no changes in it.'));
   }
 
   return { review };

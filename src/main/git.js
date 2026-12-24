@@ -305,8 +305,50 @@ async function forgetWorktree(projectPath, worktreePath) {
 }
 
 async function rmWithRetry(p) {
-  await fs.rm(p, { recursive: true, force: true, maxRetries: 6, retryDelay: 700 });
+  await removeFolder(p);
   if (existsSync(p)) throw new Error(`Couldn’t delete ${p}`);
+}
+
+// What is left of a folder: `barred` are folders this account may not even look into, `held` says
+// whether there is anything else.
+async function remains(dir) {
+  const barred = [];
+  let held = false;
+  async function look(at) {
+    let list;
+    try { list = await fs.readdir(at, { withFileTypes: true }); }
+    catch (err) {
+      if (err.code === 'EPERM' || err.code === 'EACCES') barred.push(at);
+      else if (err.code !== 'ENOENT') held = true;
+      return;
+    }
+    if (!list.length) held = true;
+    for (const entry of list) {
+      if (entry.isDirectory()) await look(path.join(at, entry.name));
+      else held = true;
+      if (held) return;
+    }
+  }
+  await look(dir);
+  return { barred, held };
+}
+
+// Deletes a folder, giving programs that still hold something in it a moment to let go. → the folders
+// that stay because this account may not open them, such as a test cache made by Codex's sandbox,
+// which runs as another Windows user. Waiting doesn't help there. Throws when anything else stays.
+// Never use fs.rm's own maxRetries for this: it starts them again at every level of folders, so one
+// barred folder four levels down keeps it busy for an hour.
+export async function removeFolder(dir, { wait = 8000, barredWait = 1500 } = {}) {
+  const start = Date.now();
+  for (;;) {
+    const err = await fs.rm(dir, { recursive: true, force: true }).then(() => null, (e) => e);
+    if (!err) return [];
+    const { barred, held } = await remains(dir), waited = Date.now() - start;
+    if (!held && !barred.length) return [];
+    if (!held && waited >= barredWait) return barred;
+    if (waited >= wait) throw err;
+    await sleep(400);
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -319,7 +319,7 @@ function registerIpc() {
   // Finish or undo whatever a crash cut off. What needs a decision waits for Review on its row.
   for (const p of db.listProjects()) for (const w of p.workspaces.filter((w) => w.step)) {
     locks.run(p.id, () => mendWorkspace(db, p, w, copyBusy(p, w)))
-      .then((left) => log('interrupted copy ' + w.id + ': ' + (left ? left.kind : 'whole')), (err) => log('mending a copy failed: ' + errText(err)))
+      .then((left) => log('interrupted copy ' + w.id + ': ' + (left ? left.kind : 'whole') + (left?.left ? ', but these folders could not be opened and stay: ' + left.left.join(', ') : '')), (err) => log('mending a copy failed: ' + errText(err)))
       .finally(() => monitor.refresh());
   }
   links = createLinks({ root: path.join(app.getPath('userData'), 'link'), handle: (id, request, req) => crew.handle(id, request, req), settled: (id, req, taken) => crew.settle(id, req, taken), asks: (id, yes) => crew.asks(id, yes), log });
@@ -691,9 +691,9 @@ function registerIpc() {
   });
   workspaceHandler('workspace:repair', async (p, id, options) => {
     const w = owned(p, id);
-    await repairWorkspace(db, p, w, { action: String(options?.action), typed: options?.typed }, copyBusy(p, w));
+    const done = await repairWorkspace(db, p, w, { action: String(options?.action), typed: options?.typed }, copyBusy(p, w));
     copyWatch.fresh(p.id).catch(() => {});
-    return {};
+    return done;
   });
   workspaceHandler('workspace:finish', async (p, id, options) => {
     const w = owned(p, id);

@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, lstatSync, statSync, readFileSync, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { addToGitignore, git, gitOk, gitStream, looksSecret, reviewTree, commitReviewed, untrackedFiles } from './git.js';
+import { addToGitignore, git, gitOk, gitStream, looksSecret, removeFolder, reviewTree, commitReviewed, untrackedFiles } from './git.js';
 import { ignoreLines, setAside } from './bulk.js';
 import { readFile } from './files.js';
 import { otherAgentIn } from './finish.js';
@@ -294,11 +294,11 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
       await run(project.path, ['merge-base', '--is-ancestor', tip, 'HEAD']);
     }
     db.noteWorkspace(project.path, w.id, { at: 'removing', tip });
-    await removeTree(project, w, discard || !!w.team || !!w.ai);
+    const left = await removeTree(project, w, discard || !!w.team || !!w.ai);
     await run(project.path, ['update-ref', '-d', 'refs/heads/' + w.branch, tip]);
     if (w.team) await forgetBookmarks(project, w, discard ? null : 'HEAD');
     db.forgetWorkspace(project.path, w.id);
-    return {};
+    return left.length ? { left } : {};
   } catch (err) {
     // Nothing was taken out of it yet, so it is an ordinary copy again.
     if (workspacePresent(project, w) && !(await status(w.root).catch(() => [{ kind: 'deleted' }])).some(f => f.kind === 'deleted')) db.noteWorkspace(project.path, w.id, null);
@@ -310,21 +310,27 @@ export async function finishWorkspace(db, project, w, { action, version, typed }
 // Git gives up on the first file another program still holds, and it can lose its link to the
 // folder before the folder is gone. With `force`, everything in it is merged or meant to go, so
 // the rest is removed here. A copy someone locked in Git on purpose is left alone.
+// → the folders that stay on disk because this account may not open them (see removeFolder).
 export async function removeTree(project, w, force) {
   const remove = () => run(project.path, ['worktree', 'remove', ...(force ? ['--force'] : []), w.root], { timeout: LONG });
   const record = async () => (await run(project.path, ['worktree', 'list', '--porcelain', '-z'])).split('\0\0')
     .find(row => row && sameLocation(row.split('\0')[0].slice(9), w.root))?.split('\0');
-  try { await remove(); }
+  try { await remove(); return []; }
   catch (err) {
     const known = await record();
     if (known && (!force || known.some(line => line.startsWith('locked')))) throw err;
     // An empty folder that a closing terminal still holds is nothing to stop for.
-    if (!force || !ownLocation(project, w)) return void await fs.rmdir(w.root).catch(() => {});
-    await fs.rm(w.root, { recursive: true, force: true, maxRetries: 6, retryDelay: 400 }).catch(async busy => {
-      if ((await fs.readdir(w.root).catch(() => [])).length) throw new Error('Its folder is still in use by another program, so it isn’t fully removed yet. Close that, then click Review again. (' + (busy.code ?? busy.message) + ')');
+    if (!force || !ownLocation(project, w)) { await fs.rmdir(w.root).catch(() => {}); return []; }
+    const left = await removeFolder(w.root).catch(async busy => {
+      if (!(await fs.readdir(w.root).catch(() => [])).length) return [];
+      throw new Error('Its folder is still in use by another program, so it isn’t fully removed yet. Close that, then click Review again. (' + (busy.code ?? busy.message) + ')');
     });
-    if (known) await remove().catch(() => {});
+    if (known) {
+      if (left.length) await git(project.path, ['worktree', 'repair', w.root]); // Git only forgets a folder that is gone or still linked
+      await remove().catch(() => {});
+    }
     if (await record()) throw err;
+    return left;
   }
 }
 
