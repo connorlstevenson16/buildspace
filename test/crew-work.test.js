@@ -122,6 +122,49 @@ test('Approval-based: one click for the whole plan, and no way around it', async
   assert.throws(() => x.crew.user.decide(x.project.id, ask.id, true), /already answered/);
 });
 
+test('Approval-based: a plan that was cancelled and written again can be approved', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead(), start = (name, task) => x.ask(m, 'start', { name, with: 'codex', task });
+  await start('Data', 'First idea');
+  const [old] = x.view().asks;
+  await x.ask(m, 'cancel', { name: 'Data' });
+  assert.deepEqual(x.view().asks, []);
+  await start('Data', 'Second idea');
+  // Only the new one is asked, and the old card can't start anything.
+  assert.deepEqual(x.view().asks.map(a => a.tasks.map(o => o.body)), [['Second idea']]);
+  assert.throws(() => x.crew.user.decide(x.project.id, old.id, true), /out of date/);
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, true);
+  await x.settle();
+  assert.deepEqual([x.view().asks.length, x.s.copies.map(c => c[0])], [0, ['Data']]);
+});
+
+test('Approval-based: cancelling one task of a plan asks again about the rest', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead();
+  await x.plan(m, ['Backend'], ['Frontend']);
+  const [old] = x.view().asks;
+  x.crew.user.cancel(x.project.id, x.task('Backend').id);
+  const asks = x.view().asks;
+  assert.deepEqual(asks.map(a => a.tasks.map(o => o.name)), [['Frontend']]);
+  assert.throws(() => x.crew.user.decide(x.project.id, old.id, true), /out of date/);
+  x.crew.user.decide(x.project.id, asks[0].id, true);
+  await x.settle();
+  assert.deepEqual(x.s.copies.map(c => c[0]), ['Frontend']);
+});
+
+test('a question left behind by an earlier version is gone after a restart, or when it is answered', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead(), stale = () => x.store.addAsk({ project: x.project.id, kind: 'plan', sender: 'lead', body: { tasks: [gone] }, digest: 'old' });
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'First idea' });
+  const gone = x.task('Data').id;
+  await x.ask(m, 'cancel', { name: 'Data' });
+  const one = stale();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'Second idea' });
+  assert.equal(x.view().asks[0].id, one); // it hides the real one
+  assert.throws(() => x.crew.user.decide(x.project.id, one, false), /out of date/);
+  assert.deepEqual(x.view().asks.map(a => a.tasks[0].body), ['Second idea']);
+  stale();
+  const y = setup(t, { db: x.db, first: false });
+  assert.deepEqual(y.view().asks.map(a => a.tasks[0].body), ['Second idea']);
+});
+
 test('Approval-based: a no stays a no', async t => {
   const x = setup(t, { mode: 'approval' }), m = x.lead();
   assert.match(await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'Build the importer' }), /has to agree/);

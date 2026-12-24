@@ -258,6 +258,19 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     }
   }
 
+  // A task that was cancelled can't be agreed to anymore. A question about it would stay first in line, with
+  // no answer that works, and hide the newer plan. What is left of that plan is asked again as a new question.
+  function settleAsks(id) {
+    for (const a of store.asks(id)) {
+      if (a.kind !== 'plan') continue;
+      const left = a.body.tasks.filter(x => store.task(x)?.state === 'approval');
+      if (left.length === a.body.tasks.length || !store.decide(a.id, 'expired')) continue;
+      store.log(id, 'ask expired', { who: a.sender, detail: 'task cancelled' });
+      if (left.length) store.addAsk({ project: id, kind: 'plan', sender: a.sender, body: { tasks: left }, digest: digest('left', ...left.map(String)) });
+      crew.changed(id);
+    }
+  }
+
   // ---- Handing out work ----
   // One at a time per project, so two never race for the same name, copy or room.
   function pump(id) {
@@ -664,6 +677,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     // Nobody would be left to use what its subagents are doing.
     for (const kid of kidsOf(t)) cancel(null, kid, 'parent');
     move(t, 'cancelled', { ended_by: by ?? 'lead', detail: user ? 'You cancelled it' : by ? 'Its agent’s task was cancelled' : null });
+    settleAsks(t.project);
     testing.get(t.id)?.abort();
     if (running && !isHeld(t.project, t.workspace)) tellAgent(t, 'cancelled', '# ' + t.name + ' was cancelled' + (user ? ' by the user' : '') + '\nStop working on it. Leave the files as they are.');
     if (user) tellBoss(t, 'control', '## The user cancelled “' + t.name + '”\nDon’t hand it out again. What was done so far is still in the copy of ' + t.agent + '.', false);
@@ -903,6 +917,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       else move(t, 'cancelled', { ended_by: 'user', detail: merged ? 'You merged its copy' : 'You discarded its copy' });
       tellBoss(t, 'control', '## The user ' + (merged ? 'merged' : 'discarded') + ' the copy of ' + t.agent + '\n“' + t.name + '” is ' + stateName[t.state].toLowerCase() + '.', false);
     }
+    settleAsks(id);
     store.release(id, workspace);
     pump(id);
   }
@@ -943,7 +958,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       need(a?.project === id && a.state === 'pending', 'That was already answered or is out of date.');
       if (a.kind === 'plan') {
         const tasks = a.body.tasks.map(store.task);
-        need(tasks.every(t => t?.state === 'approval'), 'The plan changed. Look at it again.');
+        if (!tasks.every(t => t?.state === 'approval')) { settleAsks(id); throw new Error('This plan is out of date. Close this and open the newest one next to the orchestrator’s name.'); }
         store.decide(askId, yes ? 'approved' : 'denied');
         if (yes) approve(tasks, 'user');
         else for (const t of tasks) {
@@ -1175,6 +1190,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     recover() {
       for (const p of projects()) {
         mail.recover(p.id);
+        settleAsks(p.id);
         const r = rules(p.id);
         if (r.mode !== 'manual' && !r.hold && (unproposed(p.id) || store.tasks(p.id).some(t => ['dependency', 'ready', 'review'].includes(t.state) || active(t.state)))) {
           store.setRules(p.id, { hold: 'paused', reason: 'BuildSpace was restarted' });
