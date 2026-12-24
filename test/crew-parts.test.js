@@ -76,7 +76,9 @@ test('settings for one launch never loosen anything', () => {
   // Only its own folder. `Edit(*)` would mean every folder in older versions of Claude Code.
   assert.deepEqual(agent.permissions, { allow: ['Edit(./**)', 'Bash(buildspace *)'], blockWritesOutsideWorkingDirectories: true });
   assert.deepEqual(agent.hooks, lead.hooks);
-  for (const s of [lead, agent]) assert.deepEqual(Object.keys(s).sort(), ['hooks', 'permissions']);
+  // Without it, ← in an empty message box moves the chat out of its terminal, under a new id (SPIKE.md).
+  for (const s of [lead, agent]) assert.equal(s.disableAgentView, true);
+  for (const s of [lead, agent]) assert.deepEqual(Object.keys(s).sort(), ['disableAgentView', 'hooks', 'permissions']);
   for (const h of Object.values(lead.hooks).flat().flatMap(x => x.hooks)) assert.match(h.command, /^buildspace hook(-\w+)?$/);
   const all = ['crew-terminals.js', 'crew.js', 'crew-work.js', 'adapters/codex/queue.js', 'adapters/antigravity/terminal-settings.js'].map(f => readFileSync(new URL('../src/main/' + f, import.meta.url), 'utf8')).join('');
   assert.doesNotMatch(all, /dangerously|bypassPermissions|accept-?Edits|trust-hook|skip-hook|yolo|full-auto|always-proceed|proceed-in-sandbox/i);

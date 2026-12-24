@@ -85,6 +85,11 @@ A JSON array. Real fields:
     - The conversation carries over (earlier messages shown in the attach, context % kept), and it's in manual mode. It shows `state: "blocked"`, `status: "idle"` until you send something.
     - It kept running after the app quit.
     - It runs in the folder the interactive one ran in (usually the project folder, not a worktree).
+12a. **← in an empty message box moves the chat to the background**, like `/background` (verified 2026-12-24, Claude Code 2.1.358, throwaway repo).
+    - The `claude` in the terminal ends and a copy goes on in the background under a **new** id, without the terminal's own environment, so `buildspace` can't work there.
+    - The old transcript gets a `continued-in` record with the new id. The job's `state.json` may have `movedFromSessionId`.
+    - Messages after the move are only in the new chat. Until there is one, `claude --resume <new id>` fails with "No conversation found" and the old id has everything.
+    - `disableAgentView: true` in the `--settings` file turns off both for that launch. `asyncRewake` still wakes the chat. `leftArrowOpensAgents: false` had no effect there (the docs call it a global setting).
 13. **`claude auth status --json`** (verified 2026-12-02, Claude Code 2.1.335): prints JSON with `loggedIn` (boolean), `authMethod` ("claude.ai"), and account fields (email, organisation, plan). BuildSpace reads only `loggedIn`. Logged-out output not yet seen.
 
 ## Transcript format (for "steps taken" and summaries)

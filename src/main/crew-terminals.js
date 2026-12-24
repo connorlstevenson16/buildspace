@@ -34,6 +34,8 @@ const REOPENED = 'BuildSpace opened this conversation again, so your earlier bui
 const LEADS = 'This conversation is now the orchestrator of its project in BuildSpace. Run the command: buildspace brief. It says what that means. Then tell the user in a few sentences where the project stands, and wait for them.';
 // `buildspace` commands never need a question of their own: the app decides on every one of them.
 // The -agent file also lets an agent with an approved task edit files inside its own copy, and nowhere else.
+// `disableAgentView` keeps the chat in its terminal: ← in an empty message box, or /background, would go on
+// with a copy of it under a new id, without its line to BuildSpace.
 const settings = (tool, edits) => path.join(cliFolder, tool + (edits ? '-agent' : '-hooks') + '.json');
 const claude = ['--permission-mode', 'manual', '--append-system-prompt', CLAUDE, '--settings', { env: 'BUILDSPACE_CLAUDE_HOOKS' }];
 // Its sandbox may write in the copy and in this terminal's own request folder, nowhere else.
