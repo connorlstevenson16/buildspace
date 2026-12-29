@@ -51,11 +51,14 @@ const need = (ok, message) => { if (!ok) throw new Error(message); };
 // watching(termId): is the user looking at that terminal right now? land puts an agent's work into their branch.
 // git, checks, resources and wake are what tasks need: see crew-copies.js, checks.js, resources.js and crew-mail.js.
 export function createCrew({ store, projects, terminals, links, env, agySettings = () => 'antigravity.json', copy, copies, sessionIn, folderOf = () => null, git, checks, resources, wake = {}, alive, locked, land, installed, models = null, watching = () => false, alert = () => {}, passed = () => {},
-  now = Date.now, opened, named = () => {}, changed = () => {}, closedTerm = () => {}, log = () => {} }) {
+  now = Date.now, opened, named = () => {}, changed: redraw = () => {}, closedTerm = () => {}, log = () => {} }) {
   const open = new Map(); // id -> member with a live terminal
   const opening = new Map(); // project -> the last start, so two never race for one name
   let rows = new Map(); // project -> its sessions in the latest snapshot
   let closing = false;
+  // Tidying up at start changes things too, but whoever listens can’t ask this crew anything before it exists.
+  let ready = false;
+  const changed = id => { if (ready) redraw(id); };
   store.closeAll(); // terminals never outlive the app
 
   const team = project => [...open.values()].filter(m => m.project === project);
@@ -597,5 +600,6 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
     list: projectId => team(projectId).map(({ id, parent, kind, name, tool, session, term, workspace, waiting = false, ended = false }) => ({ id, parent, kind, name, tool, session, term, workspace, waiting, ended })),
   };
   work.recover();
+  ready = true;
   return api;
 }

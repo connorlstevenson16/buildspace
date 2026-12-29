@@ -10,13 +10,13 @@ import { createResources, NEEDS, PACE } from '../src/main/resources.js';
 import { parseRequest } from '../src/main/link.js';
 
 const ALL = ['claude-code', 'codex', 'antigravity'];
-function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), first = true, resources = null, installed, models } = {}) {
+function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), first = true, resources = null, installed, models, changed } = {}) {
   if (first) t.after(() => db.close());
   const project = first ? db.addProject('Demo', 'C:\\demo') : db.listProjects()[0], store = db.crew();
   if (first) store.setRules(project.id, { mode, tools });
   const s = { time: Date.now(), terms: new Map(), running: new Map(), rows: new Map(), copies: [], brought: [], alerts: [], woken: [], signals: [], commits: new Map(), dead: new Set(), clash: [], tests: [], testing: [], full: null, saved: 0, landed: [], main: 'main', notes: [], watched: null };
   let n = 0, l = 0;
-  const crew = createCrew({ store, projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }), now: () => s.time,
+  const crew = createCrew({ store, changed, projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }), now: () => s.time,
     copies: { latest: () => ({ base: 'main', copies: {} }), fresh: async () => ({ base: 'main', copies: {} }), text: async () => ({ files: [], hidden: [], patch: '' }) },
     terminals: { open: (spec, info) => { if (s.openFails) throw new Error('No terminal to be had'); s.terms.set(++n, { spec, info }); return n; }, close: id => s.terms.delete(id), write: () => assert.fail('nothing may be typed') },
     links: { add: id => 'link' + ++l, remove() {} },
@@ -161,8 +161,56 @@ test('a question left behind by an earlier version is gone after a restart, or w
   assert.throws(() => x.crew.user.decide(x.project.id, one, false), /out of date/);
   assert.deepEqual(x.view().asks.map(a => a.tasks[0].body), ['Second idea']);
   stale();
-  const y = setup(t, { db: x.db, first: false });
-  assert.deepEqual(y.view().asks.map(a => a.tasks[0].body), ['Second idea']);
+  // The window asks the crew back for every change, which it can't while the crew is still being made.
+  let y = null, redrawn = 0;
+  y = setup(t, { db: x.db, first: false, changed: id => { y.crew.view(id); redrawn++; } });
+  assert.deepEqual([y.view().asks.map(a => a.tasks[0].body), redrawn], [['Second idea'], 0]);
+  y.crew.user.decide(y.project.id, y.view().asks[0].id, false);
+  assert.ok(redrawn); // and from then on it hears everything
+});
+
+test('Approval-based: what waits for a cancelled task isn’t asked, and goes on once that task is there again', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead(), names = () => x.view().asks.map(a => a.tasks.map(o => o.name));
+  await x.plan(m, ['Backend'], ['Join', 'Backend'], ['Check', 'Join'], ['Frontend']);
+  await x.ask(m, 'cancel', { name: 'Backend' });
+  assert.deepEqual(names(), [['Frontend']]);
+  assert.deepEqual(['Join', 'Check'].map(n => [x.task(n).state, x.task(n).after]), [['proposed', ['Backend']], ['proposed', ['Join']]]);
+  const told = x.db.crew().mail(x.project.id, 'lead', 'waiting').map(o => o.body).join('\n');
+  assert.match(told, /“Join” anymore\nIt waits for Backend/);
+  assert.match(told, /“Check” anymore\nIt waits for Join/);
+  await assert.rejects(x.ask(m, 'go'), /Backend/);
+  await x.ask(m, 'task', { name: 'Backend', with: 'codex', task: 'Better' });
+  await x.ask(m, 'go');
+  assert.deepEqual(names().map(a => a.sort()), [['Backend', 'Check', 'Frontend', 'Join']]);
+  // Also when it was asked in a question of its own.
+  const y = setup(t, { mode: 'approval' }), l = y.lead();
+  await y.ask(l, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  await y.ask(l, 'start', { name: 'Report', with: 'codex', task: 'y', after: 'Data' });
+  y.crew.user.cancel(y.project.id, y.task('Data').id);
+  assert.deepEqual([y.view().asks, y.task('Report').state], [[], 'proposed']);
+});
+
+test('Approval-based: a no to what is left of a plan stays a no', async t => {
+  const x = setup(t, { mode: 'approval' }), m = x.lead(), rest = [['Frontend'], ['Join', 'Frontend']];
+  await x.plan(m, ['Backend'], ...rest);
+  await x.ask(m, 'cancel', { name: 'Backend' });
+  x.crew.user.decide(x.project.id, x.view().asks[0].id, false);
+  for (const [name, after = ''] of rest) await x.ask(m, 'task', { name, with: 'codex', task: 'Do ' + name, after });
+  await assert.rejects(x.ask(m, 'go'), /already said no to exactly this/);
+  assert.deepEqual(x.view().asks, []);
+});
+
+test('cancelling a task with subagents settles their question once', async t => {
+  const x = setup(t), m = x.lead();
+  await x.ask(m, 'start', { name: 'Data', with: 'codex', task: 'x' });
+  const { id: project } = x.project, owner = x.task('Data').workspace;
+  const kids = ['One', 'Two', 'Three'].map(name => x.store.addTask({ project, goal: null, owner, name, agent: name, tool: 'codex', body: name, digest: name, after: [] }));
+  for (const id of kids) x.store.setTask(id, { state: 'approval' });
+  const ask = x.store.addAsk({ project, kind: 'plan', sender: owner, body: { tasks: kids }, digest: 'kids' });
+  x.crew.user.cancel(project, x.task('Data').id);
+  assert.deepEqual([x.view().asks, kids.map(id => x.store.task(id).state)], [[], ['cancelled', 'cancelled', 'cancelled']]);
+  // Nothing was asked in between: the next question gets the next number.
+  assert.equal(x.store.ask(x.store.addAsk({ project, kind: 'plan', sender: 'lead', body: { tasks: [] }, digest: 'next' })).id, ask + 1);
 });
 
 test('Approval-based: a no stays a no', async t => {

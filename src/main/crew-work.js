@@ -193,12 +193,15 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       fresh: !before && !w && [why, reason && (tool || named) && (named?.name ?? providerName(chosen)) + ' because: ' + reason].filter(Boolean).join('. ') };
   }
 
+  // What the user is asked to agree to, so a no is recognised when the same comes back.
+  const planDigest = (id, order, byName) => digest(store.goal(id)?.text ?? '', ...order.map(o => { const t = byName.get(fold(o.task.name)); return [t.name, t.agent, t.tool, t.model, t.body, o.task.after]; }).map(x => JSON.stringify(x)));
+
   // Puts the waits in place, then asks the user or starts, whichever the mode says.
   function propose(m, fresh, toolSet = rules(m.project)) {
     const id = m.project, known = store.tasks(id).filter(t => !fresh.some(f => f.id === t.id));
     const order = checkPlan(fresh.map(t => ({ name: t.name, agent: t.agent, after: t.after })), known);
     const byName = new Map(fresh.map(t => [fold(t.name), t]));
-    const goal = store.goal(id), sum = digest(goal?.text ?? '', ...order.map(o => { const t = byName.get(fold(o.task.name)); return [t.name, t.agent, t.tool, t.model, t.body, o.task.after]; }).map(x => JSON.stringify(x)));
+    const sum = planDigest(id, order, byName);
     need(!store.lastDenied(id, sum), 'The user already said no to exactly this. Ask them what to change.');
     for (const { task, waits } of order) {
       const t = byName.get(fold(task.name));
@@ -243,6 +246,13 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     crew.changed(id);
     alert(id, { kind: 'needs-you', title: 'Go on with ' + (queued.length === 1 ? queued[0].name : queued.length + ' tasks') + '?', body: queued.map(t => t.name + ' (' + aiName(t) + ')').join(', '), still: () => queued.some(t => store.task(t.id)?.state === 'approval') });
   }
+  // The question about it is gone. The orchestrator's own stays in its plan, waiting for names again.
+  function unask(t) {
+    if (t.owner === LEAD) move(t, 'proposed', { after: namesOf(t) });
+    else move(t, 'cancelled', { ended_by: 'expired', detail: 'Never started' });
+    return t.state;
+  }
+  const namesOf = t => t.after.map(x => store.task(x)?.name ?? 'a task that is gone');
   // Anything still waiting for a click stops counting once what it describes has changed. A new plan only
   // changes the orchestrator's own. Whoever asked hears about it, so nobody waits for an answer forever.
   function expireAsks(id, why, { plan = false } = {}) {
@@ -250,8 +260,7 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
       if ((plan && (a.kind !== 'plan' || a.sender !== LEAD)) || !store.decide(a.id, 'expired')) continue;
       if (a.kind === 'plan') for (const t of a.body.tasks.map(store.task)) {
         if (t?.state !== 'approval') continue;
-        if (t.owner === LEAD) { move(t, 'proposed', { after: t.after.map(x => store.task(x).name) }); continue; }
-        move(t, 'cancelled', { ended_by: 'expired', detail: 'Never started' });
+        if (unask(t) === 'proposed') continue;
         if (why !== 'stopped') tellBoss(t, 'control', '## “' + t.name + '” was not started\nThe user didn’t answer before the ' + why + '. If you still need it, start it again.');
       } else if (a.sender !== LEAD && why !== 'stopped') mail.post(id, { from: 'app', to: a.sender, kind: 'control', wake: true, body: '## Your request to the user is no longer open\nThey didn’t answer before the ' + why + '. Ask again if you still need it.' });
       store.log(id, 'ask expired', { who: a.sender, detail: why });
@@ -259,16 +268,31 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
   }
 
   // A task that was cancelled can't be agreed to anymore. A question about it would stay first in line, with
-  // no answer that works, and hide the newer plan. What is left of that plan is asked again as a new question.
+  // no answer that works, and hide the newer plan. What is left of that plan is asked again as a new question,
+  // without what can't start anymore because it waits for the cancelled one.
   function settleAsks(id) {
+    const back = new Set(), asked = store.asks(id).filter(a => a.kind === 'plan').flatMap(a => a.body.tasks);
+    const lost = x => back.has(x) || (store.task(x)?.state ?? 'cancelled') === 'cancelled';
+    for (let t; (t = asked.map(store.task).find(t => t?.state === 'approval' && t.after.some(lost)));) {
+      const gone = namesOf({ after: t.after.filter(lost) });
+      back.add(t.id);
+      const kept = unask(t) === 'proposed';
+      tellBoss(t, 'control', '## The user isn’t asked about “' + t.name + '” anymore\nIt waits for ' + list(gone) + ', which won’t happen now. ' + (kept ? 'It is still in your plan. ' : '') + 'If you still need it, add it again with something else to wait for, or with nothing.' + (kept ? ' If not, cancel it.' : ''));
+    }
     for (const a of store.asks(id)) {
       if (a.kind !== 'plan') continue;
       const left = a.body.tasks.filter(x => store.task(x)?.state === 'approval');
       if (left.length === a.body.tasks.length || !store.decide(a.id, 'expired')) continue;
       store.log(id, 'ask expired', { who: a.sender, detail: 'task cancelled' });
-      if (left.length) store.addAsk({ project: id, kind: 'plan', sender: a.sender, body: { tasks: left }, digest: digest('left', ...left.map(String)) });
+      if (left.length) store.addAsk({ project: id, kind: 'plan', sender: a.sender, body: { tasks: left }, digest: leftDigest(id, left.map(store.task)) });
       crew.changed(id);
     }
+  }
+
+  // The same as if exactly these had been proposed.
+  function leftDigest(id, tasks) {
+    const known = tasks.flatMap(t => t.after).map(store.task).filter(b => !tasks.some(t => t.id === b.id));
+    return planDigest(id, checkPlan(tasks.map(t => ({ name: t.name, agent: t.agent, after: namesOf(t) })), known), new Map(tasks.map(t => [fold(t.name), t])));
   }
 
   // ---- Handing out work ----
@@ -677,10 +701,10 @@ export function createWork({ store, mail, projects, crew, copy, git, checks, res
     // Nobody would be left to use what its subagents are doing.
     for (const kid of kidsOf(t)) cancel(null, kid, 'parent');
     move(t, 'cancelled', { ended_by: by ?? 'lead', detail: user ? 'You cancelled it' : by ? 'Its agent’s task was cancelled' : null });
-    settleAsks(t.project);
     testing.get(t.id)?.abort();
     if (running && !isHeld(t.project, t.workspace)) tellAgent(t, 'cancelled', '# ' + t.name + ' was cancelled' + (user ? ' by the user' : '') + '\nStop working on it. Leave the files as they are.');
     if (user) tellBoss(t, 'control', '## The user cancelled “' + t.name + '”\nDon’t hand it out again. What was done so far is still in the copy of ' + t.agent + '.', false);
+    if (by !== 'parent') settleAsks(t.project); // once, when its subagents' tasks are cancelled too
     pump(t.project);
     return t.name + ' is cancelled. Nothing was deleted.';
   }
