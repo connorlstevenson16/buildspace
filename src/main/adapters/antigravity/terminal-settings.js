@@ -14,6 +14,9 @@ const TEXT = '"[\\p{L}\\p{N} .,:;_/\\\\\'?!+=@#()\\[\\]{}*~-]*"';
 const ONE = 'buildspace [a-z-]+( (' + WORD + '|' + TEXT + '))*';
 // Several on one line are fine when each of them is.
 export const COMMAND = ONE + '( ?(;|&&) ?' + ONE + ')*';
+// Pushing always asks the user, also when they once allowed it. Like the
+// rule above it has to match the whole line, so a push behind another command counts too.
+export const PUSH = '[\\s\\S]*\\bgit(\\.exe)?( +-[Cc] +("[^"]*"|\'[^\']*\'|[^ ]+))* +push\\b[\\s\\S]*';
 // Folders in a copy that decide what runs or what counts as saved. Writing there always asks.
 const GUARDED = ['.git', '.agents', '.agent', '_agents', '_agent', '.gemini'];
 
@@ -25,7 +28,7 @@ export function terminalSettings({ edits = false, cli, platform = process.platfo
     // Left out, a personal account starts in Antigravity's own auto mode. Empty means it asks first.
     agentMode: '',
     toolPermission: 'request-review',
-    permissions: { allow: ['command(regex:' + COMMAND + ')', ...(edits ? ['write_file(.)'] : [])], ask: GUARDED.map(f => 'write_file(' + f + ')') },
+    permissions: { allow: ['command(regex:' + COMMAND + ')', ...(edits ? ['write_file(.)'] : [])], ask: ['command(regex:' + PUSH + ')', ...GUARDED.map(f => 'write_file(' + f + ')')] },
     // It describes its state to this command, which only looks at whether a permission question shows.
     // It runs up to three times a second while it writes, so it has to be small. The full path, because
     // Windows would otherwise look for it in the project folder first, where an AI can write.

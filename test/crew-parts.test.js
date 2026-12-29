@@ -72,9 +72,12 @@ test('AIs can leave out --task and --report, and nothing extra gets through', as
 test('settings for one launch never loosen anything', () => {
   const read = f => JSON.parse(readFileSync(new URL('../src/cli/' + f, import.meta.url), 'utf8'));
   const lead = read('claude-hooks.json'), agent = read('claude-agent.json');
-  assert.deepEqual(lead.permissions, { allow: ['Bash(buildspace *)'] });
+  // Pushing asks in every mode, and in both of its shells.
+  const ask = lead.permissions.ask;
+  for (const shell of ['Bash', 'PowerShell']) for (const form of ['git push *', 'git -C * push *', 'git -c * push *']) assert.ok(ask.includes(shell + '(' + form + ')'));
+  assert.deepEqual(lead.permissions, { allow: ['Bash(buildspace *)'], ask });
   // Only its own folder. `Edit(*)` would mean every folder in older versions of Claude Code.
-  assert.deepEqual(agent.permissions, { allow: ['Edit(./**)', 'Bash(buildspace *)'], blockWritesOutsideWorkingDirectories: true });
+  assert.deepEqual(agent.permissions, { allow: ['Edit(./**)', 'Bash(buildspace *)'], ask, blockWritesOutsideWorkingDirectories: true });
   assert.deepEqual(agent.hooks, lead.hooks);
   // Without it, ← in an empty message box moves the chat out of its terminal, under a new id (SPIKE.md).
   for (const s of [lead, agent]) assert.equal(s.disableAgentView, true);

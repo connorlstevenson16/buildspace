@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { COMMAND, terminalSettings, writeTerminalSettings } from '../src/main/adapters/antigravity/terminal-settings.js';
+import { COMMAND, PUSH, terminalSettings, writeTerminalSettings } from '../src/main/adapters/antigravity/terminal-settings.js';
 import { parseTranscriptText, toSession } from '../src/main/adapters/antigravity/parse-transcript.js';
 
 const own = platform => terminalSettings({ cli: platform === 'win32' ? 'C:\\Pro grams\\cli' : "/Users/o'neil/cli", platform });
@@ -34,6 +34,13 @@ test('only plain buildspace commands go through without a question', () => {
   for (const bad of ['buildspace team; echo x', 'buildspace team & calc', 'buildspace team | iex', 'buildspace note (calc)', 'buildspace note "$(calc)"', 'buildspace note "`$x"', 'buildspace note "a&calc"', 'buildspace note "%PATH%"',
     'buildspace note "a" > x', 'buildspace note "a^b"', 'buildspace team\ncalc', 'buildspace note "a\ncalc"', 'buildspace note “a”', 'buildspace note "a”; calc; “b"', "buildspace note 'a'", 'buildspace note "a" "', 'buildspace', 'buildspacex team',
     'x; buildspace team', '.\\buildspace team', 'buildspace note @(calc)', 'buildspace note {calc}', 'buildspace team ', 'buildspace note "a"b;c', 'buildspace team; calc', 'buildspace team;', 'buildspace team; if ($?) { buildspace go }', 'buildspace team; buildspace note $(calc)', 'buildspace team & buildspace team', 'buildspace team | buildspace team', 'buildspace team;\nbuildspace team']) assert.equal(ok(bad), false, bad);
+});
+
+test('every push asks, and other Git commands are left alone', () => {
+  const rule = new RegExp('^(?:' + PUSH + ')$', 'u');
+  for (const s of [own('win32'), terminalSettings({ cli: 'x', edits: true })]) assert.ok(s.permissions.ask.includes('command(regex:' + PUSH + ')'));
+  for (const push of ['git push', 'git push -u origin HEAD:main', 'cd x && git push', 'cd x; git push --force', 'git -C "C:\\My site" push', 'git -c a=b -C x push origin main', 'git.exe push', 'git add .\ngit push\necho done']) assert.ok(rule.test(push), push);
+  for (const other of ['git status', 'git stash push', 'git commit -m "a push button"', 'git pull', 'git log --grep push', 'npm run push']) assert.equal(rule.test(other), false, other);
 });
 
 test('a permission question becomes an empty file, and nothing else is passed on', t => {

@@ -5,6 +5,20 @@
       "Edit(./**)",
       "Bash(buildspace *)"
     ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git -C * push)",
+      "Bash(git -C * push *)",
+      "Bash(git -c * push)",
+      "Bash(git -c * push *)",
+      "Bash(gh repo create *--push*)",
+      "PowerShell(git push *)",
+      "PowerShell(git -C * push)",
+      "PowerShell(git -C * push *)",
+      "PowerShell(git -c * push)",
+      "PowerShell(git -c * push *)",
+      "PowerShell(gh repo create *--push*)"
+    ],
     "blockWritesOutsideWorkingDirectories": true
   },
   "hooks": {

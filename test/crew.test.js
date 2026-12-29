@@ -44,6 +44,7 @@ test('a project starts with just the orchestrator’s terminal, and only one', a
   assert.deepEqual(crew.openLead(project.id, 'codex'), { termId: m.term, existing: true });
   assert.deepEqual([terms.size, opened.length], [1, 1]);
   assert.match(await ask(m, 'brief'), /the orchestrator of Demo[\s\S]*need no agents[\s\S]*Nobody else is open/);
+  assert.match(await ask(m, 'brief'), /# Pushing\nYou can push from here, but only with the user’s permission, every time and in every mode/);
   assert.throws(() => crew.openLead(project.id, 'other'), /Choose/);
   assert.equal(find('Orchestrator').id, m.id);
 });
@@ -55,6 +56,7 @@ test('the orchestrator opens agents, agents open subagents, and it stops there',
   const data = find('Data');
   assert.deepEqual([data.kind, data.parent, terms.get(data.term).spec.cwd], ['agent', m.id, 'C:\\copy-Data']);
   assert.match(await ask(data, 'brief'), /# Your task\nBuild the importer/);
+  assert.match(await ask(data, 'brief'), /Never change the main branch, push,/);
   await start(data, 'Checker', 'agy');
   const checker = find('Checker');
   assert.deepEqual([checker.kind, checker.tool], ['subagent', 'antigravity']);

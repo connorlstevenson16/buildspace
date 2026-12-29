@@ -255,6 +255,14 @@ Checked offline with the real programs, a fake key and a stand-in server. No log
   - `codex.exe` contains `--codex-run-as-fs-helper` and `--codex-run-as-apply-patch`, so it runs itself again as a short-lived helper. Three times an agent went missing from its terminal about ten seconds after a file edit. The helper itself wasn’t caught in a live edit.
   - Messages sent with `codex queue` during a turn all wait, and each one becomes a turn of its own afterwards.
 
+### Pushing always asks • Windows, 2026-12-29
+
+Tried with the real, signed-in programs, a throwaway repo and a local folder as its remote. Claude Code 2.1.358, agy 1.6.5.
+
+- **Claude Code**: `permissions.ask` with `Bash(git push *)` in the `--settings` file stopped a push that `--allowedTools "Bash(git push *)"` allowed. Without the rule it went through. Its documentation says an ask rule asks in every mode, auto included (`dontAsk` refuses instead). Not tried in auto mode. `PowerShell(…)` needs rules of its own, and `git -C <folder> push` isn’t covered by `git push *`.
+- **Antigravity**: a `command(regex:…)` under `ask` won over an `allow` for the same push. Its own auto mode wasn’t tried.
+- **Codex**: its documentation has rules only as files in the user’s or the project’s folder, none for one launch. With `auto_review` (see above) a push may be answered without the user, so only the brief asks.
+
 ### Not known
 
 - Whether `asyncRewake` and `codex queue` turns count differently for a subscription. They are ordinary turns of the user's own signed-in session.
