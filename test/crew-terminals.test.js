@@ -21,7 +21,7 @@ test('each AI starts in the ordinary shell and leaves it open afterwards', () =>
 test('every AI still asks before acting, and none starts working unless told to', () => {
   const line = (tool, begin) => crewTerminal(tool, { ...options, begin, platform: 'win32' }).args.at(-1);
   assert.match(line('claude-code'), /^claude --permission-mode manual /);
-  assert.match(line('codex'), /--ask-for-approval on-request --sandbox workspace-write/);
+  assert.match(line('codex'), /--ask-for-approval on-request -c 'approvals_reviewer=user' --sandbox workspace-write/);
   for (const tool of tools) {
     assert.doesNotMatch(line(tool, true), /bypass|dangerously|acceptEdits|accept-edits|approve-for-me|never|--mode/);
     assert.match(line(tool, true), /do the task it gives you/);
@@ -78,7 +78,7 @@ test('nothing but plain fixed words can reach the command line', () => {
 test('a saved conversation reopens with the same safeguards, and only by a plain id', () => {
   const again = (tool, id) => crewTerminal(tool, { again: id, agySettings: '/s.json', link: '/l', cwd: '/p', env: { PATH: '/bin' }, app: '/app', platform: 'darwin' }).args.join(' ');
   assert.match(again('claude-code', '0123abcd-aaaa'), /--resume.*0123abcd-aaaa.*--permission-mode.*manual/);
-  assert.match(again('codex', '0123abcd-aaaa'), /resume.*0123abcd-aaaa.*on-request.*workspace-write/);
+  assert.match(again('codex', '0123abcd-aaaa'), /resume.*0123abcd-aaaa.*on-request.*approvals_reviewer=user.*workspace-write/);
   // `codex resume` stops with an error when it gets --add-dir, so its request folder is a setting there.
   assert.doesNotMatch(again('codex', '0123abcd-aaaa'), /add-dir/);
   assert.match(again('codex', '0123abcd-aaaa'), /-c "\$BUILDSPACE_CODEX_FOLDER"/);

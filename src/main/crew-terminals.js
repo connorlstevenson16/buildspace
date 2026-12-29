@@ -41,7 +41,8 @@ const claude = ['--permission-mode', 'manual', '--append-system-prompt', CLAUDE,
 // Its sandbox may write in the copy and in this terminal's own request folder, nowhere else.
 // `codex resume` refuses --add-dir (0.179), so a continued conversation gets that folder as a setting.
 const folder = dir => { const q = dir.includes("'") ? "'''" : "'"; return 'sandbox_workspace_write.writable_roots=[' + q + dir + q + ']'; };
-const codex = again => ['--ask-for-approval', 'on-request', '--sandbox', 'workspace-write', ...(again ? ['-c', { env: 'BUILDSPACE_CODEX_FOLDER' }] : ['--add-dir', { env: 'BUILDSPACE_LINK' }]), '-c', 'developer_instructions=' + ABOUT,
+// The user answers its permission questions. Left out, Codex may have a second model of its own do that.
+const codex = again => ['--ask-for-approval', 'on-request', '-c', 'approvals_reviewer=user', '--sandbox', 'workspace-write', ...(again ? ['-c', { env: 'BUILDSPACE_CODEX_FOLDER' }] : ['--add-dir', { env: 'BUILDSPACE_LINK' }]), '-c', 'developer_instructions=' + ABOUT,
   '-c', { env: 'BUILDSPACE_CODEX_HOOKS' }, '-c', { env: 'BUILDSPACE_CODEX_END' }, '-c', { env: 'BUILDSPACE_CODEX_ASK' }];
 
 // `begin`: start working right away instead of waiting for the user's first message.
