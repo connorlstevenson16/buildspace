@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { transitions, sessionStates, describe, shouldAlert, createMissed } from '../src/main/notify.js';
+import { transitions, sessionStates, sameWait, describe, shouldAlert, createMissed } from '../src/main/notify.js';
 import { DEFAULTS } from '../src/main/settings.js';
 
 test('shouldAlert follows your settings', () => {
@@ -34,6 +34,18 @@ test('finishing raises one "finished" alert, not also "needs you"', () => {
 test('failure raises failed', () => {
   const ev = transitions(m([['a', 'working', 'working']]), m([['a', 'failed', 'failed']]));
   assert.deepEqual(ev.map((e) => e.kind), ['failed']);
+});
+
+test('a review and a question are different even when both are amber', () => {
+  const review = m([['a', 'needs-you', 'done']]), ask = m([['a', 'needs-you', 'blocked']]);
+  assert.deepEqual(transitions(review, ask).map(e => e.kind), ['needs-you']);
+  assert.deepEqual(transitions(ask, review).map(e => e.kind), ['finished']);
+  assert.equal(sameWait(ask.get('a'), review.get('a')), false);
+  assert.equal(sameWait(ask.get('a'), { ...ask.get('a'), turnId: 'next' }), false);
+  assert.equal(sameWait(ask.get('a'), ask.get('a')), true);
+  const closed = m([['a', 'stopped', 'done']]);
+  closed.get('a').closed = true;
+  assert.deepEqual(transitions(ask, closed), []);
 });
 
 test('no repeats while the state stays the same, and marking reviewed is silent', () => {

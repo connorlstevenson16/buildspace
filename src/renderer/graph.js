@@ -1,5 +1,5 @@
 import { placeCaptions } from './captions.js';
-import { sessionLine } from '../shared/session-labels.js';
+import { attentionLine, sessionLine } from '../shared/session-labels.js';
 // Space-themed canvas: projects are galaxies (home), and inside a project the project is a sun with
 // each agent as a planet and its helpers as moons. Hover focus, scroll-to-zoom and drag-to-pan. app.js owns the data; this file only draws and hit-tests.
 
@@ -275,7 +275,7 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
       const below = y + R * 1.05 + 30;
       label(p.name, x, below, 16.5, '#f4f6fb', 700);
       const helpers = p.sessions.reduce((n, s) => n + (s.subagents ?? []).filter((a) => !a.finished).length, 0);
-      label(p.countLine + (helpers ? ` · ${helpers} helper${helpers === 1 ? '' : 's'}` : ''),
+      label(attentionLine(p.sessions) || p.countLine + (helpers ? ` · ${helpers} helper${helpers === 1 ? '' : 's'}` : ''),
         x, below + 20, 12.5, c['needs-you'] ? '#fbbf24' : '#7d8496', 500);
       ctx.restore();
     }
@@ -402,8 +402,9 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
       return Math.ceil(Math.max(n, ctx.measureText(line ?? '').width)) + 1;
     };
     for (const pl of planets) pl.wide = wide(pl.s.name, 12.5, pl.s.teamLine ?? sessionLine(pl.s), 11);
+    const centreLine = p.sun?.teamLine ?? (p.sun ? sessionLine(p.sun) : attentionLine(p.sessions) || p.countLine);
     const bounds = {
-      wide: wide(p.sun?.name ?? p.name, 15, p.sun?.teamLine ?? p.countLine, 12),
+      wide: wide(p.sun?.name ?? p.name, 15, centreLine, 12),
       cx, cy, left: cx - (available / 2 + cam.x) / k, right: cx + (available / 2 - cam.x) / k,
       top: cy - (cy + cam.y) / k, bottom: cy + (cy - cam.y) / k,
     };
@@ -415,7 +416,8 @@ export function createGraph(canvas, { onClickProject, onClickSession, onSessionM
       ctx.restore();
     }
     label(p.sun?.name ?? p.name, cx, cy + 34 + 26, 15, '#eef0f5', 600); // on top, so passing planets never hide it
-    label(p.sun?.teamLine ?? p.countLine, cx, cy + 34 + 44, 12, p.counts['needs-you'] && !p.sun?.closedLead ? '#fbbf24' : '#7d8496', 500);
+    const amber = p.sun ? p.sun.appState === 'needs-you' : p.counts['needs-you'];
+    label(centreLine, cx, cy + 34 + 44, 12, amber ? '#fbbf24' : '#7d8496', 500);
   }
 
   function drawSun(p, cx, cy, t) {

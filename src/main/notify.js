@@ -11,22 +11,29 @@ export function transitions(prev, next) {
     const old = prev.get(key);
     if (!old) continue;
     const newReply = cur.completion && old.completion && cur.completion !== old.completion;
+    if (cur.closed) continue;
     if (cur.rawState === 'done' && (old.rawState !== 'done' || newReply)) {
       events.push({ key, kind: 'finished', ...cur });
     } else if (cur.appState === 'failed' && old.appState !== 'failed') {
       events.push({ key, kind: 'failed', ...cur });
-    } else if (cur.appState === 'needs-you' && old.appState !== 'needs-you' && cur.rawState !== 'done') {
+    } else if (waiting(cur) && !sameWait(old, cur)) {
       events.push({ key, kind: 'needs-you', ...cur });
     }
   }
   return events;
 }
 
+const waiting = s => s?.appState === 'needs-you' && s.rawState !== 'done';
+export function sameWait(a, b) {
+  return waiting(a) && waiting(b) && a.waitingFor === b.waitingFor && a.turnId === b.turnId;
+}
+
 export function sessionStates(snapshot) {
   const m = new Map();
   for (const p of snapshot?.projects ?? []) {
     for (const s of p.sessions) {
-      m.set(s.key, { appState: s.appState, rawState: s.rawState, completion: s.completion, name: s.name, summary: s.tool ? sessionLine(s) : s.summary, projectName: p.name });
+      m.set(s.key, { appState: s.appState, rawState: s.rawState, closed: s.closed, waitingFor: s.waitingFor, turnId: s.turnId,
+        completion: s.completion, name: s.name, summary: s.tool ? sessionLine(s) : s.summary, projectName: p.name });
     }
   }
   return m;

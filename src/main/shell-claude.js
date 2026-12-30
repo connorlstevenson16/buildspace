@@ -19,7 +19,8 @@ export function createShellClaudeWatch({ lookupParents = processParents, log = (
       busy = true;
       try {
         const found = await lookupParents(unknown);
-        for (const pid of unknown) parentOf.set(pid, found.get(pid) ?? null);
+        // A partial process listing can miss a just-started Claude. Retry on the next poll.
+        for (const pid of unknown) if (found.has(pid)) parentOf.set(pid, found.get(pid));
       } catch (err) {
         log(`parent lookup failed: ${err?.message ?? err}`);
       } finally {

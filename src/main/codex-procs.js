@@ -7,10 +7,9 @@
 // When it can't tell, it doesn't guess: the tab and the session stay two rows, as before.
 // Watch-only: this only reads the process list. It never starts, stops or signals Codex.
 import { execFile } from 'node:child_process';
-import path from 'node:path';
-import { processListCommand, parseProcessList, programName, caseInsensitiveFs } from './platform.js';
+import { matchSessions } from './terminal-sessions.js';
+import { processListCommand, parseProcessList, programName } from './platform.js';
 
-const SLACK_MS = 3000; // clock and rounding difference between a process start and its session file
 const MAX_DEPTH = 8; // how far above a codex program its tab's shell may be
 
 // What kind of codex program a command line is: 'tui' (the one you use in a terminal, including
@@ -38,11 +37,7 @@ export const codexRunning = (procs) => procs.some((p) => ['tui', 'daemon'].inclu
 // procs:    parseProcessList output
 // sessions: Codex sessions from the adapter ({ key: 'codex-<id>', cwd, startedAt, activeAt })
 // → Map<tabId, session>
-export function matchCodexTabs({ shells, procs, sessions, platform = process.platform }) {
-  const fold = (p) => {
-    const r = path.resolve(String(p ?? '')).replace(/[\\/]+$/, '');
-    return caseInsensitiveFs(platform) ? r.toLowerCase() : r;
-  };
+export function matchCodexTabs({ shells, procs, sessions, bindings, platform = process.platform }) {
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const shellByPid = new Map(shells.filter((t) => t.pid != null).map((t) => [t.pid, t]));
   const shellOf = (proc) => {
@@ -74,40 +69,10 @@ export function matchCodexTabs({ shells, procs, sessions, platform = process.pla
     if (!had || (proc.startMs ?? 0) > (had.proc.startMs ?? 0)) inTab.set(tab.id, { tab, proc });
   }
 
-  const result = new Map();
-  const claimed = new Set();
-  const claim = (tabId, s) => {
-    result.set(tabId, s);
-    claimed.add(s.key);
-  };
-  const free = (tab) => sessions.filter((s) => !claimed.has(s.key) && s.cwd && fold(s.cwd) === fold(tab.cwd));
-  const latest = (list) => list.sort((a, b) => (b.activeAt ?? b.startedAt ?? 0) - (a.activeAt ?? a.startedAt ?? 0))[0];
-
-  // 1. `codex resume <id>`: exact.
-  for (const { tab, proc } of inTab.values()) {
-    const id = resumedId(proc.cmd);
-    const s = id && sessions.find((x) => x.key === `codex-${id}` && !claimed.has(x.key));
-    if (s) claim(tab.id, s);
-  }
-  // 2. A session that began after that tab's codex did. Newest codex first, so two tabs in the same
-  //    folder each get their own (the later session can only belong to the later codex).
-  const rest = [...inTab.values()].filter(({ tab }) => !result.has(tab.id)).sort((a, b) => (b.proc.startMs ?? 0) - (a.proc.startMs ?? 0));
-  for (const { tab, proc } of rest) {
-    if (proc.startMs == null) continue;
-    const after = (slack) => free(tab).filter((x) => x.startedAt != null && x.startedAt >= proc.startMs - slack);
-    const s = latest(after(0)) ?? latest(after(SLACK_MS)); // the allowance only when nothing began clearly after
-    if (s) claim(tab.id, s);
-  }
-  // 3. An older session picked up again (`codex resume` from its list): only when there is exactly one
-  //    such tab in that folder and exactly one session there that has been active since it started.
-  const left = rest.filter(({ tab }) => !result.has(tab.id));
-  for (const { tab, proc } of left) {
-    if (proc.startMs == null) continue;
-    const sameFolder = left.filter((x) => fold(x.tab.cwd) === fold(tab.cwd));
-    const active = free(tab).filter((x) => x.activeAt != null && x.activeAt >= proc.startMs);
-    if (sameFolder.length === 1 && active.length === 1) claim(tab.id, active[0]);
-  }
-  return result;
+  return matchSessions({ inTab, sessions, platform, bindings, resumeKey(cmd) {
+    const id = resumedId(cmd);
+    return id && 'codex-' + id;
+  } });
 }
 
 // Keeps a recent process list, read at most every `minGapMs`. Reading it on Windows starts

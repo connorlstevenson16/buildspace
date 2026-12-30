@@ -15,7 +15,7 @@ export function isTuckedAway(s) {
 // Projects with their sessions filtered for display, plus how many were tucked away.
 export function visibleProjects(projects, showFinished) {
   return projects.map((p) => {
-    const listed = p.sessions.filter((s) => !s.closed);
+    const listed = p.sessions.filter((s) => !s.closed && !s.metadataOnly);
     const sessions = showFinished ? listed : listed.filter((s) => !isTuckedAway(s));
     return { ...p, sessions, hiddenCount: listed.length - sessions.length };
   });

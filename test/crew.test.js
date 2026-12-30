@@ -17,6 +17,7 @@ function setup(t) {
   db.crew().setRules(project.id, { mode: 'autonomous', tools: ['claude-code', 'codex', 'antigravity'] });
   const hooks = { copy: async () => {}, time: 0 }, typed = [], compared = { base: 'main', copies: {} };
   const crew = createCrew({ store: db.crew(), projects: () => db.listProjects(), env: () => ({ PATH: '/bin' }),
+    closedChat: key => hooks.closed = key,
     copies: { latest: () => compared, fresh: async () => compared, text: async (_p, w) => ({ files: [{ kind: 'changed', path: 'a.js' }], hidden: ['.env'], patch: '+from ' + w.name, cut: false }) },
     terminals: { write: (id, text) => typed.push([id, text]), open: (spec, info) => { terms.set(++n, { spec, info }); return n; }, close: id => terms.delete(id) },
     links: { add: id => { links.set('link' + ++l, id); return 'link' + l; }, remove: dir => links.delete(dir) },
@@ -35,6 +36,18 @@ function setup(t) {
   const see = (...sessions) => crew.observe({ projects: [{ id: project.id, sessions: sessions.map(s => ({ tool: 'codex', appState: 'needs-you', alive: true, prompt: null, completion: null, lastText: null, name: s.key, ...s })) }, { id: other.id, sessions: [] }] });
   return { typed, compared, crew, db, project, other, terms, links, opened, running, hooks, copies, froms, lead, ask, start, own, settle, find, see };
 }
+
+test('closing a team terminal sets aside its finished chat but preserves work in progress', t => {
+  for (const state of ['done', 'working', 'blocked']) {
+    const { lead, running, hooks, see, crew, project } = setup(t);
+    const m = lead('codex');
+    running.set(m.term, 'codex-one');
+    see({ key: 'codex-one', rawState: state, alive: false, appState: state === 'working' ? 'working' : 'needs-you' });
+    crew.closed(m.term);
+    assert.equal(hooks.closed, state === 'done' ? 'codex-one' : undefined);
+    assert.equal(crew.past(project.id).session, 'codex-one');
+  }
+});
 
 test('a project starts with just the orchestrator’s terminal, and only one', async t => {
   const { crew, project, terms, opened, lead, ask, find } = setup(t);

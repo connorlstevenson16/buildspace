@@ -42,3 +42,11 @@ test('parseParents reads "pid parent" lines and skips junk', () => {
   assert.equal(m.get(40), 41);
   assert.equal(m.size, 2);
 });
+
+test('a partial process listing does not leave a duplicate chat forever', async () => {
+  let calls = 0;
+  const watch = createShellClaudeWatch({ lookupParents: async () => new Map(calls++ ? [[50, 10]] : []) });
+  const poll = () => watch.update([claudeIn(50)], [{ id: 1, pid: 10 }]);
+  assert.equal((await poll()).size, 0);
+  assert.equal((await poll()).get(1).key, 'sess-1');
+});

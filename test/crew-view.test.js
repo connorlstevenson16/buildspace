@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { closedLead, crewGalaxy, crewOrder } from '../src/shared/crew-view.js';
+import { closedLead, crewGalaxy, crewOrder, memberLine } from '../src/shared/crew-view.js';
 
 const member = (id, kind, parent = null, session = id) => ({ id, kind, parent, name: id, tool: 'codex', session, term: id + '-term' });
 const session = (key, appState = 'working') => ({ key, name: 'run buildspace brief', appState, subagents: [] });
 const members = [member('helper', 'subagent', 'data'), member('data', 'agent', 'lead'), member('lead', 'orchestrator'), member('page', 'agent', 'lead', null)];
+
+test('an old finished plan cannot cover a new turn or permission prompt', () => {
+  const team = { goal: { state: 'finished' }, tasks: [], asks: [] };
+  for (const state of ['working', 'needs-you', 'failed']) {
+    const s = session('lead', state);
+    assert.equal(memberLine(team, members[2], s), null);
+    assert.equal(closedLead({ sessions: [s] }, [], { session: 'lead' }), null);
+  }
+});
 
 test('the orchestrator is the centre, with agents around it and subagents around them', () => {
   const project = { id: 1, sessions: [session('data'), session('lead', 'needs-you'), session('helper', 'done'), session('mine')] };

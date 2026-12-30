@@ -6,6 +6,7 @@ import { crewTerminal, tools } from './crew-terminals.js';
 import { createMail, LEAD, running } from './crew-mail.js';
 import { active, flat, modeName, NAME, quote, refusal } from './crew-rules.js';
 import { summarizeCounts } from './state.js';
+import { memberLine } from '../shared/crew-view.js';
 import { createWork } from './crew-work.js';
 import { providerName } from '../shared/providers.js';
 
@@ -51,7 +52,7 @@ const need = (ok, message) => { if (!ok) throw new Error(message); };
 // watching(termId): is the user looking at that terminal right now? land puts an agent's work into their branch.
 // git, checks, resources and wake are what tasks need: see crew-copies.js, checks.js, resources.js and crew-mail.js.
 export function createCrew({ store, projects, terminals, links, env, agySettings = () => 'antigravity.json', copy, copies, sessionIn, folderOf = () => null, git, checks, resources, wake = {}, alive, locked, land, installed, models = null, watching = () => false, alert = () => {}, passed = () => {},
-  now = Date.now, opened, named = () => {}, changed: redraw = () => {}, closedTerm = () => {}, log = () => {} }) {
+  now = Date.now, opened, named = () => {}, changed: redraw = () => {}, closedTerm = () => {}, closedChat = () => {}, log = () => {} }) {
   const open = new Map(); // id -> member with a live terminal
   const opening = new Map(); // project -> the last start, so two never race for one name
   let rows = new Map(); // project -> its sessions in the latest snapshot
@@ -112,6 +113,11 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
   }
   function gone(m, replaced = false) {
     if (!open.delete(m.id)) return;
+    // A finished transcript can linger for hours. The copy or Continue row
+    // remains available. New activity brings the chat back as usual.
+    const s = sessionOf(m);
+    if (!replaced && !m.ended && s && !s.alive && !s.waitingFor &&
+        (s.rawState === 'done' || s.appState === 'idle')) closedChat(s.key);
     mail.release(m);
     mail.lose(m);
     links.remove(m.link);
@@ -492,7 +498,15 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
       const no = refusal({ kind: m.kind, command, mode, hold, reason, held: m.address !== LEAD && work.held(m.project, m.address), byUser: !!m.byUser });
       need(!no, no);
       const woken = m.tool === 'codex' && m.wokenAt != null; // its wake-up arrives as a message
-      if (command !== 'hook-wait') { mail.seen(m); if (m.tool !== 'antigravity') { m.askedAt = command === 'hook-ask' ? now() : null; m.asking = m.askedAt != null && !sessionOf(m)?.autoReview; } }
+      if (command !== 'hook-wait') {
+        mail.seen(m);
+        if (m.tool !== 'antigravity') {
+          const wasAsking = m.asking;
+          m.askedAt = command === 'hook-ask' ? now() : null;
+          m.asking = m.askedAt != null && !sessionOf(m)?.autoReview;
+          if (wasAsking && !m.asking) changed(m.project);
+        }
+      }
       const hint = text => !['brief', 'task', 'plan', 'team', 'changes', 'wait'].includes(command) && awaits(m) ? [text, 'Before you end your turn, ' + LISTEN].filter(Boolean).join('\n\n') : text;
       switch (command) {
         case 'brief': await work.look(); return brief(m, m.kind === 'orchestrator' ? await git.standing?.(projects().find(p => p.id === m.project), sessionOf(m)?.worktree ?? m.worktree).catch(() => null) : null);
@@ -511,7 +525,14 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
     settle(id, req, taken) { const m = open.get(id); if (m) mail.settle(m, req, taken); },
     // The user typed in this terminal, so nothing wakes it for a moment. What they typed isn't looked at.
     typed(termId) {
-      for (const m of open.values()) if (m.term === termId) { m.typedAt = now(); m.keys = true; if (m.unread) { m.unread = false; changed(m.project); } if (m.tool !== 'antigravity') { m.asking = false; m.askedAt = null; } } // Antigravity says so itself
+      for (const m of open.values()) if (m.term === termId) {
+        m.typedAt = now();
+        m.keys = true;
+        const redraw = m.unread || (m.asking && m.tool !== 'antigravity');
+        m.unread = false;
+        if (m.tool !== 'antigravity') { m.asking = false; m.askedAt = null; }
+        if (redraw) changed(m.project);
+      }
     },
     // The user opened this terminal, so its news is no longer new.
     looked(termId) {
@@ -530,24 +551,34 @@ export function createCrew({ store, projects, terminals, links, env, agySettings
     settled: snap => ({ ...snap, projects: snap.projects.map(p => {
       const members = team(p.id);
       if (!members.length) return p;
-      const goal = store.goal(p.id), now = new Map();
+      const now = new Map(), view = api.view(p.id);
       for (const s of p.sessions) {
         const m = members.find(m => m.session === s.key);
+        if (!m || m.ended || s.closed || s.waitingFor || s.rawState === 'blocked' || ['failed', 'stopped'].includes(s.appState)) continue;
         // Its program told BuildSpace about the question. Its own records don't show one.
-        if (m?.asking && !s.waitingFor && ['working', 'idle', 'needs-you'].includes(s.appState)) { now.set(s, { appState: 'needs-you', waitingFor: 'permission prompt' }); continue; }
-        if (m?.unread && !s.waitingFor && ['idle', 'done', 'needs-you'].includes(s.appState)) { now.set(s, { appState: 'needs-you' }); continue; }
-        if (!m || s.appState !== 'needs-you' || s.waitingFor || m.asking) continue;
+        if (m.asking) { now.set(s, { appState: 'needs-you', waitingFor: 'permission prompt', summary: 'Needs permission' }); continue; }
+        const line = memberLine(view, m);
+        if (line?.you) { now.set(s, { appState: 'needs-you', summary: line.text }); continue; }
+        if (s.appState !== 'needs-you') continue;
         if (m.address === LEAD) {
-          if (goal?.state === 'running' && !goal.question && !store.rules(p.id).hold && !store.asks(p.id).length && store.tasks(p.id).some(t => active(t.state) && t.state !== 'user')) now.set(s, { appState: 'idle' });
+          if ((m.told != null && m.told === s.completion) ||
+              (view.goal?.state === 'running' && !view.hold && view.tasks.some(t => active(t.state) && t.state !== 'user'))) now.set(s, { appState: 'idle' });
           continue;
         }
         const t = m.workspace && !work.held(p.id, m.address) ? store.lastTaskIn(p.id, m.workspace) : null;
         if (t && active(t.state) && !['user', 'blocked'].includes(t.state)) now.set(s, { appState: 'idle' });
         // Finished for the team. If the user went on talking with it afterwards, that answer is theirs to read.
-        else if (t?.state === 'completed' && s.activeAt < t.updated + 60_000) now.set(s, { appState: 'done' });
+        else if (t?.state === 'completed' && s.activeAt < t.updated + 60_000 &&
+            !(m.typedAt > t.updated && s.activeAt >= m.typedAt)) now.set(s, { appState: 'done' });
       }
       if (!now.size) return p;
-      const sessions = p.sessions.map(s => now.has(s) ? { ...s, ...now.get(s), rawState: null } : s), { counts, line } = summarizeCounts(sessions.map(s => s.appState));
+      const sessions = p.sessions.map(s => {
+        const patch = now.get(s);
+        if (!patch) return s;
+        const summary = patch.summary ?? (patch.appState === 'done' ? 'Finished for the team' : 'Idle');
+        return { ...s, ...patch, rawState: null, summary, reason: summary, capabilities: { ...s.capabilities, review: false } };
+      });
+      const { counts, line } = summarizeCounts(sessions);
       return { ...p, sessions, counts, countLine: line };
     }) }),
     // For alerts: is this session part of a team that is working on something, and is it the orchestrator?

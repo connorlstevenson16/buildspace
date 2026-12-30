@@ -49,7 +49,7 @@ contextBridge.exposeInMainWorld('buddy', {
   setupProject: (dir, step) => ipcRenderer.invoke('project:setup', dir, step),
   saveProject: (dir) => ipcRenderer.invoke('project:save', dir),
   removeProject: (id) => ipcRenderer.invoke('project:remove', id),
-  setReviewed: (sessionKey, reviewed) => ipcRenderer.invoke('session:reviewed', sessionKey, reviewed),
+  setReviewed: (sessionKey, reviewed, completion) => ipcRenderer.invoke('session:reviewed', sessionKey, reviewed, completion),
   renameSession: (sessionKey, name) => ipcRenderer.invoke('session:rename', sessionKey, name),
 
   newSession: (projectId, name, task) => ipcRenderer.invoke('session:new', projectId, name, task),

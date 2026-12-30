@@ -270,6 +270,9 @@ const migrations = [`
 `, `
   -- The model the orchestrator chose for it. Null: the one that AI normally starts with.
   ALTER TABLE crew_tasks ADD COLUMN model TEXT;
+`, `
+  -- A review belongs to one reply, including across app restarts.
+  ALTER TABLE session_meta ADD COLUMN reviewed_completion TEXT;
 `];
 
 export function migrateOrchestration(db, legacySchema) {

@@ -16,7 +16,7 @@ import { openSession } from './open-session.js';
 import { createClosedChats, endChat } from './closed-chats.js';
 import { sessionCapabilities } from './session-capabilities.js';
 import { app, BrowserWindow, ipcMain, dialog, shell, Notification, screen, session, Menu } from 'electron';
-import { transitions, sessionStates, describe, shouldAlert, teamWants, createMissed } from './notify.js';
+import { transitions, sessionStates, sameWait, describe, shouldAlert, teamWants, createMissed } from './notify.js';
 import { createModels } from './models.js';
 import { removeStrayShortcuts } from './stray-shortcut.js';
 import path from 'node:path';
@@ -137,7 +137,9 @@ const shellClaude = createShellClaudeWatch({ log: (m) => log(m) });
 let shellClaudeNow = new Map(); // plain-terminal tab id -> the interactive claude session running in it
 let shellCodexNow = new Map(); // plain-terminal tab id -> the Codex session running in it
 let shellAgyNow = new Map(); // plain-terminal tab id -> the Antigravity session running in it
+const codexBindings = new Map(), agyBindings = new Map();
 let shellSessionsJson = '';
+const shellOf = (key) => [shellClaudeNow, shellCodexNow, shellAgyNow].flatMap((map) => [...map]).find(([, s]) => s.key === key)?.[0] ?? null;
 async function refreshShellSessions(sessions) {
   if (!terminals) return;
   const shells = terminals.list().filter((t) => t.kind === 'shell').map((t) => ({ id: t.id, pid: terminals.pidOf(t.id), cwd: t.cwd }));
@@ -151,11 +153,14 @@ async function refreshShellSessions(sessions) {
   shellClaudeNow = claude;
   shellCodexNow = procMatched.codex;
   shellAgyNow = procMatched.antigravity;
-  if (monitor.current()) crew?.observe(monitor.current());
   // The page only needs to know which tabs have one, which tool, and its name and activity.
   const forPage = {};
   for (const [tool, map] of [['claude', shellClaudeNow], ['codex', shellCodexNow], ['antigravity', shellAgyNow]]) {
-    for (const [id, s] of map) forPage[id] ??= { key: s.key, name: s.name, activity: s.activity, tool, background: sessionCapabilities(s).background };
+    for (const [id, s] of map) {
+      if (!terminals.pidOf(id)) { map.delete(id); continue; }
+      chats.reopen(s.key);
+      forPage[id] ??= { key: s.key, name: s.name, activity: s.activity, tool, background: sessionCapabilities(s).background };
+    }
   }
   const json = JSON.stringify(forPage);
   if (json !== shellSessionsJson) {
@@ -166,8 +171,9 @@ async function refreshShellSessions(sessions) {
 // Reading the process list starts PowerShell on Windows, so only do it when a Codex or Antigravity
 // session is in the same folder as an open terminal.
 async function shellWatched(sessions, shells) {
-  const codex = sessions.filter((s) => s.tool === 'codex');
-  const agy = sessions.filter((s) => s.tool === 'antigravity');
+  const available = sessions.filter(s => !terminals.findByKey(s.key));
+  const codex = available.filter((s) => s.tool === 'codex');
+  const agy = available.filter((s) => s.tool === 'antigravity');
   const fold = (p) => path.resolve(String(p ?? '')).toLowerCase();
   const sharesFolder = (list) => list.some((s) => shells.some((t) => t.cwd && fold(t.cwd) === fold(s.cwd)));
   const needCodex = shells.length > 0 && sharesFolder(codex);
@@ -176,8 +182,8 @@ async function shellWatched(sessions, shells) {
   const procs = await codexProcs.get();
   if (!procs) return { codex: needCodex ? shellCodexNow : new Map(), antigravity: needAgy ? shellAgyNow : new Map() };
   return {
-    codex: needCodex ? matchCodexTabs({ shells, procs, sessions: codex }) : new Map(),
-    antigravity: needAgy ? matchAntigravityTabs({ shells, procs, sessions: agy }) : new Map(),
+    codex: needCodex ? matchCodexTabs({ shells, procs, sessions: codex, bindings: codexBindings }) : new Map(),
+    antigravity: needAgy ? matchAntigravityTabs({ shells, procs, sessions: agy, bindings: agyBindings }) : new Map(),
   };
 }
 const processAlive = (pid) => {
@@ -341,6 +347,10 @@ function registerIpc() {
     models,
     // It goes on in a new terminal, so its old tab has nothing to show anymore.
     closedTerm: (term) => send('term:exit', { id: term, exitCode: 0, closedByApp: true }),
+    closedChat: key => {
+      chats.close(key);
+      monitor.refresh().catch(err => log(errText(err)));
+    },
     git: copyWork, checks: runChecks, resources, locked: (id, fn) => locks.run(id, fn),
     watching: (termId) => termId === viewing && windowFocused(),
     // The user told the orchestrator to merge an agent's work. crew-rules.js decides whether they really did.
@@ -378,6 +388,10 @@ function registerIpc() {
     opened: (info) => send('crew:opened', info),
     changed: (id) => {
       send('crew:changed', crewNow(id));
+      // A hook, plan decision or reading news changes the displayed state
+      // even when the next provider poll returns exactly the same records.
+      const snap = monitor.current();
+      if (snap) send('snapshot', crew.settled(snap));
       sendCopies(id, copyWatch.latest(id));
     } });
   // What each copy's row shows: how much changed, clashes, and which AI could carry on in it.
@@ -461,7 +475,6 @@ function registerIpc() {
   });
   // ---- A chat the user already had becomes the orchestrator (see lead-chats.js) ----
   // The ordinary terminal it runs in, or null.
-  const shellOf = (key) => [shellClaudeNow, shellCodexNow, shellAgyNow].flatMap((map) => [...map]).find(([, s]) => s.key === key)?.[0] ?? null;
   async function chatsIn(p) {
     const sessions = monitor.current()?.projects.find((x) => x.id === p.id)?.sessions ?? [];
     const [codex, agy, kept] = await Promise.all([codexAdapter.history().catch(() => []), antigravityAdapter.history().catch(() => []), claudeAdapter.savedIn(p.path).catch(() => new Set())]);
@@ -604,9 +617,11 @@ function registerIpc() {
     db.removeProject(Number(id));
     await monitor.refresh();
   });
-  ipcMain.handle('session:reviewed', async (_e, key, reviewed) => {
+  ipcMain.handle('session:reviewed', async (_e, key, reviewed, completion) => {
     if (!monitor.findSession(String(key))?.capabilities.review) return;
-    db.setReviewed(String(key), Boolean(reviewed));
+    const row = monitor.current()?.projects.flatMap(p => p.sessions).find(s => s.key === key);
+    if (!row || row.completion !== completion || row.rawState !== 'done') return;
+    db.setReviewed(key, Boolean(reviewed), row.completion);
     await monitor.refresh();
   });
 
@@ -920,7 +935,10 @@ function registerIpc() {
       if (w) await verifyWorkspace(found.project, w);
       const opened = await openSession(key, { monitor: lookup, terminals, adapter,
         folderExists: dir => !locks.busy(found.project.id) && existsSync(dir) });
-      if (opened.ok) chats.reopen(key);
+      if (opened.ok) {
+        chats.reopen(key);
+        monitor.refresh().catch(err => log(errText(err)));
+      }
       return opened;
     } catch (err) {
       return { ok: false, error: errText(err) };
@@ -1107,19 +1125,22 @@ app.whenReady().then(() => {
       return new Set([...rep.committed, ...rep.uncommitted].map((f) => f.path)).size;
     },
     // A trust tab's `claude` showing up in the list means you accepted the prompt: end it.
-    onSessions: (sessions) => {
-      refreshShellSessions(sessions).catch((err) => log(`shell session check: ${errText(err)}`));
+    onSessions: async (sessions) => {
+      await refreshShellSessions(sessions).catch((err) => log(`shell session check: ${errText(err)}`));
       for (const id of trustWatch.accepted(sessions)) {
         log(`trust accepted in terminal ${id}`);
         terminals.end(id);
       }
     },
     ignore: (s) => trustWatch.isTrustSession(s), // never shown as an agent
-    onSnapshot: (snap) => {
+    isOpen: key => !!terminals.findByKey(key) || shellOf(key) != null,
+    onPoll: (snap) => {
       crew?.observe(snap);
+      alertOnChanges(snap);
+    },
+    onSnapshot: (snap) => {
       send('snapshot', crew ? crew.settled(snap) : snap);
       copyWatch?.poll(snap.projects);
-      alertOnChanges(snap);
     },
   });
   terminals = createTerminalHost({ send, log });
@@ -1190,7 +1211,7 @@ function alertOnChanges(snap) {
       }
       const wanted = !project || teamWants(ev, crew?.roleOf(project.id, ev.key), prefs);
       if (!wanted || !shouldAlert(ev, prefs, focused)) {
-        if (wanted && ev.kind === 'needs-you' && shouldAlert(ev, prefs, false)) missed.add(ev.key, { text: describe(ev), key: ev.key }, () => lastStates.get(ev.key)?.appState === 'needs-you');
+        if (wanted && ev.kind === 'needs-you' && shouldAlert(ev, prefs, false)) missed.add(ev.key, { text: describe(ev), key: ev.key }, () => sameWait(lastStates.get(ev.key), ev));
         log(`alert skipped by settings: ${ev.kind} ${ev.name}`);
         continue;
       }

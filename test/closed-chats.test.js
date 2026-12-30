@@ -38,6 +38,25 @@ test('unreadable saved data closes nothing', () => {
   assert.equal(createClosedChats({ getSetting: () => null, putSetting() {} }).has('a'), false);
 });
 
+test('closing a transcript file cannot bring back a chat until a new record arrives', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.addProject('Demo', process.cwd());
+  const chats = createClosedChats(db, { now: () => 5000 });
+  chats.close('codex-test');
+  let time = 4000;
+  const monitor = createMonitor({ db, chats, onSnapshot() {}, adapter: {
+    list: async () => [{ key: 'codex-test', tool: 'codex', resumeId: 'test', cwd: process.cwd(), state: 'done', activeAt: 6000 }],
+    readTranscript: async () => ({ lastActivityAt: new Date(time).toISOString() }),
+  } });
+  const shown = () => visibleProjects(monitor.current().projects, false)[0].sessions.length;
+  await monitor.poll();
+  assert.equal(shown(), 0);
+  time = 7000;
+  await monitor.poll();
+  assert.equal(shown(), 1);
+});
+
 test('ending a chat waits for its program, and one that isn’t running is left alone', async () => {
   const calls = [];
   const adapter = { stop: async (s) => calls.push(s.shortId), list: async () => [{ key: 'abcd-1', pid: calls.length++ < 3 ? 5 : null }] };

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/main/db.js';
 import { sessionStates, transitions } from '../src/main/notify.js';
 import { createMonitor } from '../src/main/monitor.js';
+import { visibleProjects } from '../src/shared/visibility.js';
 
 const project = 'C:\\Throwaway\\demo';
 function setup() {
@@ -31,6 +32,90 @@ function setup() {
   return { mon, setState: (s) => (state = s), calls: () => calls, last: () => snaps.at(-1) };
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));
+
+test('an empty transcript is searchable but gets no separate row until it runs or opens', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.addProject('Demo', project);
+  let open = false, working = false;
+  const mon = createMonitor({ db, isOpen: () => open, onSnapshot() {}, adapter: {
+    list: async () => [{ key: 'codex-test', resumeId: 'test', tool: 'codex', cwd: project, activity: working ? 'busy' : 'idle' }],
+    readTranscript: async () => ({ steps: [] }),
+  } });
+  const visible = () => visibleProjects(mon.current().projects, true)[0];
+  await mon.poll();
+  assert.equal(mon.current().projects[0].sessions.length, 1);
+  assert.equal(visible().sessions.length, 0);
+  assert.equal(visible().counts.idle, 0);
+  open = true;
+  await mon.refresh();
+  assert.equal(visible().sessions.length, 1);
+  open = false;
+  working = true;
+  await mon.poll();
+  assert.equal(visible().sessions[0].appState, 'working');
+});
+
+test('a late file count for an older reply cannot replace the new one', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.addProject('Demo', project);
+  let reply = 0;
+  const counts = [];
+  const mon = createMonitor({ db, onSnapshot() {}, changedFiles: () => new Promise(resolve => counts.push(resolve)), adapter: {
+    list: async () => [{ key: 'a', cwd: project, kind: 'background', shortId: 'a', state: 'done', turnId: String(++reply) }],
+    readTranscript: async () => null, listSubagents: async () => [],
+  } });
+  await mon.poll();
+  await mon.poll();
+  counts[1](2);
+  counts[0](99);
+  await settle();
+  assert.equal(mon.current().projects[0].sessions[0].changedFiles, 2);
+});
+
+test('a fresh monitor keeps the same review but notices a new turn completed while away', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.addProject('Demo', project);
+  const start = async turnId => {
+    const mon = createMonitor({ db, onSnapshot() {}, adapter: {
+      list: async () => [{ key: 'k', cwd: project, tool: 'codex', state: 'done', turnId }],
+      readTranscript: async () => null,
+    } });
+    await mon.poll();
+    return mon.current().projects[0].sessions[0];
+  };
+  db.setReviewed('k', true); // migrated flag
+  assert.equal((await start('one')).reviewed, true);
+  db.setDisplayName('k', 'Renamed');
+  assert.equal((await start('one')).reviewed, true);
+  assert.equal((await start('two')).reviewed, false);
+  assert.equal(db.isReviewed('k'), false);
+});
+
+test('polls wait for terminal matching, publish in order and check quiet sessions once per poll', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  db.addProject('Demo', project);
+  let release, calls = 0;
+  const first = new Promise(resolve => { release = resolve; });
+  const seen = [], changes = [];
+  const mon = createMonitor({ db, adapter: {
+    list: async () => [{ key: 'a', cwd: project, state: ++calls === 1 ? 'working' : 'done' }],
+    readTranscript: async () => null, listSubagents: async () => [],
+  }, onSessions: async () => { if (calls === 1) await first; },
+  onPoll: snap => seen.push(snap.projects[0].sessions[0].rawState),
+  onSnapshot: snap => changes.push(snap.projects[0].sessions[0].rawState) });
+  const polls = [mon.poll(), mon.poll(), mon.poll()];
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  assert.deepEqual(changes, []);
+  release();
+  await Promise.all(polls);
+  assert.deepEqual(seen, ['working', 'done', 'done']);
+  assert.deepEqual(changes, ['working', 'done']);
+});
 
 test('closing the app during a check is not an error', async () => {
   const db = openDb(':memory:');

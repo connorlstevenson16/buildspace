@@ -30,8 +30,9 @@ export const joinText = t => t.join === 'known' ? { text: 'Continues in ' + t.ag
 
 // The task an agent is on now, and the line that says how it is going when its session doesn't.
 export const taskOf = (team, m) => m?.workspace ? team?.tasks.find(t => t.workspace === m.workspace && !['proposed', 'approval', 'dependency', 'ready', 'completed', 'cancelled'].includes(t.state)) ?? null : null;
-export function memberLine(team, m) {
+export function memberLine(team, m, session) {
   if (!team || !m || m.ended) return null;
+  if (session?.waitingFor || session?.rawState === 'blocked' || ['failed', 'stopped'].includes(session?.appState)) return null;
   if (m.kind === 'orchestrator') {
     if (team.asks.length) return { text: askText(team.asks[0]).line, you: true };
     if (team.stuck?.includes(m.id)) return { text: 'News is waiting. Send it a message', you: true };
@@ -39,7 +40,7 @@ export function memberLine(team, m) {
     const { goal, tasks } = team, done = tasks.filter(t => t.state === 'completed').length, of = tasks.filter(t => t.state !== 'cancelled').length;
     if (goal?.state === 'running' && goal.question) return { text: 'Has a question for you', you: true };
     if (goal?.state === 'running' && of) return { text: done + ' of ' + of + ' done' + (team.hold ? ' · ' + modeLabel(team) : '') };
-    return goal?.state === 'finished' ? { text: 'Finished' } : null;
+    return goal?.state === 'finished' && !['working', 'needs-you', 'unknown'].includes(session?.appState) ? { text: 'Plan finished' } : null;
   }
   if (team.held.includes(m.workspace)) return { text: 'You have control', held: true };
   if (team.stuck?.includes(m.id)) return { text: 'News is waiting. Send it a message', you: true };
@@ -53,7 +54,8 @@ export const crewKind = { orchestrator: 'Orchestrator', agent: 'Agent', subagent
 // The last orchestrator conversation, unless one is open or it already runs in another terminal.
 export function closedLead(project, members = [], past = null) {
   if (!project || !past || members.some(m => m.kind === 'orchestrator')) return null;
-  return project.sessions.some(s => s.key === past.session && s.alive) ? null : past;
+  return project.sessions.some(s => s.key === past.session && (s.alive || s.waitingFor ||
+    ['working', 'failed', 'needs-you', 'unknown'].includes(s.appState))) ? null : past;
 }
 
 // The orchestrator takes the centre, also while it is closed: agents circle it and subagents
@@ -63,7 +65,7 @@ export function crewGalaxy(project, members = [], closed = null, team = null, si
   const lead = members.find(m => m.kind === 'orchestrator');
   if (!project || !(lead || closed)) return project;
   const byKey = new Map(project.sessions.map(s => [s.key, s]));
-  const line = m => { const l = memberLine(team, m); return l && { teamLine: l.text, ...(l.held && { manual: true }), ...(l.you && { appState: 'needs-you' }) }; };
+  const line = m => { const l = memberLine(team, m, byKey.get(m.session)); return l && { teamLine: l.text, ...(l.held && { manual: true }), ...(l.you && { appState: 'needs-you' }) }; };
   const body = m => ({ ...shown(m), ...line(m), agentId: m.workspace ?? 'lead' });
   const shown = m => m.ended ? { key: m.session, name: m.name, tool: m.tool, term: m.term, appState: 'stopped', subagents: [], teamLine: 'AI closed' } : ({ appState: 'idle', subagents: [], ...byKey.get(m.session), name: m.name, tool: m.tool, term: m.term,
     key: m.session ?? 'term:' + m.term, ...(byKey.has(m.session) ? {} : m.waiting ? { appState: 'needs-you', teamLine: 'Check its terminal' } : { teamLine: 'Terminal open' }) });

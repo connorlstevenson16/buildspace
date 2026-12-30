@@ -2,7 +2,7 @@ import { closedLead, crewGalaxy, crewKind, crewOrder, askText, memberLine, modeL
 import { showChats, showHistory } from './history-view.js';
 import { createWorkspaceView } from './workspace-view.js';
 import { closeChatLines, closeWarning, draftLine, replyMode, stopMode } from '../shared/session-operations.js';
-import { providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
+import { attentionLine, providerName, sessionStatus, sessionLine, terminalAction } from '../shared/session-labels.js';
 import { createTeamMenu } from './team-menu.js';
 import { createGraph } from './graph.js';
 import { createTerminalView } from './terminal-view.js';
@@ -728,7 +728,7 @@ function sessionMenu(e, s) {
     ...teamItems(open, item),
     item('Rename session', current => { renaming = current.key; render(); }),
     s.capabilities.review && item(s.reviewed ? 'Mark unreviewed' : 'Mark reviewed',
-      current => window.buddy.setReviewed(current.key, !s.reviewed)),
+      current => window.buddy.setReviewed(current.key, !s.reviewed, s.completion)),
     open?.kind === 'shell' ? item('Close terminal…', () => closeTab(open.id)) : s.capabilities.close && item('Close chat…', current => closeChat(current)));
   document.body.append(menu);
   menu.addEventListener('toggle', () => { if (!menu.matches(':popover-open')) menu.remove(); });
@@ -760,6 +760,7 @@ const tabKey = () => (sheetOpen ? activeTabInfo()?.key ?? null : null);
 
 function agentRow(s, host = null) {
   const editing = renaming === s.key;
+  const line = host && memberLine(teamOf(host.projectId), memberOf(host), s);
   const tab = host ?? openSessionTab(s);
   const onScreen = sheetOpen && tab?.id === activeTab;
   const goesToTerminal = tab || reopens(s);
@@ -771,7 +772,8 @@ function agentRow(s, host = null) {
     'data-key': s.key,
     role: 'button',
     tabindex: editing ? null : '0',
-    title: [s.name, sessionLine(s), host?.name, goesToTerminal ? 'Open terminal' : 'Show details'].filter(Boolean).join(' · '),
+    title: [s.name, sessionLine(s), host?.name, !tab && s.activeAt && timeAgo(s.activeAt),
+      tab ? 'Go to terminal' : s.capabilities.resume ? 'Resume in a new tab' : goesToTerminal ? 'Open terminal' : 'Show details'].filter(Boolean).join(' · '),
     onclick: (e) => {
       e.stopPropagation();
       if (!editing) openAgent(s);
@@ -780,7 +782,7 @@ function agentRow(s, host = null) {
       if (e.key === 'Enter' && e.target === e.currentTarget) openAgent(s);
     },
   },
-    mini((host && memberLine(teamOf(host.projectId), memberOf(host))?.you) ? 'needs-you' : s.appState),
+    mini(line?.you ? 'needs-you' : s.appState),
     editing
       ? renameInput({
           name: s.name,
@@ -821,7 +823,7 @@ function agentRow(s, host = null) {
           closeChat(s);
         },
       }, '✕')),
-    h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], (host && memberLine(teamOf(host.projectId), memberOf(host))?.text) || sessionLine(s)].filter(Boolean).join(' · ')),
+    h('span', { class: 'agent-sum' }, [host && crewKind[memberOf(host)?.kind], line?.text || sessionLine(s)].filter(Boolean).join(' · ')),
     host && askLine(host),
     host && whereLine(host));
 }
@@ -1059,10 +1061,9 @@ function renderSidebar(project, vis) {
   if (renaming && !(renaming.startsWith('tab:') ? tabs.some((t) => `tab:${t.id}` === renaming) : findSession(renaming))) renaming = null;
   $('toggle-finished').textContent = showFinished ? 'Hide finished' : 'Show finished';
   const all = snapshot.projects.flatMap((p) => p.sessions);
-  const needs = all.filter((s) => s.appState === 'needs-you').length;
   const working = all.filter((s) => s.appState === 'working').length;
   $('overview-line').textContent = snapshot.projects.length
-    ? [`${snapshot.projects.length} project${snapshot.projects.length === 1 ? '' : 's'}`, working && `${working} working`, needs && `${needs} ${needs === 1 ? 'needs' : 'need'} you`]
+    ? [`${snapshot.projects.length} project${snapshot.projects.length === 1 ? '' : 's'}`, working && `${working} working`, attentionLine(all)]
         .filter(Boolean).join(' · ')
     : 'No projects yet';
   $('nav-overview').classList.toggle('active', !project);
@@ -1071,6 +1072,9 @@ function renderSidebar(project, vis) {
     ...vis.map((p) => {
       const active = project?.id === p.id;
       const past = active ? closedLeadOf(p.id) : null;
+      const other = active ? p.sessions.filter(s => !hostTab(s) && s.key !== past?.session) : [];
+      const here = other.filter(openSessionTab);
+      const recent = other.filter(s => !openSessionTab(s));
       return h('div', {
         class: `card${active ? ' active' : ''}`,
         style: { '--card-color': p.color },
@@ -1078,7 +1082,7 @@ function renderSidebar(project, vis) {
         role: 'button',
         title: p.path,
         onclick: () => (active ? null : openProject(p.id)),
-        onkeydown: (e) => e.key === 'Enter' && openProject(p.id),
+        onkeydown: (e) => e.key === 'Enter' && e.target === e.currentTarget && openProject(p.id),
       },
         h('div', { class: 'card-head' },
           h('span', { class: 'card-dot' }),
@@ -1097,9 +1101,10 @@ function renderSidebar(project, vis) {
           h('div', { class: 'card-dots' }, p.sessions.slice(0, 14).map((s) => mini(s.appState, `${s.name} · ${sessionLine(s)}`))),
         active && (past || p.sessions.length > 0 || shellsOf(p.id).length > 0 || closedCopies(p).length > 0) &&
           h('div', { class: 'agents' }, past && closedLeadRow(p, past), shellsOf(p.id).map((t) => shellRow(t)),
+            here.map(s => agentRow(s)),
             closedCopies(p).map((w) => closedRow(p, w)),
-            // A conversation that ended in a copy listed above is that same agent.
-            p.sessions.filter((s) => !hostTab(s) && s.key !== past?.session && (s.alive || !closedCopies(p).some((w) => w.id === s.workspaceId))).map((s) => agentRow(s))),
+            recent.length > 0 && h('div', { class: 'other-chats', title: 'Chats found for this project without a matching open tab in BuildSpace' }, 'Other chats in this folder'),
+            recent.map(s => agentRow(s))),
         active && h('div', { class: 'new-rows' },
           h('button', {
             class: 'new-row',
@@ -1312,7 +1317,7 @@ function renderPanel() {
         onclick: () => openAgent(s),
       }, terminalAction(s, open)),
       s.capabilities.review &&
-        h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed) },
+        h('button', { class: 'btn', onclick: () => window.buddy.setReviewed(s.key, !s.reviewed, s.completion) },
           s.reviewed ? 'Mark unreviewed' : '✓ Mark reviewed'),
       s.worktree && h('button', { class: 'btn', title: 'See files in this working copy', onclick: () => filesView.show(found.p.id, s.workspaceId ?? s.key) }, 'Browse its files'),
       open?.kind === 'shell' && s.capabilities.background && !memberOf(open) && h('button', {
@@ -1725,7 +1730,10 @@ window.buddy.getLastProject().then((id) => {
   maybeRestore();
 });
 window.buddy.getSnapshot().then((snap) => {
-  if (snap) snapshot = snap;
+  if (snap && !snapshot.projects.length) {
+    snapshot = snap;
+    for (const p of snap.projects) loadCrew(p.id);
+  }
   render();
   maybeRestore();
 });

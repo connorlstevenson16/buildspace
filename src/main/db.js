@@ -76,9 +76,10 @@ export function openDb(file) {
     history: db.prepare(`SELECT session_key AS key, tool, title AS name, workspace AS worktree, activity AS activeAt
       FROM session_history WHERE project_path = ? ORDER BY activity DESC`),
     clearHistory: db.prepare('DELETE FROM session_history WHERE project_path = (SELECT path FROM projects WHERE id = ?)'),
-    getReviewed: db.prepare('SELECT reviewed FROM session_meta WHERE session_key = ?'),
-    setReviewed: db.prepare(`INSERT INTO session_meta (session_key, reviewed, updated_at) VALUES (?, ?, ?)
-      ON CONFLICT(session_key) DO UPDATE SET reviewed = excluded.reviewed, updated_at = excluded.updated_at`),
+    getReviewed: db.prepare('SELECT reviewed, reviewed_completion FROM session_meta WHERE session_key = ?'),
+    setReviewed: db.prepare(`INSERT INTO session_meta (session_key, reviewed, reviewed_completion, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(session_key) DO UPDATE SET reviewed = excluded.reviewed,
+        reviewed_completion = excluded.reviewed_completion, updated_at = excluded.updated_at`),
     getDisplayName: db.prepare('SELECT display_name FROM session_meta WHERE session_key = ?'),
     setDisplayName: db.prepare(`INSERT INTO session_meta (session_key, display_name, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(session_key) DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.updated_at`),
@@ -113,8 +114,19 @@ export function openDb(file) {
       q.prune.run(path, path);
     },
     history: path => q.history.all(path),
-    isReviewed: (key) => q.getReviewed.get(key)?.reviewed === 1,
-    setReviewed: (key, reviewed) => q.setReviewed.run(key, reviewed ? 1 : 0, Date.now()),
+    isReviewed(key, completion) {
+      const row = q.getReviewed.get(key);
+      if (!row?.reviewed) return false;
+      if (!completion) return true;
+      // Older versions only stored a flag. Keep it for the first known reply.
+      if (row.reviewed_completion == null) this.setReviewed(key, true, completion);
+      else if (row.reviewed_completion !== String(completion)) {
+        this.setReviewed(key, false);
+        return false;
+      }
+      return true;
+    },
+    setReviewed: (key, reviewed, completion) => q.setReviewed.run(key, reviewed ? 1 : 0, reviewed && completion ? String(completion) : null, Date.now()),
     displayName: (key) => q.getDisplayName.get(key)?.display_name ?? null,
     setDisplayName: (key, name) => q.setDisplayName.run(key, name ?? null, Date.now()),
     // Raw key/value storage (values are JSON). User-facing settings are validated in settings.js.

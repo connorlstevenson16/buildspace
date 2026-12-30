@@ -331,3 +331,11 @@ Owner: show which model a new agent will use, and choose it with more thought. R
 - Database version 15.
 - Alerts: permission questions in Codex and Antigravity turned the row amber but never raised an alert. Fixed. Anything that needs the user while they are in the app now alerts once after they leave.
 - Limits: the choice is the orchestrator's judgement, and the notes on Gemini and Claude models are BuildSpace's own, so they need an update when new ones come out. A model the user picks by hand in an agent's terminal is lost when BuildSpace opens that agent again. The whole path hasn't been tried with real agents yet.
+
+## Terminal and status reliability · 2026-12-29
+
+- The sidebar separates open tabs from other chats found in the project. An empty Codex or Antigravity transcript stays in history until it has activity or a tab. `terminal-sessions.js` matches an explicit resume only to its own ID and keeps an established match while that process runs. Ambiguous starts stay separate. Claude retries incomplete parent lookups.
+- The project counts distinguish questions from replies ready for review. Both stay amber. `monitor.js` orders refreshes, waits for terminal matching and checks alerts on quiet polls too. `crew.js` updates the display when permission, plan or news state changes, including between polls. A finished plan no longer labels an active turn as finished.
+- Database version 16 ties the review flag to the provider turn ID or reply time. Older flags carry forward to the first identifiable reply. No additional transcript text is stored. The upgrade was checked on a disposable version 15 database. No provider launch permissions or billing settings changed.
+- Windows checks used a throwaway copy, fixture chats, scratch SQLite and two PowerShell tabs. Follow up with live provider sessions and real Mac hardware, especially two chats starting together, switching conversations inside a running CLI, and a permission question followed quickly by a reply.
+- All 560 tests passed with four test files running at once. At default concurrency one run failed during Git setup in `mend.test.js` before reaching the recovery checks. The cause is unconfirmed. The installed app was open and was left running.

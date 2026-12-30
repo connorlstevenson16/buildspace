@@ -88,6 +88,7 @@ button:focus-visible, .card:focus-visible { outline: 2px solid var(--accent); ou
 .nav-text { display: flex; flex-direction: column; min-width: 0; }
 .nav-title { font-weight: 600; }
 .nav-sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#overview-line { white-space: normal; text-wrap: pretty; }
 
 .section-label {
   font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase;
@@ -132,6 +133,7 @@ button.link:hover { background: #ff4d6d14; }
 .card .remove:hover { background: #ffffff12; color: var(--text); }
 
 .agents { margin: 10px -6px -4px; display: flex; flex-direction: column; gap: 2px; }
+.other-chats { border-top: 1px solid var(--line-soft); padding: 9px 8px 3px; margin-top: 5px; font-size: 12px; color: var(--muted); font-weight: 600; }
 .agent-row {
   display: grid; grid-template-columns: 10px 1fr; column-gap: 10px; align-items: center;
   padding: 7px 8px; border-radius: var(--r-sm); text-align: left; width: 100%;

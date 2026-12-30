@@ -49,6 +49,21 @@ function setup(t, { mode = 'autonomous', tools = ALL, db = openDb(':memory:'), f
   return { ...s, says, s, db, store, crew, project, list, find, task, ask, see, settle, later, lead, plan, finish, view: () => crew.view(project.id), rules: patch => store.setRules(project.id, patch) };
 }
 
+test('a pending approval and a permission hook update the count without a provider change', async t => {
+  const changes = [], x = setup(t, { mode: 'approval', changed: id => changes.push(id) }), m = x.lead();
+  x.see({ name: 'Orchestrator', appState: 'idle' });
+  const project = () => x.crew.settled({ projects: [{ id: x.project.id, sessions: [...x.rows.values()] }] }).projects[0];
+  await x.ask(m, 'hook-ask');
+  assert.equal(project().sessions[0].waitingFor, 'permission prompt');
+  changes.length = 0;
+  x.crew.typed(m.term);
+  assert.deepEqual(changes, [x.project.id]);
+  assert.equal(project().sessions[0].appState, 'idle');
+  await x.plan(m, ['Data']);
+  assert.equal(project().countLine, '1 needs you');
+  assert.match(project().sessions[0].summary, /plan/);
+});
+
 test('every command is decided by who asks, the mode and what the user has on hold', () => {
   const no = (kind, command, more = {}) => refusal({ kind, command, mode: 'autonomous', hold: null, ...more });
   const handsOut = ['start', 'plan', 'task', 'go', 'accept', 'revise', 'answer', 'tell', 'retry', 'cancel', 'checks', 'finish'];
@@ -1005,6 +1020,9 @@ test('amber is only for what needs the user', async t => {
   await x.finish('A'); await x.ask(m, 'accept', { name: 'A' });
   assert.equal(look()[1], 'done');
   assert.equal(look({ A: { activeAt: x.s.time + 90_000 } })[1], 'needs-you'); // the user went on talking with it
+  x.s.time += 500;
+  x.crew.typed(x.find('A').term);
+  assert.equal(look({ A: { activeAt: x.s.time + 1000 } })[1], 'needs-you'); // a quick follow-up too
   await x.crew.user.takeControl(x.project.id, 'w2');
   assert.equal(look()[2], 'needs-you');
   await x.ask(m, 'ask', { name: 'Which one?' });

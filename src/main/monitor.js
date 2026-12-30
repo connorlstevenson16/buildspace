@@ -6,14 +6,22 @@ import { workspaceFor, matchProject, deriveState, summarizeCounts, worktreeName 
 // changedFiles(session, project, rememberedWorktree) → Promise<number|null>: how many files a
 // finished agent changed. Only called when an agent becomes done/stopped, then cached until its
 // state changes, so git isn't run on every poll.
-export function createMonitor({ adapter, db, changedFiles = null, chats = null, intervalMs = 2000, onSnapshot, onSessions = null, ignore = null, log = () => {} }) {
-  const mem = new Map(); // session key -> per-session memory (last raw state, worktree, file count)
+export function createMonitor({ adapter, db, changedFiles = null, chats = null, intervalMs = 2000, onSnapshot, onSessions = null, onPoll = null, isOpen = () => false, ignore = null, log = () => {} }) {
+  const mem = new Map(); // session key -> per-session memory (completion, worktree, file count)
   let lastJson = '';
   let timer = null;
   let stopped = false;
   let lastError = null;
   let latestSessions = [];
   let missingLogged = false;
+
+  // A slow poll must never overwrite a later rename, review or poll.
+  let pending = Promise.resolve();
+  function enqueue(job) {
+    const result = pending.then(() => stopped ? undefined : job());
+    pending = result.catch(() => {});
+    return result;
+  }
 
   async function tick() {
     try {
@@ -22,7 +30,7 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
         : { sessions: await adapter.list(), errors: [] };
       latestSessions = result.sessions;
       lastError = result.errors.join(' ') || null;
-      onSessions?.(latestSessions);
+      await onSessions?.(latestSessions);
       if (ignore) latestSessions = latestSessions.filter((s) => !ignore(s));
     } catch (err) {
       if (/ENOENT|not recognized/i.test(String(err?.message))) {
@@ -35,10 +43,10 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
         log(lastError);
       }
     }
-    await publish();
+    if (!stopped) await publish(true);
   }
 
-  async function publish() {
+  async function publish(polled = false) {
     const projects = db.listProjects();
     for (const m of mem.values()) {
       if (m.historyProject && !projects.some(p => p.id === m.historyProject)) m.historyStamp = null;
@@ -52,8 +60,7 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
       mem.set(s.key, m);
 
       // A session that leaves "done" (you replied, it's working again) needs a fresh review later.
-      if (m.prevRaw === 'done' && s.state !== 'done') db.setReviewed(s.key, false);
-      m.prevRaw = s.state;
+      if ((s.state === 'working' || s.state === 'blocked' || s.activity === 'busy' || s.activity === 'waiting') && db.isReviewed(s.key)) db.setReviewed(s.key, false);
       if (worktreeName(s.cwd)) m.worktree = s.cwd; // remembered: a stopped session reports the repo root instead
 
       const workspace = workspaceFor(s.cwd, project);
@@ -74,13 +81,15 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
         !s.state && s.activity === 'idle' ? transcript?.repliedAt ?? null : null;
       if (completion && m.completion && completion !== m.completion) {
         db.setReviewed(s.key, false);
-        m.filesFor = null;
+        m.filesFor = m.filesPending = m.files = null;
       }
       m.completion = completion;
-      const activeAt = Math.max(s.activeAt || 0, Date.parse(transcript?.lastActivityAt ?? transcript?.lastTextAt) || 0, s.startedAt || 0);
-      const closed = chats?.has(s.key, { running: s.pid != null, activeAt }) === true; // by the user, who doesn't want to see it now
+      const recorded = Date.parse(transcript?.lastActivityAt ?? transcript?.lastTextAt) || 0;
+      const activeAt = Math.max(s.activeAt || 0, recorded, s.startedAt || 0);
+      // Closing a file can advance its modification time without a new message.
+      const closed = chats?.has(s.key, { running: s.pid != null || s.state === 'working', activeAt: recorded || activeAt }) === true;
       const { appState, reason: usual } = closed ? { appState: 'stopped', reason: 'Closed' }
-        : deriveState(problem ? { ...s, state: 'failed' } : s, { reviewed: db.isReviewed(s.key) });
+        : deriveState(problem ? { ...s, state: 'failed' } : s, { reviewed: db.isReviewed(s.key, completion) });
       const reason = (!closed && problem?.text) || usual;
 
       if (capabilities.helpers) {
@@ -91,7 +100,11 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
         }
       }
       const files = fileCount(s, project, m, capabilities);
-      const ownName = s.name ?? worktreeName(s.cwd) ?? clip(transcript?.prompt, 40) ?? s.shortId ?? 'Session';
+      const ownName = s.name?.trim() || workspace?.name || worktreeName(s.cwd) || clip(transcript?.prompt, 40) || 'Untitled chat';
+      // A provider may create the file before the user sends anything.
+      // Keep it in history and available for tab matching, without an idle dot.
+      const metadataOnly = capabilities.resume && appState === 'idle' && !s.state && !s.pid && !s.waitingFor &&
+        !transcript?.prompt && !transcript?.lastText && !transcript?.steps?.length && !isOpen(s.key);
 
       const row = {
         key: s.key,
@@ -106,8 +119,10 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
         startedAt: s.startedAt,
         activeAt,
         appState,
+        metadataOnly,
         closed,
         rawState: problem ? 'failed' : s.state,
+        turnId: s.turnId ?? null,
         completion,
         problem: problem && { ...problem, id: String(s.turnId ?? transcript.lastActivityAt ?? '') }, // it stopped before finishing
         interrupted: s.interrupted === true,
@@ -142,7 +157,7 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
       error: lastError,
       projects: projects.map((p) => {
         const sessions = byProject.get(p.id).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
-        const { counts, line } = summarizeCounts(sessions.map((s) => s.appState));
+        const { counts, line } = summarizeCounts(sessions);
         return { ...p, sessions, counts, countLine: line };
       }),
     };
@@ -152,32 +167,31 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
       log('Could not record agent activity: ' + error.message);
     }
     const json = JSON.stringify(snapshot);
-    if (json !== lastJson) {
-      lastJson = json;
-      onSnapshot(snapshot);
-    }
+    const changed = json !== lastJson;
+    lastJson = json;
+    if (polled) onPoll?.(snapshot);
+    if (changed) onSnapshot(snapshot);
   }
 
   function fileCount(s, project, m, capabilities) {
     if (!capabilities.inspectChanges || !changedFiles) {
       m.filesFor = null; // working again: recount next time it finishes
+      m.filesPending = null;
+      m.files = null;
       return null;
     }
     if (m.filesFor === s.state) return m.files ?? null;
     if (!m.filesPending) {
-      m.filesPending = true;
+      const request = {};
+      m.filesPending = request;
       changedFiles(s, project, m.worktree)
+        .catch(() => null)
         .then((n) => {
+          if (m.filesPending !== request) return;
           m.files = Number.isFinite(n) ? n : null;
           m.filesFor = s.state;
-        })
-        .catch(() => {
-          m.files = null;
-          m.filesFor = s.state;
-        })
-        .finally(() => {
-          m.filesPending = false;
-          publish().catch((e) => log(String(e)));
+          m.filesPending = null;
+          enqueue(publish).catch((e) => log(String(e)));
         });
     }
     return m.files ?? null;
@@ -186,7 +200,7 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
   async function loop() {
     if (stopped) return;
     try {
-      await tick();
+      await enqueue(tick);
     } catch (err) {
       if (!stopped) throw err; // the app closed its database while this was still looking
     }
@@ -199,8 +213,8 @@ export function createMonitor({ adapter, db, changedFiles = null, chats = null, 
       stopped = true;
       clearTimeout(timer);
     },
-    refresh: () => publish(), // e.g. after adding a project or marking reviewed
-    poll: () => tick(), // re-read sessions now (e.g. right after starting one)
+    refresh: () => enqueue(publish), // e.g. after adding a project or marking reviewed
+    poll: () => enqueue(tick), // re-read sessions now (e.g. right after starting one)
     current: () => (lastJson ? JSON.parse(lastJson) : null),
     // The raw session for a key, only if it belongs to one of your projects.
     findSession(key) {

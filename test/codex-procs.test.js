@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { processListCommand, parseProcessList, programName, shellCommandSpec } from '../src/main/platform.js';
 import { codexKind, resumedId, codexRunning, matchCodexTabs, createCodexProcs } from '../src/main/codex-procs.js';
 import { createTabRegistry } from '../src/main/tab-registry.js';
+import { matchAntigravityTabs } from '../src/main/antigravity-procs.js';
 
 // The Windows command lines are shaped like the ones seen on 2026-12-12 (SPIKE.md "Codex CLI"); the
 // Mac lines are typed by hand from ps's documented output: nothing here was recorded on a Mac.
@@ -60,6 +61,27 @@ const chain = (shell, base, startMs, args = '"do it"') => [
   { pid: base + 2, ppid: base + 1, startMs, cmd: `${VENDOR} ${args}` },
 ];
 const session = (id, { cwd = 'C:\\Proj', startedAt, activeAt = startedAt }) => ({ key: `codex-${id}`, cwd, startedAt, activeAt });
+
+for (const [tool, match, command, resume] of [
+  ['codex', matchCodexTabs, 'codex.exe', 'resume'],
+  ['antigravity', matchAntigravityTabs, 'agy.exe', '--resume'],
+]) {
+  test(tool + ' keeps its chat when another chat in the same folder speaks', () => {
+    const shells = [{ id: 1, pid: 10, cwd: 'C:\\Proj' }], bindings = new Map();
+    const mine = { key: tool + '-' + ID1, cwd: shells[0].cwd, startedAt: 101000 };
+    const other = { ...mine, key: tool + '-' + ID2, startedAt: 202000, activeAt: 300000 };
+    const lookup = (sessions, args = '', startMs = 100000) => match({ shells, bindings, sessions,
+      procs: [{ pid: 11, ppid: 10, startMs, cmd: command + ' ' + args }] }).get(1);
+    assert.equal(lookup([mine, other]), undefined, 'ambiguous new sessions');
+    assert.equal(lookup([mine]), mine);
+    assert.equal(lookup([other, mine], '', 100700), mine, 'rounded process age');
+    assert.equal(lookup([other]), undefined, 'temporary gap');
+    assert.equal(lookup([other, mine]), mine);
+    assert.equal(lookup([other, mine], '', 201000), other, 'new process using the same pid');
+    assert.equal(lookup([other], resume + ' ' + ID1), undefined, 'missing exact resume never falls back');
+    assert.equal(lookup([other, mine], resume + ' ' + ID1), mine);
+  });
+}
 
 test('matching: the session that began after the codex in that terminal, a few levels down', () => {
   const shells = [{ id: 1, pid: 10, cwd: 'C:\\Proj' }];

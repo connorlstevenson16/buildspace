@@ -1,6 +1,7 @@
 // Tool-agnostic rules: which project a session belongs to, and what colour/state the app shows.
 import path from 'node:path';
 import { caseInsensitiveFs } from './platform.js';
+import { attentionLine } from '../shared/session-labels.js';
 
 const caseInsensitive = caseInsensitiveFs();
 
@@ -53,12 +54,13 @@ export function deriveState(s, { reviewed = false } = {}) {
   return { appState: 'working', reason: 'Working' };
 }
 
-export function summarizeCounts(appStates) {
+export function summarizeCounts(sessions) {
+  const rows = sessions.filter(s => !s.metadataOnly && !s.closed).map(s => typeof s === 'string' ? { appState: s } : s);
   const c = { working: 0, 'needs-you': 0, idle: 0, done: 0, failed: 0, stopped: 0, unknown: 0 };
-  for (const s of appStates) if (s in c) c[s]++;
+  for (const { appState } of rows) if (appState in c) c[appState]++;
   const parts = [];
   if (c.working) parts.push(`${c.working} working`);
-  if (c['needs-you']) parts.push(`${c['needs-you']} ${c['needs-you'] === 1 ? 'needs' : 'need'} you`);
+  if (c['needs-you']) parts.push(attentionLine(rows));
   if (c.failed) parts.push(`${c.failed} failed`);
   if (c.idle) parts.push(`${c.idle} idle`);
   if (c.unknown) parts.push(c.unknown + ' unknown');

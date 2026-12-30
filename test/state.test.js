@@ -55,6 +55,9 @@ test('count line', () => {
   assert.equal(summarizeCounts(['needs-you', 'needs-you']).line, '2 need you');
   assert.equal(summarizeCounts(['working', 'needs-you', 'done']).line, '1 working, 1 needs you, 1 done');
   assert.equal(summarizeCounts([]).line, 'No sessions');
+  const mixed = summarizeCounts([{ appState: 'needs-you', rawState: 'done' }, { appState: 'needs-you', rawState: 'blocked' }]);
+  assert.equal(mixed.line, '1 needs you, 1 ready for review');
+  assert.equal(mixed.counts['needs-you'], 2);
 });
 
 test('cleanDisplayName: one tidy line, capped, empty means reset', () => {
